@@ -89,11 +89,15 @@ footer { margin-top: auto; font-size: 13px; color: var(--soft); display: grid; g
 .dot { fill: #26733a; stroke: var(--paper); stroke-width: 2; } .dot.small { stroke-width: 1; }
 .cross { stroke: var(--soft); }
 .tip { position: absolute; bottom: calc(100% - 6px); padding: 6px 10px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 13px; line-height: 1.4; white-space: nowrap; pointer-events: none; z-index: 1; }
+#save { margin: 28px 0 12px; }
+#save-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 0 8px; }
+#site #save-buttons button { margin: 0; padding: 0 8px; }
+#print { display: none; }
 #compare-info { margin-top: 12px; }
 #compare-info:empty { display: none; }
 #legend { height: 72px; flex: none; display: flex; align-items: center; gap: 20px; padding: 0 20px; border-bottom: 1px solid var(--line); font-size: 14px; line-height: 1.35; background: var(--paper); }
 #legend p { color: var(--soft); }
-.scale { flex: none; width: min(260px, 46%); display: grid; grid-template-columns: repeat(3, 1fr); font-size: 13px; font-variant-numeric: tabular-nums; }
+.scale { flex: none; width: min(260px, 46%); display: grid; grid-template-columns: auto 1fr auto; font-size: 13px; font-variant-numeric: tabular-nums; }
 .scale i { grid-column: 1 / -1; height: 10px; border-radius: 5px; margin-bottom: 4px; }
 .scale span { white-space: nowrap; }
 .scale span:nth-of-type(2) { text-align: center; }
@@ -131,4 +135,37 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
   #legend { padding-inline: 16px; }
   #panel { overflow: visible; padding: 20px 16px calc(28px + env(safe-area-inset-bottom)); gap: 20px; }
   header p { margin-top: 6px; }
+  /* Once a site is open, its results matter more than the introduction. */
+  #panel:has(#site:not([hidden])) #tagline { display: none; }
+}
+/* A phone held sideways: map and report side by side, as on a computer. */
+@media (max-width: 760px) and (max-height: 480px) and (orientation: landscape) {
+  body { display: grid; grid-template-columns: 300px 1fr; height: 100dvh; }
+  #stage { position: static; height: auto; }
+  #panel { overflow-y: auto; }
+}
+
+@page { margin: 14mm; }
+@media print {
+  body:has(#print > *) { display: block; height: auto; font-size: 10pt; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  body:has(#print > *) > :not(#print) { display: none; }
+  #print { display: block; }
+  #print h1 { font-size: 20pt; }
+  #print h2, #print figcaption { font-size: 11pt; font-weight: 620; margin: 0 0 4px; break-after: avoid; }
+  #print header { margin-bottom: 12px; }
+  #print .note { font-size: 8.5pt; margin-top: 5px; }
+  #print .warn { font-size: 9.5pt; margin: 0 0 8px; padding: 6px 10px; }
+  #print .figures { display: flex; flex-wrap: wrap; gap: 14px; }
+  #print figure, #print .figures section { margin: 0; width: calc(50% - 7px); break-inside: avoid; }
+  #print figure.wide, #print figure:only-child { width: 100%; }
+  #print figure:only-child:not(.wide) { width: 68%; margin-inline: auto; }
+  #print img { display: block; width: 100%; }
+  #print .numbers { columns: 2; column-gap: 22px; margin-top: 12px; }
+  #print section { break-inside: avoid; margin-bottom: 12px; }
+  #print table { font-size: 9pt; }
+  #print th, #print td { padding: 3px 0 3px 8px; }
+  #print thead th { font-size: 9pt; }
+  #print th:first-child { padding-left: 0; }
+  #print .chart { margin-top: 0; }
+  #print .credits { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 4px; break-inside: avoid; }
 }

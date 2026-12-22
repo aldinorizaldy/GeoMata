@@ -4,10 +4,10 @@ import { parseLatLon } from './lib/grid';
 
 interface Hit { display_name: string; lat: string; lon: string }
 
-export function bindSearch(go: (lat: number, lon: number) => void) {
+export function bindSearch(go: (lat: number, lon: number, name?: string) => void) {
   const form = $<HTMLFormElement>('search'), input = $<HTMLInputElement>('q'), box = $('results');
   const button = form.querySelector('button')!;
-  const choose = (lat: number, lon: number) => { box.replaceChildren(); input.blur(); go(lat, lon); };
+  const choose = (lat: number, lon: number, name?: string) => { box.replaceChildren(); input.blur(); go(lat, lon, name); };
   form.onsubmit = async (e) => {
     e.preventDefault();
     const text = input.value.trim();
@@ -23,7 +23,7 @@ export function bindSearch(go: (lat: number, lon: number) => void) {
       box.replaceChildren(hits.length
         ? el('ul', { className: 'list' }, ...hits.map((h) => {
           const [name, ...rest] = h.display_name.split(', ');
-          return el('li', {}, el('button', { type: 'button', onclick: () => choose(Number(h.lat), Number(h.lon)) },
+          return el('li', {}, el('button', { type: 'button', onclick: () => choose(Number(h.lat), Number(h.lon), name) },
             el('b', { textContent: name }), el('span', { textContent: rest.join(', ') })));
         }))
         : note('No place found. Try a simpler name, or paste coordinates.'));

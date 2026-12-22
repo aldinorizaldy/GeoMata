@@ -40,7 +40,7 @@ async function addStreets(map: GlMap) {
 
 export interface Picture { w: number; h: number; px: Uint8ClampedArray; /** Blend pixels when zoomed in. Off for classes. */ smooth: boolean }
 
-const toCanvas = (p: Picture) => {
+export const toCanvas = (p: Picture) => {
   const c = document.createElement('canvas');
   c.width = p.w; c.height = p.h;
   c.getContext('2d')!.putImageData(new ImageData(p.px as Uint8ClampedArray<ArrayBuffer>, p.w, p.h), 0, 0);
@@ -51,6 +51,7 @@ export class MapView {
   private map!: GlMap;
   private canvas = document.createElement('canvas');
   private grid?: Grid;
+  private site?: Grid;
   /** Earlier and later picture while comparing. */
   private pair?: [HTMLCanvasElement, HTMLCanvasElement];
   private split = 0.5;
@@ -70,6 +71,8 @@ export class MapView {
     map.on('click', (e) => { const p = e.lngLat.wrap(); onPick(p.lat, p.lng); });
     await new Promise<void>((ok) => { map.once('style.load', () => ok()); if (map.isStyleLoaded()) ok(); });
     map.on('move', () => this.placeSwipe());
+    // Turning a phone changes the shape of the map. Wait for the new layout, then centre the site again.
+    screen.orientation?.addEventListener('change', () => setTimeout(() => { if (this.site) this.fit(this.site); }, 300));
     this.bindSwipe();
     void addStreets(map);
     // Fold the credits on phones. The (i) button opens them, and the page footer repeats them.
@@ -88,9 +91,14 @@ export class MapView {
       this.map.addLayer({ id: 'site-edge', type: 'line', source: 'site', paint: { 'line-color': '#fff', 'line-width': 6 } });
       this.map.addLayer({ id: 'site-line', type: 'line', source: 'site', paint: { 'line-color': '#1f4bff', 'line-width': 3 } });
     }
-    const x = c.map((p) => p[0]), y = c.map((p) => p[1]);
     this.hidePicture();
-    if (!move) return;
+    if (move) this.fit(g);
+  }
+
+  /** Brings a site into view. */
+  private fit(g: Grid) {
+    this.site = g;
+    const c = corners(g), x = c.map((p) => p[0]), y = c.map((p) => p[1]);
     // The legend may have just appeared and made the map shorter.
     this.map.resize();
     // Glide only between nearby views. A long flight downloads map tiles nobody sees.

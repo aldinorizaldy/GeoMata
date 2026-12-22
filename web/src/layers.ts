@@ -2,7 +2,7 @@
 import { $, el } from './dom';
 import type { Grid } from './lib/grid';
 import * as ix from './lib/indices';
-import { classShares, CLASSES, landcoverYears, paintClasses, readLandcover } from './lib/landcover';
+import { classShares, CLASSES, landcoverYears, paintClasses, readLandcover, type LcClass } from './lib/landcover';
 import { ndviChange } from './lib/change';
 import { shortDate } from './format';
 import { readBand, withSnow, type SceneMeta } from './lib/scenes';
@@ -69,7 +69,7 @@ export class Layers {
       this.grid = grid;
       this.then = undefined;
       this.terrain = undefined; this.years = []; this.year = 0; this.cover.clear(); this.failed.clear();
-      if (grid) { void this.loadTerrain(grid); void this.loadCover(grid); }
+      if (grid) { void this.loadTerrain(grid); void this.loadCover(grid); } else $('legend').hidden = true;
     }
     this.render();
     this.onData();
@@ -186,9 +186,9 @@ export class Layers {
     return { ...ix.RAMPS.elevation, min: lo, max: Math.max(s?.max ?? 1, lo + 10) };
   }
 
-  /** The current layer for one image. Null while its data is not here yet. */
-  private picture(shot: Shot): Picture | null {
-    const { photo: p } = shot, { id } = this, size = { w: p.grid.w, h: p.grid.h, smooth: true };
+  /** One layer for one image. Null while its data is not here yet. */
+  private picture(shot: Shot, id: LayerId): Picture | null {
+    const { photo: p } = shot, size = { w: p.grid.w, h: p.grid.h, smooth: true };
     if (id === 'photo') return { ...size, px: ix.paintRgb(p.rgb, ix.stretchFor(p.rgb, p.mask)) };
     // Plants reflect far more infrared than visible light, so it is toned down to match.
     if (id === 'infrared') return shot.nir ? { ...size, px: ix.paintRgb([shot.nir.map((v) => v * 0.45), p.rgb[0], p.rgb[1]], ix.stretchFor(p.rgb, p.mask)) } : null;
@@ -198,42 +198,70 @@ export class Layers {
     return v && { ...size, px: ix.paintRamp(v, ix.RAMPS[id]) };
   }
 
+  /** The pictures of a layer: two while comparing, earlier first. Null while the data is not here yet. */
+  shown(id = this.id): { pics: Picture[]; dates: string[]; grid: Grid } | null {
+    const { terrain: t, grid: g } = this;
+    if (!g) return null;
+    if (id === 'cover') {
+      const v = this.cover.get(this.year);
+      return v ? { pics: [{ w: g.w, h: g.h, px: paintClasses(v), smooth: false }], dates: [String(this.year)], grid: g } : null;
+    }
+    if (id === 'elevation' || id === 'slope') {
+      if (!t) return null;
+      const px = id === 'slope' ? ix.paintRamp(t.slope, ix.RAMPS.slope) : ix.paintRamp(t.elevation, this.heights(), t.shade);
+      return { pics: [{ w: t.grid.w, h: t.grid.h, px, smooth: true }], dates: [], grid: t.grid };
+    }
+    const pair = this.pair(), days = pair?.map((s) => s.photo.scene.date);
+    if (id === 'change') {
+      const v = this.change();
+      return v && { pics: [{ w: g.w, h: g.h, px: ix.paintRamp(v, ix.RAMPS.change), smooth: true }], dates: [days!.join(' to ')], grid: g };
+    }
+    if (pair) {
+      const [a, b] = pair.map((s) => this.picture(s, id));
+      return a && b ? { pics: [a, b], dates: days!, grid: g } : null;
+    }
+    const one = this.now && this.picture(this.now, id);
+    return one ? { pics: [one], dates: [this.now!.photo.scene.date], grid: this.now!.photo.grid } : null;
+  }
+
   /** Paints the current layer. False while its data is not here yet. */
   private paint(): boolean {
-    const { terrain: t, grid: g } = this;
-    if (!g) return false;
-    if (this.id === 'cover') {
-      const v = this.cover.get(this.year);
-      if (v) this.view.showPicture({ w: g.w, h: g.h, px: paintClasses(v), smooth: false }, g);
-      return !!v;
-    }
-    if (this.id === 'elevation' || this.id === 'slope') {
-      if (!t) return false;
-      const px = this.id === 'slope' ? ix.paintRamp(t.slope, ix.RAMPS.slope) : ix.paintRamp(t.elevation, this.heights(), t.shade);
-      this.view.showPicture({ w: t.grid.w, h: t.grid.h, px, smooth: true }, t.grid);
-      return true;
-    }
-    if (this.id === 'change') {
-      const v = this.change();
-      if (v) this.view.showPicture({ w: g.w, h: g.h, px: ix.paintRamp(v, ix.RAMPS.change), smooth: true }, g);
-      return !!v;
-    }
-    const pair = this.pair();
-    if (pair) {
-      const [a, b] = pair.map((s) => this.picture(s));
-      if (!a || !b) return false;
-      $('tag-a').textContent = shortDate(pair[0].photo.scene.date);
-      $('tag-b').textContent = shortDate(pair[1].photo.scene.date);
-      this.view.showPicture(b, g, a);
-      return true;
-    }
-    const one = this.now && this.picture(this.now);
-    if (one) this.view.showPicture(one, this.now!.photo.grid);
-    return !!one;
+    const s = this.shown();
+    if (!s) return false;
+    const [a, b] = s.pics;
+    if (b) {
+      $('tag-a').textContent = shortDate(s.dates[0]);
+      $('tag-b').textContent = shortDate(s.dates[1]);
+      this.view.showPicture(b, s.grid, a);
+    } else this.view.showPicture(a, s.grid);
+    return true;
+  }
+
+  /** True once every number is final: all data is here or has failed. */
+  ready(): boolean {
+    const shots = this.comparing ? [this.now, this.then] : [this.now];
+    return shots.every((s) => s?.photo.sharp && (s.nir || s.failed.has('nir')))
+      && (!!this.terrain || this.failed.has('terrain'))
+      && (this.failed.has('cover') || (this.years.length > 0 && [this.years[0], this.years[this.years.length - 1]].every((y) => this.cover.has(y))));
+  }
+
+  /** What the colours of a loaded layer mean. */
+  key(id: LayerId): { classes?: LcClass[]; ramp?: ix.Ramp; marks?: string[]; help: string } {
+    if (id === 'cover') { const seen = classShares(this.cover.get(this.year)!); return { classes: CLASSES.filter((c) => seen.has(c.id)), help: '' }; }
+    const cloudy = [this.now, this.then].some((x) => x?.photo.mask.includes(0));
+    const gaps = id === 'change' ? ' Gaps: water, cloud, snow.' : ['ndvi', 'ndwi', 'ndbi'].includes(id) && cloudy ? ' Gaps are cloud or shadow.' : '';
+    const help = LAYERS.find((l) => l.id === id)!.help + gaps;
+    if (id === 'photo' || id === 'infrared') return { help };
+    const ramp = id === 'elevation' ? this.heights() : ix.RAMPS[id];
+    const mark = (v: number) => (id === 'elevation' ? `${Math.round(v).toLocaleString('en')} m` : id === 'slope' ? (v >= 40 ? '40°+' : `${v}°`)
+      : id === 'change' ? (v < 0 ? 'Less green' : v > 0 ? 'Greener' : 'Same') : String(+v.toFixed(2)));
+    return { ramp, marks: [ramp.min, (ramp.min + ramp.max) / 2, ramp.max].map(mark), help };
   }
 
   render() {
-    $('layers').hidden = $('legend').hidden = !this.grid;
+    // The legend stays put while a site loads. Hiding it would resize the map and shift the site.
+    $('layers').hidden = !this.grid;
+    if (this.grid) $('legend').hidden = false;
     $('layers').querySelectorAll('button').forEach((b) => {
       b.setAttribute('aria-pressed', String(b.dataset.id === this.id));
       if (b.dataset.id === 'change') b.hidden = !this.comparing;
@@ -253,29 +281,23 @@ export class Layers {
       box.replaceChildren(el('p', { textContent: broken ? `${info.name} could not be loaded. Try again later.` : noPhoto ? 'No image to show here.' : `Loading ${info.name.toLowerCase()}…` }));
       return;
     }
-    if (id === 'cover') {
-      const seen = classShares(this.cover.get(this.year)!);
+    const { classes, ramp, marks, help } = this.key(id);
+    if (classes) {
       const pick = document.createElement('select');
       pick.id = 'year';
       pick.setAttribute('aria-label', 'Land cover year');
       pick.append(...[...this.years].reverse().map((y) => new Option(String(y), String(y), false, y === this.year)));
       pick.onchange = () => this.chooseYear(Number(pick.value));
-      box.replaceChildren(pick, el('ul', {}, ...CLASSES.filter((c) => seen.has(c.id)).map((c) => el('li', {}, swatch(c.color), c.name))));
+      box.replaceChildren(pick, el('ul', {}, ...classes.map((c) => el('li', {}, swatch(c.color), c.name))));
       return;
     }
     const kids: Node[] = [];
-    const bar = (r: ix.Ramp, f: (v: number) => string) => {
+    if (ramp) {
       const i = el('i', { className: 'ramp' });
-      i.style.background = ix.cssRamp(r);
-      kids.push(el('div', { className: 'scale' }, i, ...[r.min, (r.min + r.max) / 2, r.max].map((v) => el('span', { textContent: f(v) }))));
-    };
-    if (id === 'elevation') bar(this.heights(), (v) => `${Math.round(v).toLocaleString('en')} m`);
-    else if (id === 'slope') bar(ix.RAMPS.slope, (v) => (v >= 40 ? '40°+' : `${v}°`));
-    else if (id === 'change') bar(ix.RAMPS.change, (v) => (v < 0 ? 'Less green' : v > 0 ? 'Greener' : 'Same'));
-    else if (id !== 'photo' && id !== 'infrared') bar(ix.RAMPS[id], (v) => String(+v.toFixed(2)));
-    const cloudy = [this.now, this.then].some((x) => x?.photo.mask.includes(0));
-    const gaps = id === 'change' ? ' Gaps: water, cloud, snow.' : ['ndvi', 'ndwi', 'ndbi'].includes(id) && cloudy ? ' Gaps are cloud or shadow.' : '';
-    box.replaceChildren(...kids, el('p', { textContent: info.help + gaps }));
+      i.style.background = ix.cssRamp(ramp);
+      kids.push(el('div', { className: 'scale' }, i, ...marks!.map((m) => el('span', { textContent: m }))));
+    }
+    box.replaceChildren(...kids, el('p', { textContent: help }));
   }
 }
 

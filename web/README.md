@@ -70,3 +70,11 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
   without a usable image is skipped and drawn dashed, never filled in.
 - Pixels are averaged to 40, 80 or 160 m depending on the site size. On 18 real images this moved the
   average by 0.03 at most.
+
+## What can be saved
+
+- **PDF report:** the browser's own print window. A separate page, `#print`, shows only on paper.
+- **Image:** the current layer as PNG, with name, dates, scale bar, legend and credits. Two pictures while comparing.
+- **CSV:** the numbers of the report without rounding, plus the trend if it was loaded. `report.ts` collects them
+  while it draws the page, so page, PDF and CSV cannot disagree.
+- The site name stays in the browser. It is not part of the link.

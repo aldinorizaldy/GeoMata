@@ -51,7 +51,17 @@
       <div id="report"></div>
       <h2>Selected site</h2>
       <dl id="facts"></dl>
-      <button id="share" type="button">Copy link</button>
+      <section id="save">
+        <h2>Save and share</h2>
+        <label class="field" for="name">Site name, optional<input id="name" type="text" maxlength="80" autocomplete="off" enterkeyhint="done" /></label>
+        <div id="save-buttons">
+          <button id="save-pdf" type="button">PDF report</button>
+          <button id="save-image" type="button">Save image</button>
+          <button id="save-csv" type="button">Numbers (CSV)</button>
+          <button id="share" type="button">Copy link</button>
+        </div>
+        <p id="save-note" class="note" aria-live="polite"></p>
+      </section>
     </section>
     <section id="intro">
       <h2>Tap the map, or try a place</h2>
@@ -65,6 +75,7 @@
       <p><a href="https://github.com/aldinorizaldy/GeoMata" target="_blank" rel="noopener">Source code</a></p>
     </footer>
   </aside>
+  <div id="print"></div>
   <script type="module" src="./src/main.ts"></script>
 </body>
 </html>

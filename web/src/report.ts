@@ -1,6 +1,7 @@
 /** The site numbers, in hectares first. */
 import { $, el, note } from './dom';
 import { hectares, longDate, percent } from './format';
+import type { Row } from './lib/csv';
 import { CLEAR_CHANGE, differentSeasons } from './lib/change';
 import { stats } from './lib/indices';
 import { CLASSES } from './lib/landcover';
@@ -8,14 +9,18 @@ import { SNOW } from './lib/scenes';
 import { area, sampleOn, SLOPES, type Area } from './lib/surface';
 import { swatch, type Layers } from './layers';
 
-type Row = [name: string | Node, ...values: string[]];
+type Line = [name: string | Node, ...values: string[]];
+
+/** The numbers on show, unrounded, for the CSV. Filled while the report is drawn, so the two always agree. */
+export let rows: Row[] = [];
+const keep = (section: string, date?: string) => (item: string, value: number, unit = '', share?: number) => { rows.push({ section, item, date, value, unit, share }); };
 
 const both = (a: Area) => [hectares(a.ha), percent(a.share)];
 
-function table(rows: Row[], head?: string[]) {
+function table(lines: Line[], head?: string[]) {
   return el('table', {},
     ...(head ? [el('thead', {}, el('tr', {}, ...head.map((h) => el('th', { scope: 'col', textContent: h }))))] : []),
-    el('tbody', {}, ...rows.map(([name, ...values]) => el('tr', {}, el('th', { scope: 'row' }, name), ...values.map((v) => el('td', { textContent: v }))))));
+    el('tbody', {}, ...lines.map(([name, ...values]) => el('tr', {}, el('th', { scope: 'row' }, name), ...values.map((v) => el('td', { textContent: v }))))));
 }
 
 const block = (title: string, ...kids: Node[]) => el('section', {}, el('h2', { textContent: title }), ...kids);
@@ -32,12 +37,18 @@ function surface(l: Layers): Node | null {
   const land = stats(ndvi.map((v, i) => (water[i] === 1 ? NaN : v)));
   const seen = Float32Array.from(p.classes, (v, i) => (p.mask[i] ? v : NaN));
   const snow = area(seen, res, (v) => v === SNOW), hidden = p.mask.reduce((n, v) => n + (v ? 0 : 1), 0) * res * res / 10_000;
+  const green = area(ndvi, res, (v) => v > 0.4), wet = area(water, res, (v) => v === 1), add = keep('Surface', p.scene.date);
+  add('Green vegetation (NDVI over 0.4)', green.ha, 'ha', green.share);
+  add('Open water', wet.ha, 'ha', wet.share);
+  add('Snow', snow.ha, 'ha', snow.share);
+  if (land) add('Average NDVI on land', land.mean);
+  add('Hidden by cloud, smoke, shadow or missing data', hidden, 'ha');
   return block(title,
     table([
-      ['Green vegetation (NDVI over 0.4)', ...both(area(ndvi, res, (v) => v > 0.4))],
-      ['Open water', ...both(area(water, res, (v) => v === 1))],
-      ...(snow.share > 0.005 ? [['Snow', ...both(snow)] as Row] : []),
-      ...(land ? [['Average NDVI on land', '', land.mean.toFixed(2)] as Row] : []),
+      ['Green vegetation (NDVI over 0.4)', ...both(green)],
+      ['Open water', ...both(wet)],
+      ...(snow.share > 0.005 ? [['Snow', ...both(snow)] as Line] : []),
+      ...(land ? [['Average NDVI on land', '', land.mean.toFixed(2)] as Line] : []),
     ]),
     ...(hidden >= 0.5 ? [note(`Cloud, smoke, shadow or missing data hides ${hectares(hidden)}. It is not counted.`)] : []),
     ...(snow.share > 0.005 ? [note('Snow covers plants, so there may be more vegetation than shown.')] : []));
@@ -55,6 +66,11 @@ function change(l: Layers): Node | null {
   if (!d) return block(title, note('Measuring…'));
   const { res } = a.grid, less = area(d, res, (v) => v < -CLEAR_CHANGE), more = area(d, res, (v) => v > CLEAR_CHANGE), all = area(d, res, () => true);
   if (!all.ha) return block(title, note('Cloud, smoke or water covers the site on one of these dates, so the change cannot be measured.'));
+  const add = keep('Change', `${from} to ${to}`), same = all.ha - less.ha - more.ha;
+  add('Less green (NDVI down over 0.2)', less.ha, 'ha', less.share);
+  add('Greener (NDVI up over 0.2)', more.ha, 'ha', more.share);
+  add('Little change', same, 'ha', same / all.ha);
+  add('Land visible on both dates', all.ha, 'ha');
   const hazy = [a, b].filter((p) => p.hazy).map((p) => longDate(p.scene.date));
   return block(title,
     ...(hazy.length ? [warn(`The image of ${hazy.join(' and ')} is hazy. Haze looks like plant loss or gain, so do not rely on these numbers.`)] : []),
@@ -62,7 +78,7 @@ function change(l: Layers): Node | null {
     table([
       ['Less green (NDVI down over 0.2)', ...both(less)],
       ['Greener (NDVI up over 0.2)', ...both(more)],
-      ['Little change', hectares(all.ha - less.ha - more.ha), percent(1 - less.share - more.share)],
+      ['Little change', hectares(same), percent(same / all.ha)],
     ]),
     note(`Compares the ${hectares(all.ha)} of land visible on both dates.`));
 }
@@ -72,10 +88,11 @@ function cover(l: Layers): Node {
   const first = l.years[0], last = l.years[l.years.length - 1], a = l.cover.get(first), b = l.cover.get(last);
   if (!a || !b) return block('Land cover', note('Loading…'));
   const { res } = l.grid!, ha = (v: Uint8Array, id: number) => area(v, res, (x) => x === id).ha;
-  const rows = CLASSES.map((c) => ({ c, from: ha(a, c.id), to: ha(b, c.id) })).filter((r) => r.from || r.to).sort((x, y) => y.to - x.to);
-  if (!rows.length) return block('Land cover', note('This place is not on the land cover map.'));
+  const found = CLASSES.map((c) => ({ c, from: ha(a, c.id), to: ha(b, c.id) })).filter((r) => r.from || r.to).sort((x, y) => y.to - x.to);
+  if (!found.length) return block('Land cover', note('This place is not on the land cover map.'));
+  for (const r of found) for (const [year, v] of new Map([[first, r.from], [last, r.to]])) keep('Land cover', String(year))(r.c.name, v, 'ha', v / ((l.grid!.w * l.grid!.h * res * res) / 10_000));
   return block('Land cover',
-    table(rows.map((r) => [el('span', {}, swatch(r.c.color), r.c.name), hectares(r.from), hectares(r.to)]), ['Class', String(first), String(last)]),
+    table(found.map((r) => [el('span', {}, swatch(r.c.color), r.c.name), hectares(r.from), hectares(r.to)]), ['Class', String(first), String(last)]),
     note('A yearly map made by a computer model. Small shifts between years are often map noise, and oil palm can count as trees or crops.'));
 }
 
@@ -88,15 +105,19 @@ function terrain(l: Layers): Node {
   const land = (v: Float32Array) => { const on = sampleOn(g, t.grid, v); return map ? on.map((x, i) => (map[i] === 1 ? NaN : x)) : on; };
   const e = stats(land(t.elevation)), slope = land(t.slope), s = stats(slope);
   if (!e || !s) return block('Terrain', note('This site is all water.'));
+  const add = keep('Terrain'), steps = SLOPES.map((c): [typeof c, Area] => [c, area(slope, g.res, (v) => v >= c.from && v < c.to)]).filter(([, x]) => x.ha > 0);
+  add('Lowest elevation', e.min, 'm'); add('Highest elevation', e.max, 'm'); add('Average slope', s.mean, 'degrees');
+  for (const [c, x] of steps) add(c.name, x.ha, 'ha', x.share);
   return block('Terrain',
     table([
       ['Elevation', '', `${Math.round(e.min).toLocaleString('en')} to ${Math.round(e.max).toLocaleString('en')} m`],
       ['Average slope', '', `${s.mean.toFixed(1)}°`],
-      ...SLOPES.map((c): [typeof c, Area] => [c, area(slope, g.res, (v) => v >= c.from && v < c.to)]).filter(([, a]) => a.ha > 0).map(([c, a]): Row => [c.name, ...both(a)]),
+      ...steps.map(([c, x]): Line => [c.name, ...both(x)]),
     ]),
     note('Land only, from about 30 m data. Small banks and terraces do not show.'));
 }
 
 export function renderReport(l: Layers) {
+  rows = [];
   $('report').replaceChildren(...(l.grid ? [change(l), surface(l), cover(l), terrain(l)].filter((n): n is Node => !!n) : []));
 }

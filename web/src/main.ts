@@ -1,7 +1,7 @@
 import '@fontsource-variable/instrument-sans';
 import './style.css';
 import { $, el, note } from './dom';
-import { makeGrid, MAX_LAT, tileAt, toUtm, isSouth, type Aoi } from './lib/grid';
+import { makeGrid, MAX_LAT, tileAt, toUtm, isSouth } from './lib/grid';
 import { yearsBefore } from './lib/change';
 import { Images } from './images';
 import { Layers } from './layers';
@@ -9,6 +9,7 @@ import { renderReport } from './report';
 import { DEFAULT_SIZE, FIRST_DAY, fromHash, isDay, SIZES, toHash, today, type View } from './link';
 import { MapView } from './map';
 import { bindSearch } from './search';
+import { Save } from './save';
 import { TrendPanel } from './trend-panel';
 
 const EXAMPLES = [
@@ -21,12 +22,13 @@ const EXAMPLES = [
 
 const view = new MapView();
 const remember = (part: Partial<View>) => { if (site) { site = { ...site, ...part }; history.replaceState(null, '', toHash(site)); } };
-const layers: Layers = new Layers(view, (layer) => remember({ layer }), () => renderReport(layers));
+const layers: Layers = new Layers(view, (layer) => remember({ layer }), () => { renderReport(layers); save?.update(); });
 const images = new Images(view, layers, (image) => remember({ image }),
   (image) => { if (site) { open({ ...site, image }, false); if (innerWidth <= 760) scrollTo({ top: 0 }); } },
   (compareImage) => { remember({ compareImage, ...(compareImage ? {} : { compare: undefined }) }); });
 const trend = new TrendPanel(() => images.place());
 let site: View | null = null;
+const save: Save | undefined = new Save(layers, trend, () => site);
 let size = DEFAULT_SIZE;
 let date = today();
 
@@ -40,7 +42,7 @@ function showSizes() {
 }
 
 /** Opens a site. `move` is false when only the image changes. */
-function open(next: View, move = true) {
+function open(next: View, move = true, name = '') {
   const { aoi } = next;
   if (Math.abs(aoi.lat) > MAX_LAT) {
     $('results').replaceChildren(note('Satellite images stop near the poles. Pick a place closer to the equator.'));
@@ -50,6 +52,8 @@ function open(next: View, move = true) {
   layers.id = next.layer ?? layers.id;
   if (layers.id === 'change' && !next.compare) layers.id = 'photo';
   $<HTMLInputElement>('cdate').value = next.compare ?? '';
+  // A new place needs a new name. Another date or size keeps it.
+  if (name || !site || site.aoi.lat.toFixed(5) !== aoi.lat.toFixed(5) || site.aoi.lon.toFixed(5) !== aoi.lon.toFixed(5)) $<HTMLInputElement>('name').value = name;
   site = { ...next, layer: layers.id };
   size = aoi.size;
   date = $<HTMLInputElement>('date').value = next.date;
@@ -71,8 +75,7 @@ function open(next: View, move = true) {
 }
 
 function bind() {
-  const pick = (aoi: Aoi) => open({ aoi, date });
-  bindSearch((lat, lon) => pick({ lat, lon, size }));
+  bindSearch((lat, lon, name) => open({ aoi: { lat, lon, size }, date }, true, name));
   const day = $<HTMLInputElement>('date');
   Object.assign(day, { min: FIRST_DAY, max: today(), value: date });
   day.onchange = () => { if (site && isDay(day.value)) open({ aoi: site.aoi, date: day.value, compare: site.compare, compareImage: site.compareImage }, false); };
@@ -98,7 +101,7 @@ function bind() {
   showSizes();
   const list = $('examples');
   list.className = 'list';
-  list.append(...EXAMPLES.map((x) => el('li', {}, el('button', { type: 'button', onclick: () => { open({ aoi: { lat: x.lat, lon: x.lon, size: x.size }, date: x.date ?? today(), image: x.image, compare: x.compare, compareImage: x.compareImage, layer: x.layer }); scrollTo({ top: 0 }); } },
+  list.append(...EXAMPLES.map((x) => el('li', {}, el('button', { type: 'button', onclick: () => { open({ aoi: { lat: x.lat, lon: x.lon, size: x.size }, date: x.date ?? today(), image: x.image, compare: x.compare, compareImage: x.compareImage, layer: x.layer }, true, x.name); scrollTo({ top: 0 }); } },
     el('b', { textContent: x.name }), el('span', { textContent: x.what })))));
   $('share').onclick = async () => {
     const b = $('share');
