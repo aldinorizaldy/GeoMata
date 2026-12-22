@@ -25,10 +25,10 @@ export function slopeAndShade(e: Float32Array, w: number, h: number, res: number
   return { slope, shade };
 }
 
-async function loadTile(x: number, y: number): Promise<Uint8ClampedArray | null> {
-  const n = 2 ** ZOOM;
+export async function loadTile(x: number, y: number, zoom = ZOOM): Promise<Uint8ClampedArray | null> {
+  const n = 2 ** zoom;
   if (y < 0 || y >= n) return null;
-  const r = await fetch(`${TILES}${ZOOM}/${((x % n) + n) % n}/${y}.png`);
+  const r = await fetch(`${TILES}${zoom}/${((x % n) + n) % n}/${y}.png`);
   if (!r.ok) throw new Error(`The elevation archive answered with error ${r.status}.`);
   const bmp = await createImageBitmap(await r.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
   const ctx = new OffscreenCanvas(256, 256).getContext('2d', { willReadFrequently: true })!;
@@ -67,4 +67,33 @@ export async function readTerrain(area: Grid): Promise<Terrain> {
   const elevation = new Float32Array(g.w * g.h);
   for (let r = 0; r < g.h; r++) elevation.set(e.subarray((r + 1) * W + 1, (r + 1) * W + 1 + g.w), r * g.w);
   return { grid: g, elevation, ...slopeAndShade(e, g.w, g.h, g.res) };
+}
+
+const kept = new Map<string, Promise<Float32Array | null>>();
+
+/** Heights of one 256 by 256 tile, kept for the pieces next to it. */
+function heightsOf(zoom: number, x: number, y: number): Promise<Float32Array | null> {
+  const n = 2 ** zoom, key = `${zoom}/${((x % n) + n) % n}/${y}`;
+  let p = kept.get(key);
+  if (!p) {
+    p = loadTile(x, y, zoom).then((d) => d && Float32Array.from({ length: 65536 }, (_, i) => decode(d[i * 4], d[i * 4 + 1], d[i * 4 + 2])));
+    p.catch(() => kept.delete(key));
+    kept.set(key, p);
+    if (kept.size > 150) kept.delete(kept.keys().next().value!);
+  }
+  return p;
+}
+
+/** Heights of `w` by `h` cells of the world grid at one zoom, starting at cell (x0, y0). NaN past the poles. */
+export async function heightWindow(zoom: number, x0: number, y0: number, w: number, h: number): Promise<Float32Array> {
+  const out = new Float32Array(w * h).fill(NaN), jobs: Promise<void>[] = [];
+  for (let ty = Math.floor(y0 / 256); ty * 256 < y0 + h; ty++) for (let tx = Math.floor(x0 / 256); tx * 256 < x0 + w; tx++) {
+    jobs.push(heightsOf(zoom, tx, ty).then((t) => {
+      if (!t) return;
+      const a = Math.max(x0, tx * 256), b = Math.min(x0 + w, tx * 256 + 256);
+      for (let y = Math.max(y0, ty * 256); y < Math.min(y0 + h, ty * 256 + 256); y++) out.set(t.subarray((y - ty * 256) * 256 + a - tx * 256, (y - ty * 256) * 256 + b - tx * 256), (y - y0) * w + a - x0);
+    }));
+  }
+  await Promise.all(jobs);
+  return out;
 }

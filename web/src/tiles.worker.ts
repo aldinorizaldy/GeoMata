@@ -1,15 +1,22 @@
 /** Makes the pieces of the draggable satellite photo, away from the page so that dragging stays smooth. */
 import { keepUpTo, openCog, readWindow } from './lib/blocks';
-import { isSouth, makeGrid } from './lib/grid';
-import { stretchFor, type Stretch } from './lib/indices';
-import { boxAround, boxOf, inside, latOf, levelFor, lonOf, mesh, metresPerPixel, needed, squaresFor, type Box, type Ring } from './lib/mosaic';
-import { daysBetween, findClear, findClearer, hints, listScenes, maskFrom, pixelShift, resolveTile, sceneMeta, shareOf, spanAround, type SceneMeta } from './lib/scenes';
+import { isSouth, makeGrid, tileAt } from './lib/grid';
+import { paintRamp, RAMPS, stretchFor, type Stretch } from './lib/indices';
+import { paintClasses, yearsFor } from './lib/landcover';
+import { boxAround, boxOf, inside, latOf, levelFor, lonOf, mesh, metresPerPixel, needed, squaresFor, xOf, yOf, type Box, type Ring } from './lib/mosaic';
+import { daysBetween, findClear, findClearer, hints, isHidden, listScenes, maskFrom, pixelShift, resolveTile, sceneMeta, shareOf, spanAround, type SceneMeta } from './lib/scenes';
+import { heightWindow, slopeAndShade } from './lib/terrain';
+import type { LayerId } from './link';
 
+/** Every map but the comparison of two dates. */
+export type MapLayer = Exclude<LayerId, 'change'>;
 export type Ask =
   | { type: 'start'; memory: number }
   | { type: 'place'; key: string; date: string; lon: number; lat: number; /** Metres per pixel of the coarse photo, which also sets the brightness. */ res: number; /** The satellite to prefer, when known. */ first?: string }
-  | { type: 'tile'; id: number; key: string; coarse: boolean; /** Pixels along one side. Fewer means coarser data. */ size: number; z: number; x: number; y: number }
+  | { type: 'tile'; id: number; key: string; layer: MapLayer; /** Land cover year, or the lowest and highest height as "0_500". */ extra: string; coarse: boolean; /** Pixels along one side. Fewer means coarser data. */ size: number; z: number; x: number; y: number }
   | { type: 'stop'; id: number }
+  /** The map on show needs no photo. */
+  | { type: 'quiet' }
   | ({ type: 'ask'; id: number } & Question);
 export type Question =
   /** How the middle of the screen looks on a day. */
@@ -18,14 +25,20 @@ export type Question =
   | { what: 'days'; from: string; to: string; lon: number; lat: number }
   | { what: 'nearest'; date: string; today: string; lon: number; lat: number }
   /** The clearest image near a date. With `above`, one that shows clearly more than that share, even if further away. */
-  | { what: 'find'; date: string; today: string; lon: number; lat: number; above?: number };
+  | { what: 'find'; date: string; today: string; lon: number; lat: number; above?: number }
+  /** Lowest and highest ground in view. */
+  | { what: 'heights'; west: number; south: number; east: number; north: number }
+  /** Years with land cover here. */
+  | { what: 'years'; lon: number; lat: number };
 export interface Replies {
+  heights: [number, number];
+  years: number[];
   here: { covered: boolean; clear: number };
   days: string[];
   nearest: string | null;
   find: { date: string; platform: string; clear: number } | 'no images' | null;
 }
-export type Answer = { type: 'tile'; id: number; image?: ImageBitmap; error?: string } | { type: 'bytes'; bytes: number } | { type: 'reply'; id: number; value?: unknown; error?: string } | { type: 'cloudy'; id: number };
+export type Answer = { type: 'tile'; id: number; image?: ImageBitmap; /** Land cover classes in it. */ seen?: number[]; error?: string } | { type: 'bytes'; bytes: number } | { type: 'reply'; id: number; value?: unknown; error?: string } | { type: 'cloudy'; id: number };
 
 const send = (a: Answer, move: Transferable[] = []) => (self as unknown as Worker).postMessage(a, move);
 
@@ -40,10 +53,15 @@ self.fetch = async (...a: Parameters<typeof fetch>) => {
 };
 
 /** One date, with the brightness and the satellite that stay the same while dragging. */
-interface Look { date: string; first: Promise<string>; stretch: Promise<Stretch> }
+interface Look { date: string; /** Both are worked out only when a map needs them. */ first: () => Promise<string>; stretch: () => Promise<Stretch>; /** Stops the brightness step. It starts again if a map asks. */ stop: () => void }
 const looks = new Map<string, Look>();
 
 interface File { scene: SceneMeta; zone: number; south: boolean; outline?: Ring[] }
+/** Anything in UTM that can fill part of a map piece. */
+interface Source { zone: number; south: boolean; outline?: Ring[]; url: (band: string) => string; shift: () => Promise<number | null> }
+/** Classes must not be blended. */
+const CLASSES = new Set(['SCL', 'cover']);
+const sourcesOf = (files: File[]): Source[] => files.map((f) => ({ ...f, url: (b) => `${f.scene.url}${b}.tif`, shift: () => pixelShift(f.scene) }));
 const BANDS = ['B04', 'B03', 'B02'];
 const at = (b: Box, x: number, y: number): [number, number] => [lonOf(b.x0 + (b.x1 - b.x0) * x), latOf(b.y0 + (b.y1 - b.y0) * y)];
 /** 17 by 17 points over a box, to see which files it needs. */
@@ -72,18 +90,17 @@ async function filesFor(box: Box, date: string, first = '', early = BANDS): Prom
 }
 
 /**
- * Bands of one day over a box, `n` by `n` pixels, as stored numbers with ESA's shift removed. 0 is no data.
+ * Bands over a box, `n` by `n` pixels, as stored numbers with ESA's shift removed. 0 is no data.
  * Later files only fill what the earlier ones leave empty.
  */
-async function read(box: Box, n: number, date: string, bands: string[], first: string, signal: AbortSignal): Promise<{ data: Uint16Array[]; empty: number }> {
+async function read(box: Box, n: number, bands: string[], files: Source[], signal: AbortSignal, all = false): Promise<{ data: Uint16Array[]; empty: number }> {
   const out = bands.map(() => new Uint16Array(n * n)), wanted = metresPerPixel(box, n);
-  const files = await filesFor(box, date, first);
   signal.throwIfAborted();
-  const open = async (f: File) => {
+  const open = async (f: Source) => {
     const m = mesh(box, f.zone, f.south);
     const west = Math.min(...m.x), east = Math.max(...m.x), low = Math.min(...m.y), high = Math.max(...m.y);
-    const [shift, ...parts] = await Promise.all([pixelShift(f.scene), ...bands.map(async (b) => {
-      const c = await openCog(`${f.scene.url}${b}.tif`), i = levelFor(c.levels.map((l) => l.res), wanted), l = c.levels[i];
+    const [shift, ...parts] = await Promise.all([f.shift(), ...bands.map(async (b) => {
+      const c = await openCog(f.url(b)), i = levelFor(c.levels.map((l) => l.res), wanted), l = c.levels[i];
       const x = Math.floor((west - c.x0) / l.res) - 1, y = Math.floor((c.y1 - high) / l.res) - 1;
       const w = Math.ceil((east - west) / l.res) + 4, h = Math.ceil((high - low) / l.res) + 4;
       if (x >= l.w || y >= l.h || x + w <= 0 || y + h <= 0) return null;
@@ -108,7 +125,7 @@ async function read(box: Box, n: number, date: string, bands: string[], first: s
           const { c, res, win } = parts[b]!, px = (X - c.x0) / res - win.x, py = (c.y1 - Y) / res - win.y;
           let value = win.data[Math.floor(py) * win.w + Math.floor(px)];
           if (!value) { ok = false; break; }
-          if (bands[b] !== 'SCL') {
+          if (!CLASSES.has(bands[b])) {
             // Blend the four nearest pixels, unless one has no data.
             const sx = px - 0.5, sy = py - 0.5, ix = Math.floor(sx), iy = Math.floor(sy), fx = sx - ix, fy = sy - iy, q = iy * win.w + ix;
             const p0 = win.data[q], p1 = win.data[q + 1], p2 = win.data[q + win.w], p3 = win.data[q + win.w + 1];
@@ -122,7 +139,7 @@ async function read(box: Box, n: number, date: string, bands: string[], first: s
     }
   };
   // Outlines are known, so the files that matter load together.
-  const now = needed(files, spotsIn(box));
+  const now = all ? files : needed(files, spotsIn(box));
   for (const part of await Promise.all(now.map(open))) fill(part);
   // Outlines are a little rough. Other files may still fill a strip along the edge.
   if (empty) {
@@ -136,22 +153,90 @@ async function read(box: Box, n: number, date: string, bands: string[], first: s
 /** Sets the brightness by the middle 10 km, once for a place and date. */
 function lookFor(date: string, lon: number, lat: number, res: number, wish = ''): Look {
   // The square under the place comes first, and there the satellite that covers most of it.
-  const first = filesFor(boxAround(lon, lat, 100), date, '', [...BANDS, 'SCL']).then((f) => (f.some((x) => x.scene.platform === wish) ? wish : f[0]?.scene.platform ?? ''));
-  const stretch = first.then(async (f) => {
-    const { data } = await read(boxAround(lon, lat, 10_000), Math.round(10_000 / res), date, [...BANDS, 'SCL'], f, new AbortController().signal);
+  const first = lazy(() => filesFor(boxAround(lon, lat, 100), date, '', [...BANDS, 'SCL']).then((f) => (f.some((x) => x.scene.platform === wish) ? wish : f[0]?.scene.platform ?? '')));
+  let going = new AbortController();
+  const stretch = lazy(async () => {
+    going = new AbortController();
+    const { data } = await ofDay(boxAround(lon, lat, 10_000), Math.round(10_000 / res), date, [...BANDS, 'SCL'], await first(), going.signal);
     const [r, g, b] = data.map((d) => Float32Array.from(d, (v) => (v ? v / 10_000 : NaN)));
     return stretchFor([r, g, b], maskFrom(data[3]));
   });
-  return { date, first, stretch };
+  return { date, first, stretch, stop: () => going.abort() };
 }
 
-async function paint(look: Look, box: Box, size: number, signal: AbortSignal): Promise<ImageBitmap> {
-  const [{ data: [r, g, b], empty }, { lo, hi }] = await Promise.all([look.first.then((f) => read(box, size, look.date, BANDS, f, signal)), look.stretch]);
-  if (empty === size * size) return createImageBitmap(new ImageData(1, 1));
-  const img = new ImageData(size, size), px = new Uint32Array(img.data.buffer);
-  const tone = (v: number) => Math.round(255 * Math.min(1, Math.max(0, (v / 10_000 - lo) / (hi - lo))) ** 0.75);
-  for (let i = 0; i < px.length; i++) if (r[i]) px[i] = 0xff000000 | (tone(b[i]) << 16) | (tone(g[i]) << 8) | tone(r[i]);
-  return createImageBitmap(img);
+function lazy<T>(make: () => Promise<T>): () => Promise<T> {
+  let p: Promise<T> | undefined;
+  return () => { if (!p) { p = make(); p.catch(() => { p = undefined; }); } return p; };
+}
+
+const ofDay = async (box: Box, n: number, date: string, bands: string[], first: string, signal: AbortSignal) => read(box, n, bands, sourcesOf(await filesFor(box, date, first, bands)), signal);
+
+/** Bands of each map made from the photo. The index maps also need ESA's classes, to leave cloud out. */
+const NEEDS: Partial<Record<MapLayer, string[]>> = { photo: BANDS, infrared: ['B08', 'B04', 'B03'], ndvi: ['B08', 'B04', 'SCL'], ndwi: ['B03', 'B08', 'SCL'], ndbi: ['B11', 'B08', 'SCL'] };
+const CLOUD = [222, 226, 233, 255];
+
+interface Piece { px: Uint8ClampedArray; w: number; seen?: number[] }
+
+async function paint(look: Look, layer: MapLayer, extra: string, z: number, x: number, y: number, size: number, signal: AbortSignal): Promise<Piece> {
+  const box = boxOf(z, x, y);
+  if (layer === 'elevation' || layer === 'slope') return paintGround(layer, extra, z, x, y, size);
+  if (layer === 'cover') {
+    const { data: [v] } = await read(box, size, ['cover'], await coverFor(box, Number(extra)), signal, true);
+    return { px: paintClasses(v), w: size, seen: [...new Set(v)] };
+  }
+  const bands = NEEDS[layer]!, coloured = layer === 'photo' || layer === 'infrared';
+  const [{ data }, s] = await Promise.all([look.first().then((f) => ofDay(box, size, look.date, bands, f, signal)), coloured ? look.stretch() : null]);
+  const [a, b, c] = data;
+  if (s) {
+    const px = new Uint8ClampedArray(size * size * 4), out = new Uint32Array(px.buffer);
+    const tone = (v: number) => Math.round(255 * Math.min(1, Math.max(0, (v / 10_000 - s.lo) / (s.hi - s.lo))) ** 0.75);
+    // Plants reflect far more infrared than visible light, so it is toned down to match.
+    const red = layer === 'infrared' ? 0.45 : 1;
+    for (let i = 0; i < out.length; i++) if (a[i]) out[i] = 0xff000000 | (tone(c[i]) << 16) | (tone(b[i]) << 8) | tone(a[i] * red);
+    return { px, w: size };
+  }
+  const index = new Float32Array(size * size).fill(NaN);
+  for (let i = 0; i < index.length; i++) if (a[i] && !isHidden(c[i])) index[i] = (a[i] - b[i]) / (a[i] + b[i]);
+  const px = paintRamp(index, RAMPS[layer as 'ndvi']);
+  for (let i = 0; i < index.length; i++) if (a[i] && isHidden(c[i])) px.set(CLOUD, i * 4);
+  return { px, w: size };
+}
+
+/** Land cover files for the corners and middle of a box. They stop at zone edges, so a box can need several. */
+async function coverFor(b: Box, year: number): Promise<Source[]> {
+  const zones = new Map([[0.5, 0.5], [0, 0], [1, 0], [0, 1], [1, 1]].map(([u, v]) => { const t = tileAt(...at(b, u, v)); return [gzd(t), t] as const; }));
+  return (await Promise.all([...zones].map(async ([id, t]) => {
+    const url = (await yearsFor(id)).get(year);
+    return url ? [{ zone: t.zone, south: isSouth(t.band), url: () => url, shift: async () => 0 }] : [];
+  }))).flat();
+}
+const gzd = (t: { zone: number; band: string }) => String(t.zone).padStart(2, '0') + t.band;
+
+/** The finest elevation tiles. The data itself is about 30 m in most of the world. */
+const GROUND_ZOOM = 13;
+
+/** Height or steepness. One pixel is one cell of the elevation tiles, half as many as the piece has. */
+async function paintGround(layer: 'elevation' | 'slope', range: string, z: number, x: number, y: number, size: number): Promise<Piece> {
+  const zoom = Math.min(GROUND_ZOOM, z - 1 + Math.log2(size / 256)), w = 256 * 2 ** (zoom - z), box = boxOf(z, x, y);
+  // One more cell all around, so that steepness has no seams.
+  const e = await heightWindow(zoom, x * w - 1, y * w - 1, w + 2, w + 2);
+  const { slope, shade } = slopeAndShade(e, w, w, metresPerPixel(box, w));
+  if (layer === 'slope') return { px: paintRamp(slope, RAMPS.slope), w };
+  const [min, max] = range.split('_').map(Number), height = new Float32Array(w * w);
+  for (let r = 0; r < w; r++) height.set(e.subarray((r + 1) * (w + 2) + 1, (r + 1) * (w + 2) + 1 + w), r * w);
+  return { px: paintRamp(height, { ...RAMPS.elevation, min, max }, shade), w };
+}
+
+/** Lowest and highest ground in view, from a coarse copy. Sea floor counts as sea level. */
+async function heightsIn(q: { west: number; south: number; east: number; north: number }): Promise<[number, number]> {
+  const x0 = xOf(q.west), x1 = xOf(q.east), y0 = yOf(q.north), y1 = yOf(q.south);
+  const zoom = Math.max(0, Math.min(GROUND_ZOOM, Math.floor(Math.log2(384 / 256 / Math.max(x1 - x0, y1 - y0))))), n = 256 * 2 ** zoom;
+  const e = await heightWindow(zoom, Math.floor(x0 * n), Math.floor(y0 * n), Math.max(2, Math.ceil((x1 - x0) * n)), Math.max(2, Math.ceil((y1 - y0) * n)));
+  let min = Infinity, max = -Infinity;
+  for (const v of e) if (v > -430) { if (v < min) min = v; if (v > max) max = v; }
+  if (max < min) return [0, 100];
+  const low = Math.round(max > 0 ? Math.max(min, -10) : min);
+  return [low, Math.max(Math.round(max), low + 10)];
 }
 
 /** Days with ground in the image at a point. Reads only the start of each scene file. */
@@ -163,6 +248,8 @@ async function daysAt(lon: number, lat: number, from: string, to: string): Promi
 }
 
 async function answer(q: Question, signal: AbortSignal, cloudy: () => void): Promise<Replies[keyof Replies]> {
+  if (q.what === 'heights') return heightsIn(q);
+  if (q.what === 'years') return [...(await yearsFor(gzd(tileAt(q.lon, q.lat)))).keys()].sort((a, b) => a - b);
   const { lon, lat } = q;
   if (q.what === 'days') return daysAt(lon, lat, q.from, q.to);
   if (q.what === 'nearest') {
@@ -175,7 +262,7 @@ async function answer(q: Question, signal: AbortSignal, cloudy: () => void): Pro
   if (q.what === 'here') {
     const point = boxAround(lon, lat, 100), files = await filesFor(point, q.date, '', []);
     if (!files.some((f) => inside(f.outline, lon, lat))) return { covered: false, clear: 0 };
-    const { data: [scl] } = await read(boxAround(lon, lat, q.size), 100, q.date, ['SCL'], '', signal);
+    const { data: [scl] } = await ofDay(boxAround(lon, lat, q.size), 100, q.date, ['SCL'], '', signal);
     const known = scl.filter((v) => v > 0);
     return { covered: true, clear: known.length ? shareOf(maskFrom(known)) : 0 };
   }
@@ -191,7 +278,8 @@ const coarse = new Set<Promise<unknown>>();
 
 self.onmessage = async ({ data: m }: MessageEvent<Ask>) => {
   if (m.type === 'start') keepUpTo(m.memory);
-  if (m.type === 'place') { const l = lookFor(m.date, m.lon, m.lat, m.res, m.first); l.stretch.catch(() => {}); looks.clear(); looks.set(m.key, l); }
+  if (m.type === 'place') { for (const l of looks.values()) l.stop(); looks.clear(); looks.set(m.key, lookFor(m.date, m.lon, m.lat, m.res, m.first)); }
+  if (m.type === 'quiet') for (const l of looks.values()) l.stop();
   if (m.type === 'stop') running.get(m.id)?.abort();
   if (m.type === 'ask') {
     const stop = new AbortController();
@@ -205,10 +293,10 @@ self.onmessage = async ({ data: m }: MessageEvent<Ask>) => {
     const look = looks.get(m.key);
     if (!look) throw new Error('No date chosen.');
     // Sharp blocks are over 1 MB each. Started together, they would hold up the coarse photo.
-    if (!m.coarse) { await look.stretch; while (coarse.size) await Promise.allSettled(coarse); stop.signal.throwIfAborted(); }
-    const work = paint(look, boxOf(m.z, m.x, m.y), m.size, stop.signal);
+    if (!m.coarse) { if (m.layer === 'photo' || m.layer === 'infrared') await look.stretch(); while (coarse.size) await Promise.allSettled(coarse); stop.signal.throwIfAborted(); }
+    const work = paint(look, m.layer, m.extra, m.z, m.x, m.y, m.size, stop.signal);
     if (m.coarse) { coarse.add(work); void work.catch(() => {}).finally(() => coarse.delete(work)); }
-    const image = await work;
-    send({ type: 'tile', id: m.id, image }, [image]);
+    const { px, w, seen } = await work, image = await createImageBitmap(new ImageData(px as Uint8ClampedArray<ArrayBuffer>, w, w));
+    send({ type: 'tile', id: m.id, image, seen }, [image]);
   } catch (e) { send({ type: 'tile', id: m.id, error: String(e) }); } finally { running.delete(m.id); }
 };

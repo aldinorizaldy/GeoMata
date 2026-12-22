@@ -2,11 +2,13 @@
  * Reads the blocks of cloud-optimised GeoTIFFs for the draggable map. Only the wanted blocks are
  * downloaded, coarse ones first, and a download nobody waits for any more is stopped.
  */
+import { getDecoder } from 'geotiff';
 import { spread, tiff } from './raster';
 
-interface Level { /** Metres per pixel. */ res: number; w: number; h: number; block: number; across: number; offsets: ArrayLike<number>; counts: ArrayLike<number>; bits: number }
+interface Level { /** Metres per pixel. */ res: number; w: number; h: number; block: number; across: number; /** Where a block starts and its size in the file. */ find: (i: number) => Promise<[number, number]>; bits: number; packing: number; steps: boolean }
 export interface Cog { url: string; /** Top-left corner in metres. */ x0: number; y1: number; levels: Level[] }
 
+const DEFLATE = new Set([8, 32946]), LZW = 5;
 const cogs = new Map<string, Promise<Cog>>();
 
 export function openCog(url: string): Promise<Cog> {
@@ -16,11 +18,19 @@ export function openCog(url: string): Promise<Cog> {
       const t = await tiff(url), n = await t.getImageCount(), box = (await t.getImage(0)).getBoundingBox();
       const levels = await Promise.all(Array.from({ length: n }, async (_, i) => {
         const img = await t.getImage(i), d = img.fileDirectory;
-        const [offsets, counts, bits, packing, predictor] = await Promise.all((['TileOffsets', 'TileByteCounts', 'BitsPerSample', 'Compression', 'Predictor'] as const).map((k) => d.loadValue(k)));
-        if (packing !== 8 && packing !== 32946) throw new Error('This image is packed in an unknown way.');
-        if (predictor !== 2) throw new Error('This image is stored in an unknown way.');
-        const w = img.getWidth(), block = img.getTileWidth();
-        return { res: (box[2] - box[0]) / w, w, h: img.getHeight(), block, across: Math.ceil(w / block), offsets: offsets as ArrayLike<number>, counts: counts as ArrayLike<number>, bits: (bits as ArrayLike<number>)[0] };
+        const [bits, packing, predictor] = await Promise.all((['BitsPerSample', 'Compression', 'Predictor'] as const).map((k) => (d.hasTag(k) ? d.loadValue(k) : 1)));
+        if (!DEFLATE.has(packing as number) && packing !== LZW) throw new Error('This image is packed in an unknown way.');
+        if (predictor !== 1 && predictor !== 2) throw new Error('This image is stored in an unknown way.');
+        const w = img.getWidth(), h = img.getHeight(), block = img.getTileWidth(), across = Math.ceil(w / block);
+        // Land cover files have an index of 90,000 blocks, so only the entries needed are read.
+        const long = across * Math.ceil(h / block) > 2000;
+        const all = long ? null : Promise.all([d.loadValue('TileOffsets'), d.loadValue('TileByteCounts')]) as Promise<ArrayLike<number>[]>;
+        all?.catch(() => {});
+        const find = async (n: number): Promise<[number, number]> => {
+          const pair = all ? (await all).map((v) => v[n]) : await Promise.all([d.loadValueIndexed('TileOffsets', n), d.loadValueIndexed('TileByteCounts', n)]);
+          return [Number(pair[0] ?? 0), Number(pair[1] ?? 0)];
+        };
+        return { res: (box[2] - box[0]) / w, w, h, block, across, find, bits: (bits as ArrayLike<number>)[0] ?? (bits as unknown as number), packing: packing as number, steps: predictor === 2 };
       }));
       return { url, x0: box[0], y1: box[3], levels };
     })();
@@ -67,7 +77,8 @@ const inLine = (rank: number, signal: AbortSignal, work: () => Promise<ArrayBuff
 });
 
 async function download(c: Cog, level: number, i: number, signal: AbortSignal): Promise<Pixels> {
-  const l = c.levels[level], from = Number(l.offsets[i]), size = Number(l.counts[i]);
+  const l = c.levels[level], [from, size] = await l.find(i);
+  signal.throwIfAborted();
   const make = (b?: ArrayBuffer): Pixels => (l.bits === 8 ? (b ? new Uint8Array(b) : new Uint8Array(l.block ** 2)) : b ? new Uint16Array(b) : new Uint16Array(l.block ** 2));
   // Blocks without any data may be left out of the file.
   if (!size) return make();
@@ -80,8 +91,10 @@ async function download(c: Cog, level: number, i: number, signal: AbortSignal): 
       } catch (e) { if (again || signal.aborted) throw e; }
     }
   });
-  const plain = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();
-  return undoSteps(make(plain), l.block);
+  const plain = l.packing === LZW
+    ? await (await getDecoder(LZW, { tileWidth: l.block, tileHeight: l.block, predictor: 1, bitsPerSample: l.bits, planarConfiguration: 1 } as never)).decodeBlock(packed) as ArrayBuffer
+    : await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();
+  return l.steps ? undoSteps(make(plain), l.block) : make(plain);
 }
 
 function readBlock(c: Cog, level: number, i: number, signal: AbortSignal): Promise<Pixels> {

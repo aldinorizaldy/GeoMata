@@ -22,7 +22,7 @@ export const classOf = (id: number) => BY_ID.get(id);
 const zoneFiles = new Map<string, Promise<Map<number, string>>>();
 
 /** Years published for one grid zone, such as "48M". */
-function yearsFor(gzd: string): Promise<Map<number, string>> {
+export function yearsFor(gzd: string): Promise<Map<number, string>> {
   let p = zoneFiles.get(gzd);
   if (!p) {
     p = fetch(`${BUCKET}?list-type=2&prefix=${gzd}_`).then(async (r) => {

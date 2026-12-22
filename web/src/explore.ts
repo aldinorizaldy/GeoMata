@@ -1,15 +1,19 @@
-/** Test page for free exploring: a draggable photo of one day, with loading times on screen. */
+/** Test page for free exploring: draggable maps of one day, with loading times on screen. */
 import '@fontsource-variable/instrument-sans';
 import './style.css';
 import { AttributionControl, Map as GlMap, NavigationControl, ScaleControl } from 'maplibre-gl';
 import { $, el } from './dom';
 import { longDate, percent } from './format';
+import { swatch, LAYERS } from './layers';
 import { MAX_LAT, parseLatLon } from './lib/grid';
+import { cssRamp, RAMPS } from './lib/indices';
+import { CLASSES } from './lib/landcover';
 import { isoDay } from './lib/scenes';
 import { FIRST_DAY, isDay, today } from './link';
 import { addStreets, BLANK } from './map';
 import { MIN_ZOOM, Satellite } from './satellite';
 import { bindSearch } from './search';
+import type { MapLayer } from './tiles.worker';
 
 interface Place { name?: string; lat: number; lon: number; zoom: number; /** Opens this very day. Without it, the clearest is found. */ date?: string }
 const PLACES: Place[] = [
@@ -35,7 +39,7 @@ map.touchZoomRotate.disableRotation();
 map.keyboard.disableRotation();
 if (!phone) map.addControl(new NavigationControl({ showCompass: false }), 'top-right');
 map.addControl(new ScaleControl({}), 'bottom-left');
-map.addControl(new AttributionControl({ compact: true, customAttribution: 'Contains modified Copernicus Sentinel data' }), 'bottom-right');
+map.addControl(new AttributionControl({ compact: true, customAttribution: ['Contains modified Copernicus Sentinel data, hosted by Element 84', 'Land cover: Impact Observatory, Microsoft, Esri, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>', 'Elevation: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Terrain Tiles</a>, SRTM and others'] }), 'bottom-right');
 
 const photo = new Satellite(map, phone ? 96e6 : 300e6);
 
@@ -48,20 +52,96 @@ let keepExact = false;
 let asked = today();
 let clear: number | null = null;
 
+let layer: MapLayer = 'photo';
+/** Maps of the ground itself. They need no photo and no date. */
+const onGround = (l = layer) => l === 'cover' || l === 'elevation' || l === 'slope';
+let years: number[] = [], year = 0;
+/** Lowest and highest height of the colours. Set once per place, so they do not shift while dragging. */
+let heights: [number, number] | null = null;
+let drawn = false, drawing: AbortController | undefined;
+
+/** Puts the chosen map on screen. Nothing of the others is loaded. */
+async function draw() {
+  drawing?.abort();
+  const stop = drawing = new AbortController(), l = layer;
+  drawn = false;
+  photo.hide();
+  if (!searching) say();
+  if (!onGround() && !day) { legend(); return; }
+  try {
+    legend('Loading…');
+    if (l === 'cover') {
+      years = await photo.question({ what: 'years', ...middle() }, stop.signal);
+      if (!years.length) { legend('No land cover here.'); return; }
+      if (!years.includes(year)) year = years[years.length - 1];
+    }
+    if (l === 'elevation' && !heights) {
+      const b = map.getBounds();
+      heights = await photo.question({ what: 'heights', west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() }, stop.signal);
+    }
+    if (stop.signal.aborted) return;
+    photo.show(l, l === 'cover' ? String(year) : l === 'elevation' ? heights!.join('_') : '0');
+    drawn = true;
+    settle();
+    legend();
+    if (map.getZoom() >= MIN_ZOOM) say('Loading…', true);
+  } catch (e) { if (!stop.signal.aborted) { console.warn(e); legend('This map could not be loaded. Try again.'); } }
+}
+
+/** Says what the colours mean. */
+function legend(text = '') {
+  const box = $('key'), info = LAYERS.find((x) => x.id === layer)!;
+  $('maps').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.id === layer)));
+  box.hidden = layer === 'photo' || (!text && !drawn);
+  if (text) { box.replaceChildren(el('p', { textContent: text })); return; }
+  if (layer === 'cover') {
+    const pick = document.createElement('select');
+    pick.setAttribute('aria-label', 'Land cover year');
+    pick.append(...[...years].reverse().map((y) => new Option(String(y), String(y), false, y === year)));
+    pick.onchange = () => { year = Number(pick.value); begin('New map'); void draw(); };
+    box.replaceChildren(pick, el('ul', {}, ...CLASSES.filter((c) => photo.seen.has(c.id)).map((c) => el('li', {}, swatch(c.color), c.name))));
+    return;
+  }
+  const kids: Node[] = [];
+  if (layer !== 'infrared' && layer !== 'photo') {
+    const r = layer === 'elevation' ? { ...RAMPS.elevation, min: heights![0], max: heights![1] } : RAMPS[layer], bar = el('i');
+    bar.style.background = cssRamp(r);
+    const mark = (v: number) => (layer === 'elevation' ? `${Math.round(v).toLocaleString('en')} m` : layer === 'slope' ? (v >= 40 ? '40°+' : `${v}°`) : String(+v.toFixed(2)));
+    kids.push(el('div', { className: 'scale' }, bar, ...[r.min, (r.min + r.max) / 2, r.max].map((v) => el('span', { textContent: mark(v) }))));
+  }
+  const more = layer === 'slope' ? (map.getZoom() < 11.5 ? ' From this far out slopes look gentler than they are. Zoom in.' : '') : ['ndvi', 'ndwi', 'ndbi'].includes(layer) ? ' Grey is cloud or shadow.' : '';
+  kids.push(el('p', { textContent: info.help + more }));
+  if (layer === 'elevation') kids.push(el('button', { type: 'button', textContent: 'Fit colours to this view', onclick: () => { heights = null; begin('New map'); void draw(); } }));
+  box.replaceChildren(...kids);
+}
+
+function choose(l: MapLayer) {
+  if (l === layer) return;
+  const was = onGround();
+  layer = l;
+  begin('New map');
+  // While the ground is on show no photo is looked for, so that may still be to do.
+  if (!onGround() && !day && !searching) { legend(); void findClearest(asked); } else void draw();
+  if (onGround() !== was) { if (onGround()) notice(); else checkSoon(); }
+  drawDate();
+}
+
 // Times since the page opened, a place was chosen or a drag ended.
 let since = 0, before = 0, what = 'Opening', coarse = 0, sharp = 0, ready = Infinity;
 const times: Record<string, string> = {};
-function begin(name: string, at = performance.now()) { what = name; since = at; before = photo.bytes; coarse = sharp = 0; settle(); }
+function begin(name: string, at = performance.now()) { delete times[name]; what = name; since = at; before = photo.bytes; coarse = sharp = 0; drawTimes(); settle(); }
+const drawTimes = () => $('speed').replaceChildren(...Object.entries(times).map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))));
 /** Right after a change the map has not asked for the new pieces yet, and would look complete. */
 function settle() { ready = performance.now() + 100; setTimeout(() => map.triggerRepaint(), 120); }
 function measure() {
   const now = performance.now();
-  if (sharp || searching || !day || now < ready || map.getZoom() < MIN_ZOOM) return;
+  if (sharp || !drawn || now < ready || map.getZoom() < MIN_ZOOM) return;
   const s = (t: number) => ((t - since) / 1000).toFixed(1);
-  if (!coarse && map.isSourceLoaded('coarse')) coarse = now;
-  if (map.isSourceLoaded('sharp')) { sharp = now; coarse ||= now; }
+  if (!coarse && photo.complete('coarse')) coarse = now;
+  if (photo.complete('sharp')) { sharp = now; coarse ||= now; }
+  if (coarse && $('status').textContent === 'Loading…') say();
   if (coarse) times[what] = `first ${s(coarse)} s, ${sharp ? `sharp ${s(sharp)} s, ${((photo.bytes - before) / 1e6).toFixed(1)} MB` : 'sharpening…'}`;
-  $('speed').replaceChildren(...Object.entries(times).map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))));
+  drawTimes();
 }
 
 function say(text = '', busy = false) {
@@ -79,7 +159,7 @@ function notice(text = '', button = '', act = () => {}) {
 function drawDate() {
   $('day').hidden = false;
   $('day').querySelector('b')!.textContent = day ? longDate(day) : 'Choose a date';
-  $('day').querySelector('span')!.textContent = !day ? '' : mode === 'exact' ? 'Exact date' : `Clearest near ${longDate(asked)}${clear === null ? '' : `, ${percent(clear)} clear`}`;
+  $('day').querySelector('span')!.textContent = onGround() ? 'Photo date. This map does not use it' : !day ? '' : mode === 'exact' ? 'Exact date' : `Clearest near ${longDate(asked)}${clear === null ? '' : `, ${percent(clear)} clear`}`;
   $('modes').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
   $('date-label').textContent = mode === 'exact' ? 'Day' : 'Find the clearest image near';
   $<HTMLInputElement>('date').value = asked;
@@ -96,9 +176,9 @@ function showDay(d: string, how: 'clearest' | 'exact' = 'exact', platform?: stri
   day = d; mode = how; clear = share;
   if (how === 'exact') asked = d;
   const { lon, lat } = middle();
-  photo.show(d, lon, lat, platform);
-  settle();
+  photo.place(d, lon, lat, platform);
   say(); notice(); drawDate();
+  void draw();
   drawMonth(d.slice(0, 7));
   checkSoon();
 }
@@ -143,10 +223,16 @@ function openPlace(p: Place) {
 
 function openHere(p: Place) {
   $('places').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.textContent === p.name)));
+  heights = null;
   if (p.date) showDay(p.date);
   else if (keepExact) showDay(asked);
   // The last photo belongs to another place, so it goes while the search runs.
-  else { photo.hide(); day = ''; void findClearest(mode === 'clearest' ? asked : today()); }
+  else {
+    const near = mode === 'clearest' ? asked : today();
+    search?.abort(); searching = false; say(); notice();
+    photo.hide(); drawn = false; day = '';
+    if (onGround()) { mode = 'clearest'; asked = near; photo.place('', p.lon, p.lat); drawDate(); void draw(); } else void findClearest(near);
+  }
 }
 
 /** The day whose cloud message was closed, so it does not come back after every drag. */
@@ -156,7 +242,7 @@ function checkSoon() { checking?.abort(); clearTimeout(timer); timer = window.se
 
 /** Explains an empty or cloudy middle of the screen. It offers another date but never takes it. */
 async function check() {
-  if (!day || searching || map.getZoom() < MIN_ZOOM) return;
+  if (!day || searching || onGround() || map.getZoom() < MIN_ZOOM) return;
   const stop = checking = new AbortController(), date = day, at = middle(), b = map.getBounds();
   const width = (b.getEast() - b.getWest()) * 111_320 * Math.cos((at.lat * Math.PI) / 180);
   try {
@@ -195,6 +281,9 @@ async function drawMonth(m = month) {
 
 function bind() {
   $('places').append(...PLACES.map((p) => el('button', { type: 'button', textContent: p.name, onclick: () => openPlace(p) })));
+  $('maps').append(...LAYERS.filter((l) => l.id !== 'change').map((l) => { const b = el('button', { type: 'button', textContent: l.name, onclick: () => choose(l.id as MapLayer) }); b.dataset.id = l.id; return b; }));
+  legend();
+  photo.onSeen = () => { if (layer === 'cover' && drawn) legend(); };
   bindSearch((lat, lon) => openPlace({ lat, lon, zoom: CLOSE }));
   $('day').onclick = () => {
     const open = $('dates').hidden;
@@ -234,7 +323,9 @@ map.once('style.load', () => {
     const far = map.getZoom() < MIN_ZOOM;
     map.getCanvas().style.cursor = far ? 'crosshair' : '';
     if (far) { checking?.abort(); clearTimeout(timer); notice(); } else checkSoon();
-    if (!searching) say(far ? 'Zoom in, or tap a place, to see satellite images' : '');
+    if (far && !searching) say('Zoom in, or tap a place, to see satellite images');
+    else if (/^Zoom/.test($('status').textContent!)) say();
+    if (layer === 'slope' && drawn) legend();
     if ((e as { originalEvent?: Event }).originalEvent) { begin('Moving'); if (!far) void drawMonth(); }
   });
   // Close in, a tap could change the date by accident, so it only opens places from far out.
