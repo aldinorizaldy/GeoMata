@@ -11,6 +11,8 @@
   <script>
     // Links from the first version hold a square. They open in the site view.
     if (/[#&]km=/.test(location.hash)) location.replace('./site.html' + location.hash);
+    // Without a link, the opening pictures are needed first.
+    else if (!location.hash) for (const day of ['2019-02-27', '2026-04-21']) document.head.append(Object.assign(document.createElement('link'), { rel: 'preload', as: 'fetch', crossOrigin: 'anonymous', href: `./opening/${day}-${innerWidth <= 760 ? 'phone' : 'wide'}.webp` }));
   </script>
   <link rel="preconnect" href="https://sentinel-cogs.s3.us-west-2.amazonaws.com" crossorigin />
   <link rel="preconnect" href="https://s3.us-west-2.amazonaws.com" crossorigin />

@@ -1,6 +1,6 @@
 /** Draggable maps: a coarse one first, with the sharp one over it. One at a time, or two dates side by side. */
 import { addProtocol, setMaxParallelImageRequests, type Map as GlMap } from 'maplibre-gl';
-import { boxOf, lonOf, metresPerPixel, yOf } from './lib/mosaic';
+import { boxOf, latOf, lonOf, metresPerPixel, xOf, yOf } from './lib/mosaic';
 import type { Answer, Ask, MapLayer, Question, Replies } from './tiles.worker';
 
 /** Farther out than this, about 150 m per pixel at the equator, one screen needs too many images. */
@@ -68,8 +68,13 @@ export class Engine {
 
 let places = 0;
 
+/** A ready-made picture of a photo: its middle, and its size in screen pixels at one zoom. */
+export interface Still { url: string; lon: number; lat: number; zoom: number; w: number; h: number }
+
 /** One date on one map. */
 export class Satellite {
+  /** Shown at once while the real photo loads over it. It belongs to one place and date. */
+  still?: Still;
   key = '';
   /** Pieces still on their way, and whether any was asked for since the map was chosen. */
   private open = { coarse: 0, sharp: 0 };
@@ -120,15 +125,19 @@ export class Satellite {
     return !this.open[part] && (this.asked[part] || wide) && !!this.map.getSource(part) && (this.held.size > 0 || this.map.isSourceLoaded(part));
   }
 
+  /** True once there is a picture to look at, even a blurry one. */
+  visible(): boolean { return this.map.getSource('still') ? this.map.isSourceLoaded('still') : this.complete('coarse'); }
+
   /** Takes the map off the screen and stops its downloads. */
   hide() {
-    for (const id of ['coarse', 'sharp']) if (this.map.getSource(id)) { this.map.removeLayer(id); this.map.removeSource(id); }
+    for (const id of ['coarse', 'still', 'sharp']) if (this.map.getSource(id)) { this.map.removeLayer(id); this.map.removeSource(id); }
     this.held.clear();
   }
 
   /** Sets the day and place. Nothing is downloaded until `show`. The brightness is set by the ground around this point and then stays. */
   place(date: string, lon: number, lat: number, first?: string) {
     this.forget();
+    this.still = undefined;
     this.key = `p${++places}`;
     this.engine.maps.set(this.key, this);
     const z = Math.min(DEEPEST, Math.max(WIDEST + 1, Math.round(this.map.getZoom() + 1))) - 1;
@@ -152,6 +161,14 @@ export class Satellite {
     for (const { id, on, pixels, deepest } of [{ id: 'coarse', on: 512, pixels: COARSE, deepest: DEEPEST - 1 }, { id: 'sharp', on: 256, pixels: 256, deepest: DEEPEST }]) {
       map.addSource(id, { type: 'raster', tiles: [`photo://${key}/${layer}/${extra}/${pixels}/{z}/{x}/{y}`], tileSize: on, minzoom: WIDEST, maxzoom: deepest });
       map.addLayer({ id, type: 'raster', source: id, minzoom: MIN_ZOOM, paint: { 'raster-fade-duration': id === 'sharp' ? 150 : 0, 'raster-resampling': layer === 'cover' ? 'nearest' : 'linear' } });
+      if (id === 'coarse' && this.still && layer === 'photo') this.addStill(this.still);
     }
+  }
+
+  private addStill({ url, lon, lat, zoom, w, h }: Still) {
+    const world = 512 * 2 ** zoom, x = xOf(lon), y = yOf(lat), dx = w / 2 / world, dy = h / 2 / world;
+    const at = (u: number, v: number): [number, number] => [lonOf(x + u * dx), latOf(y + v * dy)];
+    this.map.addSource('still', { type: 'image', url, coordinates: [at(-1, -1), at(1, -1), at(1, 1), at(-1, 1)] });
+    this.map.addLayer({ id: 'still', type: 'raster', source: 'still', minzoom: MIN_ZOOM, paint: { 'raster-fade-duration': 0 } });
   }
 }

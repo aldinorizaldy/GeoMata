@@ -190,7 +190,7 @@ function measure() {
   const t = performance.now();
   if (sharp || !drawn || t < ready || map.getZoom() < MIN_ZOOM) return;
   const s = (v: number) => ((v - since) / 1000).toFixed(1), all = sliding() && over ? [base, over.photo] : [base];
-  if (!coarse && all.every((m) => m.complete('coarse'))) coarse = t;
+  if (!coarse && all.every((m) => m.visible())) coarse = t;
   if (all.every((m) => m.complete('sharp'))) { sharp = t; coarse ||= t; }
   if (coarse && $('status').textContent === 'Loading…') say();
   if (coarse) times[what] = `first ${s(coarse)} s, ${sharp ? `sharp ${s(sharp)} s, ${((engine.bytes - before) / 1e6).toFixed(1)} MB` : 'sharpening…'}`;
@@ -248,12 +248,16 @@ const exactly = (day: string): Shown => ({ day, mode: 'exact', asked: day, clear
 
 /** Shows a date that was chosen or found, on the side the panel is about. */
 function showDay(s: Shown, platform?: string) {
+  setDay(editing, s, platform);
+  shown();
+}
+
+function shown() {
   search?.abort();
   searching = false;
-  setDay(editing, s, platform);
   say(); notice(); drawDate();
   void draw();
-  void drawMonth(s.day.slice(0, 7));
+  void drawMonth(side().day.slice(0, 7));
   checkSoon();
 }
 
@@ -317,7 +321,14 @@ function openHere(p: Place) {
   editing = 'now';
   if (p.date) {
     if (p.compare) setDay('then', exactly(p.compare));
-    showDay(exactly(p.date));
+    editing = 'now';
+    setDay('now', exactly(p.date));
+    // Examples of two photos have ready-made pictures, taken from this very map, so they start at once.
+    if (p.compare && PLACES.includes(p)) for (const [m, day] of [[base, p.date], [over?.photo, p.compare]] as const) {
+      const shape = phone ? { w: 480, h: 960 } : { w: 2048, h: 1280 };
+      if (m && day) m.still = { url: `./opening/${day}-${phone ? 'phone' : 'wide'}.webp`, lon: p.lon, lat: p.lat, zoom: p.zoom, ...shape };
+    }
+    shown();
   } else if (keepExact) showDay(exactly(now.day || now.asked));
   // The last photo belongs to another place, so it goes while the search runs.
   else {
