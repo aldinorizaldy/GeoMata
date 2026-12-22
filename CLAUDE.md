@@ -14,7 +14,7 @@ portfolio piece. Main visitors: people in land and plantation work, and governme
 - Credit every data source on the site.
 - Check with real places before saying something works, not only with unit tests.
 - `cd web && npm install`, then `npm run dev`, `npm test`, `npm run build`. Node 22.
-- Pushing `web/` changes to `geomata-site` publishes the site through `.github/workflows/site.yml`,
+- Pushing `web/` changes to `main` publishes the site through `.github/workflows/site.yml`,
   which builds it into the `gh-pages` branch. Never edit `gh-pages` by hand.
 - Commits carry the owner's name only: no co-author or tool attribution lines.
 - Do not change the notebooks, `src/palm_passport/` or `legacy/` while working on the site.
