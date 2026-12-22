@@ -87,6 +87,7 @@ details { margin: 12px 0 24px; }
 summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: pointer; }
 #other-list button { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 48px; }
 #other-list button[aria-current='true'] b { color: var(--accent); }
+#other-list button.more { display: block; width: 100%; margin-top: 12px; }
 #other-list .note { padding: 8px 0; }
 
 @media (max-width: 760px) {

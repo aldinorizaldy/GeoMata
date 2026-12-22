@@ -109,10 +109,10 @@ export class Images {
     try {
       const queue: Scene[] = (await listScenes(tile, ...this.span(NEAR))).filter((s) => s.id !== look.scene.id).reverse();
       const total = queue.length;
-      let done = 0;
+      let done = 0, all = false;
       const render = () => {
         if (me !== this.run || this.look !== look) return;
-        const days = bestPerDay(looks, look.scene.id).reverse(), good = days.filter((l) => l.clear >= SHOWN || l === look);
+        const days = bestPerDay(looks, look.scene.id).reverse(), good = days.filter((l) => all || l.clear >= SHOWN || l === look);
         const hidden = days.length - good.length;
         box.replaceChildren(
           el('ul', { className: 'list' }, ...good.map((l) => {
@@ -121,7 +121,10 @@ export class Images {
             if (l === look) b.setAttribute('aria-current', 'true');
             return el('li', {}, b);
           })),
-          note(done < total ? `Checked ${done} of ${total} images…` : hidden ? `${hidden} cloudier ${hidden === 1 ? 'day is' : 'days are'} left out.` : 'All images near this date are listed.'));
+          // Thick smoke is classed as cloud, so the hidden days can be the ones someone is after.
+          done < total ? note(`Checked ${done} of ${total} images…`)
+            : hidden ? el('button', { type: 'button', className: 'more', textContent: `Show ${hidden} cloudy or smoky ${hidden === 1 ? 'day' : 'days'}`, onclick: () => { all = true; render(); } })
+              : note('All images near this date are listed.'));
       };
       render();
       await Promise.all(Array.from({ length: 5 }, async () => {
