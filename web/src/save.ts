@@ -1,0 +1,138 @@
+/** Save an image, a CSV or a PDF of the site. Everything is made in the browser. */
+import { $, el, note } from './dom';
+import { crop, figure, font, wrap } from './figure';
+import { longDate } from './format';
+import { fileName, toCsv, type Row } from './lib/csv';
+import { LAYERS, type Layers } from './layers';
+import { rows } from './report';
+import type { View } from './link';
+import type { TrendPanel } from './trend-panel';
+
+const CREDITS = 'Contains modified Copernicus Sentinel data, processed by ESA, hosted by Element 84 on AWS. Land cover: Impact Observatory, Microsoft and Esri, CC BY 4.0. Elevation: Terrain Tiles on AWS, from SRTM and others.';
+const CAUTION = 'Good for a first look. It does not replace a field survey or a legal boundary check.';
+
+const coords = (v: View) => `${Math.abs(v.aoi.lat).toFixed(5)}° ${v.aoi.lat < 0 ? 'S' : 'N'}, ${Math.abs(v.aoi.lon).toFixed(5)}° ${v.aoi.lon < 0 ? 'W' : 'E'}`;
+const km = (v: View) => `${v.aoi.size / 1000} × ${v.aoi.size / 1000} km, ${(v.aoi.size ** 2 / 10_000).toLocaleString('en')} ha`;
+
+export class Save {
+  private built = false;
+
+  constructor(private layers: Layers, private trend: TrendPanel, private site: () => View | null) {
+    $('save-image').onclick = () => void this.run(() => this.image());
+    $('save-csv').onclick = () => void this.run(() => this.csv());
+    $('save-pdf').onclick = () => void this.run(() => this.pdf());
+    // The browser's own print command gives the same report.
+    addEventListener('beforeprint', () => { if (!this.built) this.build(); });
+    addEventListener('afterprint', () => { this.built = false; document.title = this.title; });
+  }
+
+  private title = document.title;
+
+  private get name() { return $<HTMLInputElement>('name').value.trim(); }
+  private get day() { return this.layers.now?.photo.scene.date ?? ''; }
+
+  /** The buttons wait until every number on the page is final. */
+  update() {
+    const ready = this.layers.ready();
+    for (const id of ['save-image', 'save-pdf', 'save-csv']) $<HTMLButtonElement>(id).disabled = !ready;
+    $('save-note').textContent = ready ? '' : 'Ready to save once the image and numbers have loaded.';
+  }
+
+  private async run(job: () => Promise<void> | void) {
+    if (!this.site() || !this.layers.ready()) return this.update();
+    $('save-note').textContent = '';
+    try { await job(); } catch (e) { console.error(e); $('save-note').textContent = 'That did not work in this browser. Try again, or open the site in Chrome or Safari.'; }
+  }
+
+  private download(blob: Blob, name: string) {
+    const url = URL.createObjectURL(blob), a = el('a', { href: url, download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    $('save-note').textContent = `Saved ${name} to your downloads.`;
+  }
+
+  private async image() {
+    const v = this.site()!, id = this.layers.id, map = figure(this.layers, id);
+    if (!map) { $('save-note').textContent = 'This layer is still loading. Try again in a moment.'; return; }
+    await document.fonts.ready;
+    const P = 48, c = document.createElement('canvas');
+    c.width = map.width + 2 * P; c.height = map.height + 600;
+    const x = c.getContext('2d')!;
+    x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+    x.textBaseline = 'top';
+    let y = P;
+    const write = (text: string, size: number, weight: number, color: string, line: number) => {
+      x.font = font(size, weight); x.fillStyle = color;
+      for (const l of wrap(x, text, map.width)) { x.fillText(l, P, y); y += line; }
+    };
+    write(this.name || coords(v), 42, 650, '#10131a', 52);
+    write([LAYERS.find((l) => l.id === id)!.name, this.name && coords(v), km(v)].filter(Boolean).join(' · '), 24, 400, '#5b6270', 34);
+    y += 16;
+    x.drawImage(map, P, y); y += map.height + 20;
+    write(`GeoMata · ${CREDITS} North is up.`, 18, 400, '#5b6270', 26);
+    const blob = await new Promise<Blob | null>((ok) => crop(c, y + P - 8).toBlob(ok, 'image/png'));
+    if (!blob) throw new Error('No image');
+    this.download(blob, `${fileName(this.name, this.day, id)}.png`);
+  }
+
+  private csv() {
+    const v = this.site()!, { now, then } = this.layers;
+    const about: Row[] = [
+      ...(this.name ? [{ section: 'Site', item: 'Name', value: this.name }] : []),
+      { section: 'Site', item: 'Centre latitude', value: v.aoi.lat, unit: 'degrees' },
+      { section: 'Site', item: 'Centre longitude', value: v.aoi.lon, unit: 'degrees' },
+      { section: 'Site', item: 'Area', value: v.aoi.size ** 2 / 10_000, unit: 'ha' },
+      ...[now, then].filter((s) => !!s).map((s): Row => ({ section: 'Site', item: 'Satellite image', date: s.photo.scene.date, value: s.photo.scene.id })),
+      ...[now, then].filter((s) => s?.photo.hazy).map((s): Row => ({ section: 'Site', item: 'Warning', date: s!.photo.scene.date, value: 'Hazy image, vegetation numbers are not reliable' })),
+    ];
+    const over = this.trend.points.flatMap((p): Row[] => [
+      { section: 'Vegetation over time', item: 'Average NDVI on land', date: p.date, value: p.mean },
+      { section: 'Vegetation over time', item: 'NDVI, 10th percentile', date: p.date, value: p.p10 },
+      { section: 'Vegetation over time', item: 'NDVI, 90th percentile', date: p.date, value: p.p90 },
+    ]);
+    const end: Row[] = [{ section: 'About', item: 'Link', value: location.href }, { section: 'About', item: 'Sources', value: CREDITS }, { section: 'About', item: 'Note', value: CAUTION }];
+    this.download(new Blob([toCsv([...about, ...rows, ...over, ...end])], { type: 'text/csv;charset=utf-8' }), `${fileName(this.name, this.day)}.csv`);
+  }
+
+  private async pdf() {
+    await document.fonts.ready;
+    const images = this.build();
+    await Promise.all(images.map((i) => i.decode()));
+    this.built = true;
+    print();
+  }
+
+  /** Fills the page that only shows on paper. */
+  private build(): HTMLImageElement[] {
+    const v = this.site(), box = $('print'), images: HTMLImageElement[] = [];
+    box.replaceChildren();
+    if (!v || !this.layers.ready()) return images;
+    const id = this.layers.id;
+    const pictures = [...new Set(['photo' as const, id])].flatMap((k) => {
+      const wide = (this.layers.shown(k)?.pics.length ?? 1) > 1, c = figure(this.layers, k, wide ? 1 : 1.6);
+      if (!c) return [];
+      const img = el('img', { src: c.toDataURL('image/jpeg', 0.92), alt: '' });
+      images.push(img);
+      return [el<'figure' | 'section'>('figure', { className: wide ? 'wide' : '' }, el('figcaption', { textContent: LAYERS.find((l) => l.id === k)!.name }), img)];
+    });
+    const sections = [...$('report').children].map((n) => n.cloneNode(true) as HTMLElement);
+    if (this.trend.points.length) {
+      const chart = $('trend-chart').cloneNode(true) as HTMLElement;
+      chart.removeAttribute('id');
+      chart.querySelectorAll('.tip, .cross, .dot:not(.small), details').forEach((n) => n.remove());
+      sections.push(el('section', {}, el('h2', { textContent: 'Vegetation over time' }), chart));
+    }
+    // The change numbers fill the space next to a single map.
+    if (this.layers.pair() && pictures.length > 1 && !pictures[1].className) pictures.push(sections.shift()!);
+    const warnings = [...$('image').querySelectorAll('.warn')].map((n) => n.cloneNode(true));
+    box.append(
+      el('header', {}, el('h1', { textContent: this.name || 'Site report' }), el('p', { textContent: `${coords(v)} · ${km(v)} · Image of ${longDate(this.day)}` })),
+      ...warnings,
+      el('div', { className: 'figures' }, ...pictures),
+      el('div', { className: 'numbers' }, ...sections),
+      el('div', { className: 'credits' }, note(CAUTION), note(CREDITS), el('p', { className: 'note' }, `Made with GeoMata on ${longDate(new Date().toISOString())}. `, el('a', { href: location.href, textContent: 'Open this site' }))));
+    // Browsers name the PDF after the page.
+    document.title = fileName(this.name, this.day);
+    return images;
+  }
+}

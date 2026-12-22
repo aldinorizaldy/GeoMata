@@ -1,0 +1,83 @@
+# GeoMata site
+
+A free satellite site report for any place on Earth. The visitor's browser reads open data directly,
+so there is no server, no API key and no running cost.
+
+```bash
+cd web
+npm install
+npm run dev     # local site
+npm test        # unit tests
+npm run build   # type check and build to web/dist
+```
+
+Pushing to `geomata-site` publishes it. GitHub Pages must be set once to **Deploy from a branch**,
+branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
+
+## Data
+
+| What | Source |
+|---|---|
+| Street map | OpenFreeMap, OpenMapTiles, OpenStreetMap contributors |
+| Satellite images | Copernicus Sentinel-2 L2A, 10 m, `sentinel-cogs` bucket on AWS (Element 84) |
+| Land cover | Impact Observatory, Microsoft and Esri, 10 m, yearly from 2017, CC BY 4.0, `io-10m-annual-lulc` bucket on AWS |
+| Elevation, slope | Terrain Tiles on AWS (SRTM and others), about 30 m |
+| Place search | OpenStreetMap Nominatim, one request per search |
+
+## How an image is chosen
+
+- **Cloud** is judged over the site itself with ESA's scene classification (SCL), not over the whole
+  110 km scene. The nearest good image to the date wins. After 45 days either side, the search widens
+  to 180 days, starting with the scenes that have the least cloud overall.
+- **Haze:** SCL misses thin haze. Plants are dark in blue light, so if even the darkest plant pixels
+  reflect over 5% in B02, the image is avoided, and flagged when picked by hand.
+- **Brightness shift:** ESA added 1000 to pixel values from baseline 04.00 (2022). Most files have it
+  removed. When a file says otherwise, the darkest 1% of B02, B04 and B11 decide: just above 1000 in
+  all three means the shift is there, lower in any band means it is not. Bright desert or ice can fit
+  neither. Such images are avoided, and flagged when picked by hand.
+- **Zone edges:** a place near a UTM zone edge can be stored under the neighbouring zone (Siak is under
+  47, not 48), so both are tried.
+- Sites of 10 km use 20 m pixels to keep the download small.
+- **Speed:** the class map is small, so it is read first, for 6 images and then 12 at a time. The haze check
+  reads colour bands of several MB, so it runs only on images clear enough to win. The same pixels then make
+  the first, coarse picture while the sharp one loads.
+
+## How the numbers are made
+
+- Areas are pixel counts in hectares. Ground hidden by cloud or shadow is left out of image numbers.
+- **Green vegetation:** NDVI over 0.4. **Average NDVI** leaves open water out.
+- **Open water:** NDWI over 0, and SCL says water, and the slope is 8° or less. Any one test alone also
+  counts shadows and wet tarmac.
+- **Land cover** compares the first and last year. Files stop at UTM zone edges, so a site can read two.
+- **Terrain** leaves water out, because the elevation data holds sea-floor depths offshore.
+
+## How two dates are compared
+
+- Change is NDVI on the later date minus the earlier one. A move of more than 0.2 counts as less green or
+  greener. Smaller shifts are often light, thin haze or season.
+- Only ground visible on both dates counts. Snow on either date is left out, and so is ground that is open
+  water on both. Land that became water stays in.
+- The site warns when either image is hazy, or when the dates are more than 60 days apart in the year.
+- An image picked by hand opens however cloudy it is. Thick smoke is classed as cloud, and it can be the
+  thing someone wants to see.
+
+## How the trend is made
+
+- One and two years use one image a month. Five years uses one every two months.
+- In each period the images are tried from the least cloudy scene on, up to 15. The first group with one
+  that shows at least 90% of the site wins, otherwise the clearest found, down to 60%.
+- Hazy images are left out. So are snow, cloud, shadow and water within an image. Snow in mountain shade is
+  often labelled as dark ground, so where ESA maps snow on at least 5% of the site, bright
+  ground with NDVI below 0 is treated as snow too.
+- The line is the average NDVI of the land and the band runs from the 10th to the 90th percentile. A period
+  without a usable image is skipped and drawn dashed, never filled in.
+- Pixels are averaged to 40, 80 or 160 m depending on the site size. On 18 real images this moved the
+  average by 0.03 at most.
+
+## What can be saved
+
+- **PDF report:** the browser's own print window. A separate page, `#print`, shows only on paper.
+- **Image:** the current layer as PNG, with name, dates, scale bar, legend and credits. Two pictures while comparing.
+- **CSV:** the numbers of the report without rounding, plus the trend if it was loaded. `report.ts` collects them
+  while it draws the page, so page, PDF and CSV cannot disagree.
+- The site name stays in the browser. It is not part of the link.

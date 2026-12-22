@@ -1,0 +1,78 @@
+/** Reads a window of a cloud-optimised GeoTIFF over HTTP range requests. */
+import { fromUrl, type GeoTIFF, type GeoTIFFImage } from 'geotiff';
+import type { Grid } from './grid';
+
+const open = new Map<string, Promise<GeoTIFF>>();
+
+/**
+ * Browsers allow six downloads at a time per host. The satellite bucket answers on two addresses, so
+ * its files are split between them to load twice as many at once.
+ */
+export function spread(url: string): string {
+  const odd = [...url].reduce((n, c) => n + c.charCodeAt(0), 0) % 2;
+  return odd ? url.replace('https://sentinel-cogs.s3.us-west-2.amazonaws.com/', 'https://s3.us-west-2.amazonaws.com/sentinel-cogs/') : url;
+}
+
+function tiff(url: string): Promise<GeoTIFF> {
+  let t = open.get(url);
+  if (!t) {
+    t = fromUrl(spread(url), { blockSize: 16384, cacheSize: 200 } as object);
+    t.catch(() => open.delete(url));
+    open.set(url, t);
+    if (open.size > 200) open.delete(open.keys().next().value!);
+  }
+  return t;
+}
+
+/** Fetches the start of a file early, so a later read has one step less to wait for. */
+export const prepare = (url: string) => { void tiff(url).then((t) => t.getImage(0)).catch(() => {}); };
+
+/** The image (full size or overview) whose pixel size is closest to `res` without being coarser. */
+async function level(t: GeoTIFF, res: number): Promise<{ img: GeoTIFFImage; res: number; box: number[] }> {
+  const full = await t.getImage(0);
+  const box = full.getBoundingBox();
+  let img = full, best = (box[2] - box[0]) / full.getWidth();
+  const n = await t.getImageCount();
+  for (let i = 1; i < n; i++) {
+    const c = await t.getImage(i);
+    const r = (box[2] - box[0]) / c.getWidth();
+    if (r > res * 1.01) break;
+    img = c; best = r;
+  }
+  return { img, res: best, box };
+}
+
+/**
+ * Band 1 of `url` on `grid`, nearest neighbour. The file must be in the grid's UTM zone.
+ * Pixels outside the file are 0, which every dataset used here defines as "no data".
+ */
+export async function readGrid(url: string, grid: Grid, signal?: AbortSignal): Promise<Uint16Array> {
+  const { img, res, box } = await level(await tiff(url), grid.res);
+  signal?.throwIfAborted();
+  const out = new Uint16Array(grid.w * grid.h);
+  const x0 = Math.max(0, Math.floor((grid.x0 - box[0]) / res + 1e-6));
+  const y0 = Math.max(0, Math.floor((box[3] - grid.y1) / res + 1e-6));
+  const x1 = Math.min(img.getWidth(), Math.ceil((grid.x0 + grid.w * grid.res - box[0]) / res - 1e-6));
+  const y1 = Math.min(img.getHeight(), Math.ceil((box[3] - grid.y1 + grid.h * grid.res) / res - 1e-6));
+  if (x1 <= x0 || y1 <= y0) return out;
+  const [src] = (await img.readRasters({ window: [x0, y0, x1, y1], samples: [0], signal })) as unknown as ArrayLike<number>[];
+  const sw = x1 - x0;
+  for (let r = 0; r < grid.h; r++) {
+    const sy = Math.floor((box[3] - grid.y1 + (r + 0.5) * grid.res) / res) - y0;
+    if (sy < 0 || sy >= y1 - y0) continue;
+    for (let c = 0; c < grid.w; c++) {
+      const sx = Math.floor((grid.x0 + (c + 0.5) * grid.res - box[0]) / res) - x0;
+      if (sx >= 0 && sx < sw) out[r * grid.w + c] = src[sy * sw + sx];
+    }
+  }
+  return out;
+}
+
+/** 1st percentile of the coarsest overview, ignoring no-data. */
+export async function darkest(url: string): Promise<number> {
+  const t = await tiff(url);
+  const img = await t.getImage((await t.getImageCount()) - 1);
+  const [a] = (await img.readRasters({ samples: [0] })) as unknown as ArrayLike<number>[];
+  const v = Array.from(a).filter((x) => x > 0).sort((p, q) => p - q);
+  return v.length ? v[Math.floor(v.length * 0.01)] : 0;
+}
