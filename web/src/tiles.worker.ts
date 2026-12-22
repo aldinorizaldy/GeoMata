@@ -1,22 +1,25 @@
 /** Makes the pieces of the draggable satellite photo, away from the page so that dragging stays smooth. */
 import { keepUpTo, openCog, readWindow } from './lib/blocks';
+import { ndviChange } from './lib/change';
 import { isSouth, makeGrid, tileAt } from './lib/grid';
 import { paintRamp, RAMPS, stretchFor, type Stretch } from './lib/indices';
 import { paintClasses, yearsFor } from './lib/landcover';
 import { boxAround, boxOf, inside, latOf, levelFor, lonOf, mesh, metresPerPixel, needed, squaresFor, xOf, yOf, type Box, type Ring } from './lib/mosaic';
-import { daysBetween, findClear, findClearer, hints, isHidden, listScenes, maskFrom, pixelShift, resolveTile, sceneMeta, shareOf, spanAround, type SceneMeta } from './lib/scenes';
+import { daysBetween, findClear, findClearer, hints, isHidden, listScenes, maskFrom, pixelShift, resolveTile, sceneMeta, shareOf, SNOW, spanAround, WATER, type SceneMeta } from './lib/scenes';
+import { openWater } from './lib/surface';
 import { heightWindow, slopeAndShade } from './lib/terrain';
 import type { LayerId } from './link';
 
-/** Every map but the comparison of two dates. */
-export type MapLayer = Exclude<LayerId, 'change'>;
+export type MapLayer = LayerId;
 export type Ask =
   | { type: 'start'; memory: number }
   | { type: 'place'; key: string; date: string; lon: number; lat: number; /** Metres per pixel of the coarse photo, which also sets the brightness. */ res: number; /** The satellite to prefer, when known. */ first?: string }
-  | { type: 'tile'; id: number; key: string; layer: MapLayer; /** Land cover year, or the lowest and highest height as "0_500". */ extra: string; coarse: boolean; /** Pixels along one side. Fewer means coarser data. */ size: number; z: number; x: number; y: number }
+  | { type: 'tile'; id: number; key: string; layer: MapLayer; /** Land cover year, the lowest and highest height as "0_500", or the place key of the date to compare with. */ extra: string; coarse: boolean; /** Pixels along one side. Fewer means coarser data. */ size: number; z: number; x: number; y: number }
   | { type: 'stop'; id: number }
   /** The map on show needs no photo. */
-  | { type: 'quiet' }
+  | { type: 'quiet'; key: string }
+  /** This date is no longer on show. */
+  | { type: 'drop'; key: string }
   | ({ type: 'ask'; id: number } & Question);
 export type Question =
   /** How the middle of the screen looks on a day. */
@@ -36,7 +39,7 @@ export interface Replies {
   here: { covered: boolean; clear: number };
   days: string[];
   nearest: string | null;
-  find: { date: string; platform: string; clear: number } | 'no images' | null;
+  find: { date: string; platform: string; clear: number; hazy: boolean } | 'no images' | null;
 }
 export type Answer = { type: 'tile'; id: number; image?: ImageBitmap; /** Land cover classes in it. */ seen?: number[]; error?: string } | { type: 'bytes'; bytes: number } | { type: 'reply'; id: number; value?: unknown; error?: string } | { type: 'cloudy'; id: number };
 
@@ -53,7 +56,7 @@ self.fetch = async (...a: Parameters<typeof fetch>) => {
 };
 
 /** One date, with the brightness and the satellite that stay the same while dragging. */
-interface Look { date: string; /** Both are worked out only when a map needs them. */ first: () => Promise<string>; stretch: () => Promise<Stretch>; /** Stops the brightness step. It starts again if a map asks. */ stop: () => void }
+interface Look { date: string; /** Both are worked out only when a map needs them. */ first: () => Promise<string>; stretch: () => Promise<Stretch>; /** Stops the brightness step. It starts again if a map asks. */ stop: () => void; /** Whether ESA maps snow on at least 5% of the ground around the place. */ snowy: () => Promise<boolean> }
 const looks = new Map<string, Look>();
 
 interface File { scene: SceneMeta; zone: number; south: boolean; outline?: Ring[] }
@@ -161,7 +164,11 @@ function lookFor(date: string, lon: number, lat: number, res: number, wish = '')
     const [r, g, b] = data.map((d) => Float32Array.from(d, (v) => (v ? v / 10_000 : NaN)));
     return stretchFor([r, g, b], maskFrom(data[3]));
   });
-  return { date, first, stretch, stop: () => going.abort() };
+  const snowy = lazy(async () => {
+    const { data: [scl] } = await ofDay(boxAround(lon, lat, 10_000), Math.round(10_000 / res), date, ['SCL'], await first(), new AbortController().signal);
+    return scl.filter((v) => v === SNOW).length >= scl.length * 0.05;
+  });
+  return { date, first, stretch, snowy, stop: () => going.abort() };
 }
 
 function lazy<T>(make: () => Promise<T>): () => Promise<T> {
@@ -180,6 +187,11 @@ interface Piece { px: Uint8ClampedArray; w: number; seen?: number[] }
 async function paint(look: Look, layer: MapLayer, extra: string, z: number, x: number, y: number, size: number, signal: AbortSignal): Promise<Piece> {
   const box = boxOf(z, x, y);
   if (layer === 'elevation' || layer === 'slope') return paintGround(layer, extra, z, x, y, size);
+  if (layer === 'change') {
+    const other = looks.get(extra);
+    if (!other) throw new Error('No date to compare with.');
+    return paintChange(...(other.date < look.date ? [other, look] : [look, other]) as [Look, Look], z, x, y, size, signal);
+  }
   if (layer === 'cover') {
     const { data: [v] } = await read(box, size, ['cover'], await coverFor(box, Number(extra)), signal, true);
     return { px: paintClasses(v), w: size, seen: [...new Set(v)] };
@@ -202,6 +214,27 @@ async function paint(look: Look, layer: MapLayer, extra: string, z: number, x: n
   return { px, w: size };
 }
 
+/** Change in vegetation from the earlier to the later date, by the same rules as the numbers in the report. */
+async function paintChange(before: Look, after: Look, z: number, x: number, y: number, size: number, signal: AbortSignal): Promise<Piece> {
+  const box = boxOf(z, x, y);
+  const side = async (l: Look) => {
+    // Snow in mountain shade is often labelled as dark ground. The blue band tells, where there is snow at all.
+    const snowy = await l.snowy();
+    const { data } = await ofDay(box, size, l.date, ['B08', 'B04', 'B03', 'SCL', ...(snowy ? ['B02'] : [])], await l.first(), signal);
+    return { data, snowy };
+  };
+  const [a, b, ground] = await Promise.all([side(before), side(after), groundFor(z, x, y, size)]);
+  const step = size / ground.w, slope = Float32Array.from({ length: size * size }, (_, i) => ground.slope[Math.floor(Math.floor(i / size) / step) * ground.w + Math.floor((i % size) / step)]);
+  const prepared = [a, b].map(({ data: [nir, red, green, scl, blue], snowy }) => {
+    const classes = snowy ? scl.map((c, i) => (!isHidden(c) && c !== WATER && blue[i] > 2000 && nir[i] < red[i] ? SNOW : c)) : scl;
+    const index = (p: Uint16Array, q: Uint16Array) => Float32Array.from(p, (v, i) => (v && !isHidden(scl[i]) ? (v - q[i]) / (v + q[i]) : NaN));
+    return { ndvi: index(nir, red), classes, water: openWater(index(green, nir), scl, slope) };
+  });
+  const delta = ndviChange(prepared[0], prepared[1]), px = paintRamp(delta, RAMPS.change);
+  for (let i = 0; i < delta.length; i++) if (Number.isNaN(delta[i]) && a.data[0][i] && b.data[0][i]) px.set(CLOUD, i * 4);
+  return { px, w: size };
+}
+
 /** Land cover files for the corners and middle of a box. They stop at zone edges, so a box can need several. */
 async function coverFor(b: Box, year: number): Promise<Source[]> {
   const zones = new Map([[0.5, 0.5], [0, 0], [1, 0], [0, 1], [1, 1]].map(([u, v]) => { const t = tileAt(...at(b, u, v)); return [gzd(t), t] as const; }));
@@ -215,12 +248,16 @@ const gzd = (t: { zone: number; band: string }) => String(t.zone).padStart(2, '0
 /** The finest elevation tiles. The data itself is about 30 m in most of the world. */
 const GROUND_ZOOM = 13;
 
-/** Height or steepness. One pixel is one cell of the elevation tiles, half as many as the piece has. */
-async function paintGround(layer: 'elevation' | 'slope', range: string, z: number, x: number, y: number, size: number): Promise<Piece> {
+/** Heights and steepness. One value is one cell of the elevation tiles, half as many as the piece has. */
+async function groundFor(z: number, x: number, y: number, size: number) {
   const zoom = Math.min(GROUND_ZOOM, z - 1 + Math.log2(size / 256)), w = 256 * 2 ** (zoom - z), box = boxOf(z, x, y);
   // One more cell all around, so that steepness has no seams.
   const e = await heightWindow(zoom, x * w - 1, y * w - 1, w + 2, w + 2);
-  const { slope, shade } = slopeAndShade(e, w, w, metresPerPixel(box, w));
+  return { w, e, ...slopeAndShade(e, w, w, metresPerPixel(box, w)) };
+}
+
+async function paintGround(layer: 'elevation' | 'slope', range: string, z: number, x: number, y: number, size: number): Promise<Piece> {
+  const { w, e, slope, shade } = await groundFor(z, x, y, size);
   if (layer === 'slope') return { px: paintRamp(slope, RAMPS.slope), w };
   const [min, max] = range.split('_').map(Number), height = new Float32Array(w * w);
   for (let r = 0; r < w; r++) height.set(e.subarray((r + 1) * (w + 2) + 1, (r + 1) * (w + 2) + 1 + w), r * w);
@@ -270,7 +307,7 @@ async function answer(q: Question, signal: AbortSignal, cloudy: () => void): Pro
   if (!tile) return 'no images';
   const grid = makeGrid(aoi, tile, 20), stale = () => signal.aborted;
   const look = q.above === undefined ? await findClear(tile, grid, q.date, q.today, stale, cloudy) : await findClearer(tile, grid, q.date, q.today, q.above, stale);
-  return look && look.clear >= 0.05 ? { date: look.scene.date, platform: look.scene.platform, clear: look.clear } : null;
+  return look && look.clear >= 0.05 ? { date: look.scene.date, platform: look.scene.platform, clear: look.clear, hazy: look.hazy } : null;
 }
 
 const running = new Map<number, AbortController>();
@@ -278,8 +315,9 @@ const coarse = new Set<Promise<unknown>>();
 
 self.onmessage = async ({ data: m }: MessageEvent<Ask>) => {
   if (m.type === 'start') keepUpTo(m.memory);
-  if (m.type === 'place') { for (const l of looks.values()) l.stop(); looks.clear(); looks.set(m.key, lookFor(m.date, m.lon, m.lat, m.res, m.first)); }
-  if (m.type === 'quiet') for (const l of looks.values()) l.stop();
+  if (m.type === 'place') looks.set(m.key, lookFor(m.date, m.lon, m.lat, m.res, m.first));
+  if (m.type === 'quiet' || m.type === 'drop') looks.get(m.key)?.stop();
+  if (m.type === 'drop') looks.delete(m.key);
   if (m.type === 'stop') running.get(m.id)?.abort();
   if (m.type === 'ask') {
     const stop = new AbortController();

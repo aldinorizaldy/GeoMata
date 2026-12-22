@@ -1,6 +1,6 @@
-/** The photo and the other draggable maps: a coarse one first, with the sharp one over it. One at a time. */
+/** Draggable maps: a coarse one first, with the sharp one over it. One at a time, or two dates side by side. */
 import { addProtocol, setMaxParallelImageRequests, type Map as GlMap } from 'maplibre-gl';
-import { boxOf, metresPerPixel, yOf } from './lib/mosaic';
+import { boxOf, lonOf, metresPerPixel, yOf } from './lib/mosaic';
 import type { Answer, Ask, MapLayer, Question, Replies } from './tiles.worker';
 
 /** Farther out than this, about 150 m per pixel at the equator, one screen needs too many images. */
@@ -10,24 +10,20 @@ const DEEPEST = 14, WIDEST = 10;
 /** Pixels along a piece of the coarse photo. The sharp one has 256 over half the width. */
 const COARSE = 64;
 
-export class Satellite {
+type Part = 'coarse' | 'sharp';
+
+/** Talks to the worker that downloads and paints. All maps share it, and with it what is in memory. */
+export class Engine {
   private worker = new Worker(new URL('./tiles.worker.ts', import.meta.url), { type: 'module' });
-  private waiting = new Map<number, { ok: (i: ImageBitmap) => void; no: (e: Error) => void }>();
+  private pieces = new Map<number, { ok: (a: Extract<Answer, { type: 'tile' }>) => void; no: (e: Error) => void }>();
   private questions = new Map<number, { ok: (v: never) => void; no: (e: Error) => void; cloudy?: () => void }>();
   private count = 0;
-  private places = 0;
-  private key = '';
-  /** Pieces still on their way, and whether any was asked for since the map was chosen. */
-  private open = { coarse: 0, sharp: 0 };
-  private asked = { coarse: false, sharp: false };
+  readonly maps = new Map<string, Satellite>();
   bytes = 0;
-  /** Land cover classes painted since the map was chosen. */
-  seen = new Set<number>();
-  onSeen = () => {};
 
-  constructor(private map: GlMap, memory: number) {
+  constructor(memory: number) {
     // The worker decides the order and shares downloads, so the map need not hold requests back.
-    setMaxParallelImageRequests(64);
+    setMaxParallelImageRequests(512);
     this.ask({ type: 'start', memory });
     this.worker.onmessage = ({ data: a }: MessageEvent<Answer>) => {
       if (a.type === 'bytes') { this.bytes = a.bytes; return; }
@@ -38,28 +34,26 @@ export class Satellite {
         if (a.error) q?.no(new Error(a.error)); else q?.ok(a.value as never);
         return;
       }
-      if (a.seen && this.waiting.has(a.id)) { const n = this.seen.size; for (const c of a.seen) this.seen.add(c); if (this.seen.size > n) this.onSeen(); }
-      const w = this.waiting.get(a.id);
-      this.waiting.delete(a.id);
-      if (a.image) { if (w) w.ok(a.image); else a.image.close(); } else w?.no(new Error(a.error));
+      const w = this.pieces.get(a.id);
+      this.pieces.delete(a.id);
+      if (!w) a.image?.close(); else if (a.image) w.ok(a); else w.no(new Error(a.error));
     };
-    addProtocol('photo', ({ url }, stop) => new Promise((ok, no) => {
-      const [key, layer, extra, size, z, x, y] = url.replace('photo://', '').split('/'), id = ++this.count;
-      const part = size === String(COARSE) ? 'coarse' : 'sharp';
-      this.asked[part] = true; this.open[part]++;
-      const end = () => { this.open[part]--; };
-      this.waiting.set(id, { ok: (data) => { end(); ok({ data }); }, no: (e) => { end(); no(e); } });
-      stop.signal.addEventListener('abort', () => {
-        if (!this.waiting.delete(id)) return;
-        end();
-        this.ask({ type: 'stop', id });
-        no(new DOMException('No longer needed', 'AbortError'));
-      });
-      this.ask({ type: 'tile', id, key, layer: layer as MapLayer, extra, coarse: size === String(COARSE), size: Number(size), z: Number(z), x: Number(x), y: Number(y) });
-    }));
+    addProtocol('photo', ({ url }, stop) => {
+      const [key, layer, extra, size, z, x, y] = url.replace('photo://', '').split('/'), map = this.maps.get(key);
+      if (!map) return Promise.reject(new DOMException('No longer needed', 'AbortError'));
+      return map.piece({ key, layer: layer as MapLayer, extra, coarse: size === String(COARSE), size: Number(size), z: Number(z), x: Number(x), y: Number(y) }, stop.signal).then((data) => ({ data }));
+    });
   }
 
-  private ask(a: Ask) { this.worker.postMessage(a); }
+  ask(a: Ask) { this.worker.postMessage(a); }
+
+  /** Asks for one piece of a map. Returns how to cancel it. */
+  piece(p: Omit<Extract<Ask, { type: 'tile' }>, 'id' | 'type'>, ok: (a: Extract<Answer, { type: 'tile' }>) => void, no: (e: Error) => void): () => void {
+    const id = ++this.count;
+    this.pieces.set(id, { ok, no });
+    this.ask({ type: 'tile', id, ...p });
+    return () => { if (this.pieces.delete(id)) this.ask({ type: 'stop', id }); };
+  }
 
   /** Asks about images without showing one. Aborting `signal` drops the question. */
   question<Q extends Question>(q: Q, signal?: AbortSignal, cloudy?: () => void): Promise<Replies[Q['what']]> {
@@ -70,24 +64,81 @@ export class Satellite {
       this.ask({ type: 'ask', id, ...q });
     });
   }
+}
 
-  /** True when every visible piece is here. The coarse map has none at the widest zoom. */
-  complete(part: 'coarse' | 'sharp'): boolean {
+let places = 0;
+
+/** One date on one map. */
+export class Satellite {
+  key = '';
+  /** Pieces still on their way, and whether any was asked for since the map was chosen. */
+  private open = { coarse: 0, sharp: 0 };
+  private asked = { coarse: false, sharp: false };
+  /** The share of the screen width in sight, from left to right. The slider hides the rest. */
+  private span: [number, number] = [0, 1];
+  /** Sharp pieces behind the slider. They wait until it uncovers them. */
+  private held = new Set<{ x0: number; x1: number; go: () => void }>();
+  /** Land cover classes painted since the map was chosen. */
+  seen = new Set<number>();
+  onSeen = () => {};
+  private release = () => { for (const h of this.held) if (this.inSight(h)) { this.held.delete(h); h.go(); } };
+
+  constructor(private map: GlMap, private engine: Engine) { map.on('move', this.release); }
+
+  private inSight({ x0, x1 }: { x0: number; x1: number }): boolean {
+    const w = this.map.getContainer().clientWidth, near = 30, c = this.map.getCenter();
+    const left = this.map.project([x0, c.lat]).x, right = this.map.project([x1, c.lat]).x;
+    return right > this.span[0] * w - near && left < this.span[1] * w + near;
+  }
+
+  look(from: number, to: number) { this.span = [from, to]; this.release(); }
+
+  piece(p: Parameters<Engine['piece']>[0], signal: AbortSignal): Promise<ImageBitmap> {
+    const part: Part = p.coarse ? 'coarse' : 'sharp', n = 2 ** p.z;
+    this.asked[part] = true;
+    return new Promise((ok, no) => {
+      let cancel = () => {};
+      const h = { x0: lonOf(p.x / n), x1: lonOf((p.x + 1) / n), go: () => {
+        this.open[part]++;
+        let ended = false;
+        const end = () => { if (!ended) { ended = true; this.open[part]--; } };
+        const stop = this.engine.piece(p, (a) => {
+          end();
+          if (a.seen) { const before = this.seen.size; for (const c of a.seen) this.seen.add(c); if (this.seen.size > before) this.onSeen(); }
+          ok(a.image!);
+        }, (e) => { end(); no(e); });
+        cancel = () => { end(); stop(); };
+      } };
+      signal.addEventListener('abort', () => { this.held.delete(h); cancel(); no(new DOMException('No longer needed', 'AbortError')); });
+      if (p.coarse || this.inSight(h)) h.go(); else this.held.add(h);
+    });
+  }
+
+  /** True when every piece in sight is here. The coarse map has none at the widest zoom. */
+  complete(part: Part): boolean {
     const wide = part === 'coarse' && this.map.getZoom() < WIDEST - 0.5;
-    return !this.open[part] && (this.asked[part] || wide) && !!this.map.getSource(part) && this.map.isSourceLoaded(part);
+    return !this.open[part] && (this.asked[part] || wide) && !!this.map.getSource(part) && (this.held.size > 0 || this.map.isSourceLoaded(part));
   }
 
   /** Takes the map off the screen and stops its downloads. */
   hide() {
     for (const id of ['coarse', 'sharp']) if (this.map.getSource(id)) { this.map.removeLayer(id); this.map.removeSource(id); }
+    this.held.clear();
   }
 
   /** Sets the day and place. Nothing is downloaded until `show`. The brightness is set by the ground around this point and then stays. */
   place(date: string, lon: number, lat: number, first?: string) {
-    this.key = `p${++this.places}`;
+    this.forget();
+    this.key = `p${++places}`;
+    this.engine.maps.set(this.key, this);
     const z = Math.min(DEEPEST, Math.max(WIDEST + 1, Math.round(this.map.getZoom() + 1))) - 1;
-    this.ask({ type: 'place', key: this.key, date, lon, lat, res: Math.min(250, metresPerPixel(boxOf(z, 0, Math.floor(yOf(lat) * 2 ** z)), COARSE)), first });
+    this.engine.ask({ type: 'place', key: this.key, date, lon, lat, res: Math.min(250, metresPerPixel(boxOf(z, 0, Math.floor(yOf(lat) * 2 ** z)), COARSE)), first });
   }
+
+  private forget() { if (this.key) { this.engine.maps.delete(this.key); this.engine.ask({ type: 'drop', key: this.key }); this.key = ''; } }
+
+  /** Ends this date: off the screen, downloads stopped, nothing kept waiting. */
+  end() { this.hide(); this.forget(); this.map.off('move', this.release); }
 
   /** Shows one map. Only the visible pieces of this one are downloaded. */
   show(layer: MapLayer, extra = '0') {
@@ -96,7 +147,7 @@ export class Satellite {
     this.hide();
     this.seen.clear();
     this.asked = { coarse: false, sharp: false };
-    if (layer !== 'photo' && layer !== 'infrared') this.ask({ type: 'quiet' });
+    if (layer !== 'photo' && layer !== 'infrared') this.engine.ask({ type: 'quiet', key });
     // The coarse photo has pixels eight times larger. Its pieces stay small, so it loads nothing far off screen.
     for (const { id, on, pixels, deepest } of [{ id: 'coarse', on: 512, pixels: COARSE, deepest: DEEPEST - 1 }, { id: 'sharp', on: 256, pixels: 256, deepest: DEEPEST }]) {
       map.addSource(id, { type: 'raster', tiles: [`photo://${key}/${layer}/${extra}/${pixels}/{z}/{x}/{y}`], tileSize: on, minzoom: WIDEST, maxzoom: deepest });
