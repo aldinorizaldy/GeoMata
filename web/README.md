@@ -11,7 +11,7 @@ npm test        # unit tests
 npm run build   # type check and build to web/dist
 ```
 
-Pushing to `geomata-site` publishes it. GitHub Pages must be set once to **Deploy from a branch**,
+Pushing to `main` publishes it. GitHub Pages must be set once to **Deploy from a branch**,
 branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 
 ## Data

@@ -3,7 +3,7 @@ name: Site
 # Tests, builds and publishes web/ to the gh-pages branch, which GitHub Pages serves.
 on:
   push:
-    branches: [geomata-site]
+    branches: [main]
     paths: ['web/**', '.github/workflows/site.yml']
   workflow_dispatch:
 
