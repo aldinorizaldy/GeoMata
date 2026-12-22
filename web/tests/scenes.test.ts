@@ -38,9 +38,11 @@ describe('cloud, snow and haze', () => {
     expect(cloudIn('{"type": "Fea')).toBe(90);
   });
   it('finds snow in shade that ESA labels as dark ground', () => {
-    // shaded snow, dark soil, bright roof, cloud, lake: medians measured near Zermatt, plus a roof
-    const c = withSnow(Uint16Array.of(2, 5, 5, 9, 6), Float32Array.of(0.43, 0.1, 0.3, 0.5, 0.22), Float32Array.of(0.4, 0.12, 0.3, 0.5, 0.2), Float32Array.of(0.28, 0.16, 0.33, 0.5, 0.14));
-    expect([...c]).toEqual([11, 5, 5, 9, 6]);
+    // shaded snow, dark soil, bright roof, cloud, lake, snow: medians measured near Zermatt, plus a roof
+    const blue = Float32Array.of(0.43, 0.1, 0.3, 0.5, 0.22, 0.8), red = Float32Array.of(0.4, 0.12, 0.3, 0.5, 0.2, 0.8), nir = Float32Array.of(0.28, 0.16, 0.33, 0.5, 0.14, 0.75);
+    expect([...withSnow(Uint16Array.of(2, 5, 5, 9, 6, 11), blue, red, nir)]).toEqual([11, 5, 5, 9, 6, 11]);
+    // The same bright ground without any real snow around, such as concrete in the tropics.
+    expect([...withSnow(Uint16Array.of(2, 5, 5, 9, 6, 5), blue, red, nir)]).toEqual([2, 5, 5, 9, 6, 5]);
   });
   it('spots haze over plants, but not bright desert', () => {
     const f = (v: number) => new Float32Array(20).fill(v), all = new Uint8Array(20).fill(1);

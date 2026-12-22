@@ -102,10 +102,15 @@ export const isHiddenOrSnow = (scl: number) => isHidden(scl) || scl === SNOW;
 
 /**
  * ESA's classes with missed snow filled in. In mountain shade, snow is often labelled as dark ground.
- * Snow is bright in blue light with NDVI below 0, which bare ground and roofs hardly ever are together.
+ * Snow is bright in blue light with NDVI below 0. Some roofs and concrete are too, so this only applies
+ * where ESA found snow on at least 5% of the site.
  */
-export const withSnow = (classes: Uint16Array, blue: Float32Array, red: Float32Array, nir: Float32Array): Uint16Array =>
-  classes.map((c, i) => (!isHidden(c) && c !== WATER && blue[i] > 0.2 && nir[i] < red[i] ? SNOW : c));
+export function withSnow(classes: Uint16Array, blue: Float32Array, red: Float32Array, nir: Float32Array): Uint16Array {
+  let snow = 0;
+  for (const c of classes) if (c === SNOW) snow++;
+  if (snow < classes.length * 0.05) return classes;
+  return classes.map((c, i) => (!isHidden(c) && c !== WATER && blue[i] > 0.2 && nir[i] < red[i] ? SNOW : c));
+}
 
 /** 1 where the ground is visible, 0 where it is hidden. */
 export const maskFrom = (classes: ArrayLike<number>, hidden = isHidden) => Uint8Array.from(classes, (v) => (hidden(v) ? 0 : 1));

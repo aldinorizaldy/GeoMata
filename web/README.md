@@ -64,7 +64,8 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 - In each period the images are tried from the least cloudy scene on, up to 15. The first group with one
   that shows at least 90% of the site wins, otherwise the clearest found, down to 60%.
 - Hazy images are left out. So are snow, cloud, shadow and water within an image. Snow in mountain shade is
-  often labelled as dark ground, so bright blue ground with NDVI below 0 is treated as snow too.
+  often labelled as dark ground, so where ESA maps snow on at least 5% of the site, bright
+  ground with NDVI below 0 is treated as snow too.
 - The line is the average NDVI of the land and the band runs from the 10th to the 90th percentile. A period
   without a usable image is skipped and drawn dashed, never filled in.
 - Pixels are averaged to 40, 80 or 160 m depending on the site size. On 18 real images this moved the
