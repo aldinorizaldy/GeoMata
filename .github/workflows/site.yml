@@ -1,0 +1,41 @@
+name: Site
+
+# Tests, builds and publishes web/ to the gh-pages branch, which GitHub Pages serves.
+on:
+  push:
+    branches: [geomata-site]
+    paths: ['web/**', '.github/workflows/site.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: site
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npm test
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - name: Publish to gh-pages
+        run: |
+          name=$(git log -1 --format=%an) email=$(git log -1 --format=%ae)
+          git worktree add --orphan -b site-build "$RUNNER_TEMP/site"
+          cp -R web/dist/. "$RUNNER_TEMP/site/"
+          touch "$RUNNER_TEMP/site/.nojekyll"
+          git -C "$RUNNER_TEMP/site" add -A
+          git -C "$RUNNER_TEMP/site" -c user.name="$name" -c user.email="$email" commit -qm "Publish site from ${GITHUB_SHA::7}"
+          git push --force origin site-build:gh-pages

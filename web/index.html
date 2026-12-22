@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#ffffff" />
+  <title>GeoMata: free satellite site reports</title>
+  <meta name="description" content="Pick any place on Earth and see what is on the land and how it has changed, from open satellite data. Free, no account." />
+  <meta property="og:title" content="GeoMata: free satellite site reports" />
+  <meta property="og:description" content="Pick any place on Earth and see what is on the land and how it has changed." />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+</head>
+<body>
+  <main id="stage"><div id="map" aria-label="Map. Click to choose a site."></div></main>
+  <aside id="panel" aria-label="Site report">
+    <header>
+      <h1><img src="./icon.svg" alt="" width="28" height="28" />GeoMata</h1>
+      <p id="tagline">See what is on the land, anywhere on Earth. Free, no account.</p>
+    </header>
+    <form id="search" role="search">
+      <label class="sr" for="q">Place name or coordinates</label>
+      <input id="q" type="search" placeholder="Place or coordinates" autocomplete="off" enterkeyhint="search" />
+      <button class="main">Search</button>
+    </form>
+    <div id="results" aria-live="polite"></div>
+    <fieldset id="sizes"><legend>Site size</legend></fieldset>
+    <section id="site" hidden>
+      <h2 id="site-title">Selected site</h2>
+      <dl id="facts"></dl>
+      <button id="share" type="button">Copy link</button>
+      <p class="note">Satellite images arrive in the next update.</p>
+    </section>
+    <section id="intro">
+      <h2>Tap the map, or try a place</h2>
+      <ul id="examples"></ul>
+    </section>
+    <footer>
+      <p>Street map: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>, © OpenMapTiles. Map data and place search: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.</p>
+      <p><a href="https://github.com/aldinorizaldy/GeoMata" target="_blank" rel="noopener">Source code</a></p>
+    </footer>
+  </aside>
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>
