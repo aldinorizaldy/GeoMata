@@ -12,7 +12,8 @@ const ROOT = 'sentinel-s2-l2a-cogs/';
 const DAY = 86_400_000;
 
 export interface Scene { id: string; date: string; platform: string; seq: number; url: string }
-export interface SceneMeta extends Scene { baseline: string; offsetApplied: boolean }
+export interface SceneMeta extends Scene { baseline: string; offsetApplied: boolean; /** Share of the tile this file covers. A pass can end inside a tile. */ covers: number; /** Outlines of the part with data, in degrees. */ outline?: Ring[] }
+export type Ring = [number, number][];
 export type Band = 'B02' | 'B03' | 'B04' | 'B08' | 'B11';
 
 export const isoDay = (t: number) => new Date(t).toISOString().slice(0, 10);
@@ -84,10 +85,12 @@ export const sceneMeta = (s: Scene): Promise<SceneMeta | null> =>
   once(s.id, async () => {
     const r = await fetch(spread(`${s.url}${s.id}.json`));
     if (!r.ok) return null;
-    const p = (await r.json()).properties;
+    const { properties: p, geometry: g } = await r.json();
     return {
       ...s, baseline: p['s2:processing_baseline'] ?? '',
       offsetApplied: p['earthsearch:boa_offset_applied'] === true,
+      covers: 1 - (p['s2:nodata_pixel_percentage'] ?? 0) / 100,
+      outline: g?.type === 'Polygon' ? [g.coordinates[0]] : g?.type === 'MultiPolygon' ? g.coordinates.map((c: Ring[]) => c[0]) : undefined,
     };
   });
 

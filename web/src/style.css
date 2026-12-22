@@ -169,3 +169,11 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
   #print .chart { margin-top: 0; }
   #print .credits { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 4px; break-inside: avoid; }
 }
+
+/* Free exploring: the map fills the screen. */
+body.explore { display: block; height: 100dvh; overflow: hidden; }
+.explore #day { position: absolute; top: 62px; left: 10px; padding: 6px 14px; border-radius: 10px; background: var(--paper); font-weight: 620; box-shadow: 0 1px 5px rgb(16 19 26 / 0.2); }
+.explore #speed { position: absolute; left: 10px; bottom: 44px; padding: 4px 12px; border-radius: 10px; background: var(--paper); font-size: 13px; box-shadow: 0 1px 5px rgb(16 19 26 / 0.2); }
+.explore #speed:empty { display: none; }
+.explore #speed div { padding: 3px 0; border: 0; }
+.explore #status { bottom: 50%; }

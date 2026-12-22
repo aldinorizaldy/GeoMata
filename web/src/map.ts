@@ -8,7 +8,7 @@ setWorkerUrl(workerUrl);
 
 const STREETS = 'https://tiles.openfreemap.org/styles/positron';
 /** Shown at once. The streets slot in under `anchor` when they arrive, and the site square goes above it. */
-const BLANK: StyleSpecification = {
+export const BLANK: StyleSpecification = {
   version: 8, sources: {},
   layers: [
     { id: 'blank', type: 'background', paint: { 'background-color': '#fbfcfd' } },
@@ -26,7 +26,7 @@ function brighten(style: StyleSpecification): StyleSpecification {
 }
 
 /** Adds the street map. The site works without it, so a slow or missing one is no error. */
-async function addStreets(map: GlMap) {
+export async function addStreets(map: GlMap) {
   try {
     const r = await fetch(STREETS);
     if (!r.ok) return;

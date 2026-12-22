@@ -13,7 +13,7 @@ export function spread(url: string): string {
   return odd ? url.replace('https://sentinel-cogs.s3.us-west-2.amazonaws.com/', 'https://s3.us-west-2.amazonaws.com/sentinel-cogs/') : url;
 }
 
-function tiff(url: string): Promise<GeoTIFF> {
+export function tiff(url: string): Promise<GeoTIFF> {
   let t = open.get(url);
   if (!t) {
     t = fromUrl(spread(url), { blockSize: 16384, cacheSize: 200 } as object);

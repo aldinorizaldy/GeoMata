@@ -1,0 +1,126 @@
+/**
+ * Reads the blocks of cloud-optimised GeoTIFFs for the draggable map. Only the wanted blocks are
+ * downloaded, coarse ones first, and a download nobody waits for any more is stopped.
+ */
+import { spread, tiff } from './raster';
+
+interface Level { /** Metres per pixel. */ res: number; w: number; h: number; block: number; across: number; offsets: ArrayLike<number>; counts: ArrayLike<number>; bits: number }
+export interface Cog { url: string; /** Top-left corner in metres. */ x0: number; y1: number; levels: Level[] }
+
+const cogs = new Map<string, Promise<Cog>>();
+
+export function openCog(url: string): Promise<Cog> {
+  let c = cogs.get(url);
+  if (!c) {
+    c = (async () => {
+      const t = await tiff(url), n = await t.getImageCount(), box = (await t.getImage(0)).getBoundingBox();
+      const levels = await Promise.all(Array.from({ length: n }, async (_, i) => {
+        const img = await t.getImage(i), d = img.fileDirectory;
+        const [offsets, counts, bits, packing, predictor] = await Promise.all((['TileOffsets', 'TileByteCounts', 'BitsPerSample', 'Compression', 'Predictor'] as const).map((k) => d.loadValue(k)));
+        if (packing !== 8 && packing !== 32946) throw new Error('This image is packed in an unknown way.');
+        if (predictor !== 2) throw new Error('This image is stored in an unknown way.');
+        const w = img.getWidth(), block = img.getTileWidth();
+        return { res: (box[2] - box[0]) / w, w, h: img.getHeight(), block, across: Math.ceil(w / block), offsets: offsets as ArrayLike<number>, counts: counts as ArrayLike<number>, bits: (bits as ArrayLike<number>)[0] };
+      }));
+      return { url, x0: box[0], y1: box[3], levels };
+    })();
+    c.catch(() => cogs.delete(url));
+    cogs.set(url, c);
+    if (cogs.size > 400) cogs.delete(cogs.keys().next().value!);
+  }
+  return c;
+}
+
+/** Undoes the storage trick where each number holds the step from its left neighbour. */
+export function undoSteps(v: Uint16Array | Uint8Array, width: number) {
+  for (let r = 0; r < v.length; r += width) for (let i = r + 1; i < r + width; i++) v[i] += v[i - 1];
+  return v;
+}
+
+type Pixels = Uint16Array | Uint8Array;
+interface Entry { done?: Pixels; result: Promise<Pixels>; waiting: number; stop: AbortController }
+interface Job { rank: number; run: () => void; signal: AbortSignal }
+
+const kept = new Map<string, Entry>();
+const queue: Job[] = [];
+let active = 0, held = 0, limit = 96e6;
+
+/** How much memory finished blocks may take, in bytes. */
+export const keepUpTo = (bytes: number) => { limit = bytes; };
+
+/** Two addresses with six downloads each. The rest waits here, so that coarse blocks can go first. */
+const LANES = 12;
+
+function next() {
+  while (active < LANES && queue.length) {
+    let best = 0;
+    for (let i = 1; i < queue.length; i++) if (queue[i].rank > queue[best].rank) best = i;
+    const [job] = queue.splice(best, 1);
+    if (!job.signal.aborted) job.run();
+  }
+}
+
+const inLine = (rank: number, signal: AbortSignal, work: () => Promise<ArrayBuffer>) => new Promise<ArrayBuffer>((ok, no) => {
+  signal.addEventListener('abort', () => no(signal.reason));
+  queue.push({ rank, signal, run: () => { active++; work().then(ok, no).finally(() => { active--; next(); }); } });
+  next();
+});
+
+async function download(c: Cog, level: number, i: number, signal: AbortSignal): Promise<Pixels> {
+  const l = c.levels[level], from = Number(l.offsets[i]), size = Number(l.counts[i]);
+  const make = (b?: ArrayBuffer): Pixels => (l.bits === 8 ? (b ? new Uint8Array(b) : new Uint8Array(l.block ** 2)) : b ? new Uint16Array(b) : new Uint16Array(l.block ** 2));
+  // Blocks without any data may be left out of the file.
+  if (!size) return make();
+  const packed = await inLine(level, signal, async () => {
+    for (let again = false; ; again = true) {
+      try {
+        const r = await fetch(spread(c.url), { headers: { Range: `bytes=${from}-${from + size - 1}` }, signal });
+        if (r.status !== 206) throw new Error(`The satellite archive answered with error ${r.status}.`);
+        return await r.arrayBuffer();
+      } catch (e) { if (again || signal.aborted) throw e; }
+    }
+  });
+  const plain = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();
+  return undoSteps(make(plain), l.block);
+}
+
+function readBlock(c: Cog, level: number, i: number, signal: AbortSignal): Promise<Pixels> {
+  signal.throwIfAborted();
+  const key = `${c.url}|${level}|${i}`;
+  let e = kept.get(key);
+  if (e) { kept.delete(key); kept.set(key, e); } else {
+    const stop = new AbortController(), entry: Entry = { result: download(c, level, i, stop.signal), waiting: 0, stop };
+    e = entry;
+    kept.set(key, e);
+    entry.result.then((v) => {
+      entry.done = v;
+      held += v.byteLength;
+      // The oldest go first. Blocks still on their way stay.
+      for (const [k, old] of kept) { if (held <= limit) break; if (old.done && old !== entry) { held -= old.done.byteLength; kept.delete(k); } }
+    }, () => { if (kept.get(key) === entry) kept.delete(key); });
+  }
+  if (e.done) return Promise.resolve(e.done);
+  const entry = e;
+  entry.waiting++;
+  return new Promise<Pixels>((ok, no) => {
+    const leave = () => { if (!--entry.waiting && !entry.done) { if (kept.get(key) === entry) kept.delete(key); entry.stop.abort(); } no(signal.reason); };
+    signal.addEventListener('abort', leave, { once: true });
+    entry.result.then(ok, no).finally(() => signal.removeEventListener('abort', leave));
+  });
+}
+
+export interface Window { data: Pixels; x: number; y: number; w: number; h: number }
+
+/** Pixels `x` to `x + w` and `y` to `y + h` of one level. Outside the file they are 0, which means no data. */
+export async function readWindow(c: Cog, level: number, x: number, y: number, w: number, h: number, signal: AbortSignal): Promise<Window> {
+  const l = c.levels[level], B = l.block, data = l.bits === 8 ? new Uint8Array(w * h) : new Uint16Array(w * h);
+  const jobs: Promise<void>[] = [];
+  for (let by = Math.max(0, Math.floor(y / B)); by * B < Math.min(y + h, l.h); by++) for (let bx = Math.max(0, Math.floor(x / B)); bx * B < Math.min(x + w, l.w); bx++) {
+    jobs.push(readBlock(c, level, by * l.across + bx, signal).then((v) => {
+      const a = Math.max(x, bx * B), b = Math.min(x + w, (bx + 1) * B, l.w), end = Math.min(y + h, (by + 1) * B, l.h);
+      for (let r = Math.max(y, by * B); r < end; r++) data.set(v.subarray((r - by * B) * B + a - bx * B, (r - by * B) * B + b - bx * B), (r - y) * w + a - x);
+    }));
+  }
+  await Promise.all(jobs);
+  return { data, x, y, w, h };
+}

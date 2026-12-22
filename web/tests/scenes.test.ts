@@ -5,7 +5,7 @@ import { bestPerDay, isGood, isHidden, isHiddenOrSnow, maskFrom, monthsBetween, 
 
 const p = 'sentinel-s2-l2a-cogs/48/M/XU/2024/8/S2B_48MXU_20240811_1_L2A/';
 const look = (id: string, date: string, clear: number, more: Partial<Look> = {}): Look =>
-  ({ scene: { id, date, platform: 'S2A', seq: 0, url: '', baseline: '05.12', offsetApplied: true }, clear, hazy: false, sure: true, ...more });
+  ({ scene: { id, date, platform: 'S2A', seq: 0, url: '', baseline: '05.12', offsetApplied: true, covers: 1 }, clear, hazy: false, sure: true, ...more });
 
 describe('archive', () => {
   it('splits files over both addresses of the bucket', () => {

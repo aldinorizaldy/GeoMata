@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#ffffff" />
+  <meta name="robots" content="noindex" />
+  <title>GeoMata: explore (test)</title>
+  <link rel="preconnect" href="https://sentinel-cogs.s3.us-west-2.amazonaws.com" crossorigin />
+  <link rel="preconnect" href="https://s3.us-west-2.amazonaws.com" crossorigin />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+</head>
+<body class="explore">
+  <div id="map" aria-label="Satellite map"></div>
+  <nav id="layers" aria-label="Test places"></nav>
+  <p id="day"></p>
+  <p id="status" role="status" hidden></p>
+  <dl id="speed" aria-label="Loading times"></dl>
+  <script type="module" src="./src/explore.ts"></script>
+</body>
+</html>
