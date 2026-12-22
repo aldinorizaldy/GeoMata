@@ -9,6 +9,7 @@ import { renderReport } from './report';
 import { DEFAULT_SIZE, FIRST_DAY, fromHash, isDay, SIZES, toHash, today, type View } from './link';
 import { MapView } from './map';
 import { bindSearch } from './search';
+import { TrendPanel } from './trend-panel';
 
 const EXAMPLES = [
   { name: 'Siak, Riau', what: 'River town among oil palm', lat: 0.79, lon: 102.05, size: 5000, date: '2026-08-07', layer: 'cover' as const },
@@ -24,6 +25,7 @@ const layers: Layers = new Layers(view, (layer) => remember({ layer }), () => re
 const images = new Images(view, layers, (image) => remember({ image }),
   (image) => { if (site) { open({ ...site, image }, false); if (innerWidth <= 760) scrollTo({ top: 0 }); } },
   (compareImage) => { remember({ compareImage, ...(compareImage ? {} : { compare: undefined }) }); });
+const trend = new TrendPanel(() => images.place());
 let site: View | null = null;
 let size = DEFAULT_SIZE;
 let date = today();
@@ -64,6 +66,7 @@ function open(next: View, move = true) {
   ];
   $('facts').replaceChildren(...facts.map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))));
   $('site').hidden = false;
+  trend.reset(`${aoi.lat} ${aoi.lon} ${aoi.size}`, next.date);
   void images.open(next);
 }
 

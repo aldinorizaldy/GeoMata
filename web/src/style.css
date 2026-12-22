@@ -72,8 +72,23 @@ footer { margin-top: auto; font-size: 13px; color: var(--soft); display: grid; g
 #swipe:focus-visible i { outline: 3px solid var(--accent); outline-offset: 2px; }
 #tag-a { right: 28px; } #tag-b { left: 28px; }
 #compare { margin-bottom: 28px; }
-#years { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+#trend { margin-bottom: 28px; }
+#years, #spans { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+#spans button[aria-pressed='true'] { border-color: var(--accent); color: var(--accent); }
 #years button { padding: 0 2px; font-size: 14px; white-space: nowrap; }
+#trend-chart p { margin-top: 8px; }
+#trend-chart details { margin: 8px 0 0; }
+.chart { position: relative; margin-top: 34px; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: pan-y; }
+.chart .grid { stroke: var(--line); } .chart .zero { stroke: #8b93a3; }
+.tick { font-size: 12px; fill: var(--soft); } .tick.end { text-anchor: end; } .tick.mid { text-anchor: middle; }
+.value { font-size: 13px; font-weight: 650; fill: var(--ink); }
+.line { fill: none; stroke: #26733a; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.line.gap { stroke-dasharray: 2 5; }
+.band { fill: #26733a; opacity: 0.13; }
+.dot { fill: #26733a; stroke: var(--paper); stroke-width: 2; } .dot.small { stroke-width: 1; }
+.cross { stroke: var(--soft); }
+.tip { position: absolute; bottom: calc(100% - 6px); padding: 6px 10px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 13px; line-height: 1.4; white-space: nowrap; pointer-events: none; z-index: 1; }
 #compare-info { margin-top: 12px; }
 #compare-info:empty { display: none; }
 #legend { height: 72px; flex: none; display: flex; align-items: center; gap: 20px; padding: 0 20px; border-bottom: 1px solid var(--line); font-size: 14px; line-height: 1.35; background: var(--paper); }

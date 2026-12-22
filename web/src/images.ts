@@ -3,7 +3,7 @@ import { $, el, note } from './dom';
 import { candidateTiles, makeGrid, withRes, type Grid, type MgrsTile } from './lib/grid';
 import { longDate, percent } from './format';
 import type { Layers } from './layers';
-import { bestPerDay, isGood, isoDay, listScenes, lookAt, maskFrom, pickFar, pickScene, readBand, rate, readClasses, resolveTile, sceneById, warmUp, type Look, type Scene } from './lib/scenes';
+import { bestPerDay, hints, isGood, isoDay, listScenes, lookAt, maskFrom, pickFar, pickScene, readBand, rate, readClasses, resolveTile, sceneById, type Look, type Scene } from './lib/scenes';
 import { today, type View } from './link';
 import type { MapView } from './map';
 
@@ -28,7 +28,7 @@ export class Images {
     this.date = date;
     this.look = undefined;
     $('image').replaceChildren();
-    $('others').hidden = $('compare').hidden = true;
+    $('others').hidden = $('compare').hidden = $('trend').hidden = true;
     this.compareRun++;
     if (!compare) this.stopComparing(); else this.layers.comparing = true;
     this.say('Finding a clear image…');
@@ -91,6 +91,9 @@ export class Images {
     }
   }
 
+  /** Where the site is stored, once known. */
+  place() { return this.tile && this.grid ? { tile: this.tile, grid: this.grid } : null; }
+
   stopComparing() {
     this.compareRun++;
     $('stop').hidden = true;
@@ -112,7 +115,7 @@ export class Images {
   private async search(date: string, stale: () => boolean): Promise<Look | null> {
     const wide = () => listScenes(this.tile!, ...this.span(FAR, date));
     // Three groups without a good image usually mean a wider search, so get that ready.
-    const onCloudy = () => { this.say('Cloudy near this date. Looking further…'); void wide().then(warmUp).catch(() => {}); };
+    const onCloudy = () => { this.say('Cloudy near this date. Looking further…'); void wide().then(hints).catch(() => {}); };
     const near = await pickScene(await listScenes(this.tile!, ...this.span(NEAR, date)), this.grid!, date, stale, onCloudy);
     if (stale() || (near && isGood(near, 0.8))) return near;
     const far = await pickFar(await wide(), this.grid!, date, stale);
@@ -124,7 +127,7 @@ export class Images {
     this.look = look;
     this.onImage(scene.id);
     this.describe(look);
-    $('others').hidden = $('compare').hidden = false;
+    $('others').hidden = $('compare').hidden = $('trend').hidden = false;
     if (($('others') as HTMLDetailsElement).open) void this.listOthers();
     this.say('Loading the image…');
     let sharp = false;

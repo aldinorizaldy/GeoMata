@@ -12,7 +12,7 @@ const ROOT = 'sentinel-s2-l2a-cogs/';
 const DAY = 86_400_000;
 
 export interface Scene { id: string; date: string; platform: string; seq: number; url: string }
-export interface SceneMeta extends Scene { /** Cloud over the whole 110 km scene, in percent. */ cloud: number; baseline: string; offsetApplied: boolean }
+export interface SceneMeta extends Scene { baseline: string; offsetApplied: boolean }
 export type Band = 'B02' | 'B03' | 'B04' | 'B08' | 'B11';
 
 export const isoDay = (t: number) => new Date(t).toISOString().slice(0, 10);
@@ -80,13 +80,13 @@ export async function listScenes(tile: MgrsTile, from: string, to: string): Prom
     .sort((a, b) => a.date.localeCompare(b.date) || a.seq - b.seq);
 }
 
-const sceneMeta = (s: Scene): Promise<SceneMeta | null> =>
+export const sceneMeta = (s: Scene): Promise<SceneMeta | null> =>
   once(s.id, async () => {
     const r = await fetch(spread(`${s.url}${s.id}.json`));
     if (!r.ok) return null;
     const p = (await r.json()).properties;
     return {
-      ...s, cloud: p['eo:cloud_cover'] ?? 100, baseline: p['s2:processing_baseline'] ?? '',
+      ...s, baseline: p['s2:processing_baseline'] ?? '',
       offsetApplied: p['earthsearch:boa_offset_applied'] === true,
     };
   });
@@ -99,6 +99,13 @@ export const isHidden = (scl: number) => scl <= 1 || scl === 3 || (scl >= 8 && s
 
 /** The same, plus snow, which covers plants without them being gone. */
 export const isHiddenOrSnow = (scl: number) => isHidden(scl) || scl === SNOW;
+
+/**
+ * ESA's classes with missed snow filled in. In mountain shade, snow is often labelled as dark ground.
+ * Snow is bright in blue light with NDVI below 0, which bare ground and roofs hardly ever are together.
+ */
+export const withSnow = (classes: Uint16Array, blue: Float32Array, red: Float32Array, nir: Float32Array): Uint16Array =>
+  classes.map((c, i) => (!isHidden(c) && c !== WATER && blue[i] > 0.2 && nir[i] < red[i] ? SNOW : c));
 
 /** 1 where the ground is visible, 0 where it is hidden. */
 export const maskFrom = (classes: ArrayLike<number>, hidden = isHidden) => Uint8Array.from(classes, (v) => (hidden(v) ? 0 : 1));
@@ -176,17 +183,28 @@ export async function pickScene(list: Scene[], grid: Grid, date: string, cancell
   return firstGood(near, grid, date, cancelled, onCloudy);
 }
 
-/** Fetches the small scene files, which `pickFar` ranks by. */
-export const warmUp = (list: Scene[]) => Promise.all(list.map((s) => sceneMeta(s).catch(() => null)));
+export interface Hint { scene: Scene; /** Cloud over the whole 110 km scene, in percent. */ cloud: number }
+
+/** The whole-scene cloud figure sits near the start of the scene file. Unknown ranks near last. */
+export const cloudIn = (text: string) => Number(/"eo:cloud_cover"\s*:\s*([\d.]+)/.exec(text)?.[1] ?? 90);
+
+/**
+ * Reads how cloudy each whole scene is, from the first 4 KB of its file. The smaller
+ * tileinfo_metadata.json has a cloud figure too, but it is always 0.
+ */
+export const hints = async (list: Scene[]): Promise<Hint[]> =>
+  (await Promise.all(list.map((s) => once(`hint:${s.id}`, async () => {
+    const r = await fetch(spread(`${s.url}${s.id}.json`), { headers: { Range: 'bytes=0-4095' } });
+    return r.ok ? { scene: s, cloud: cloudIn(await r.text()) } : null;
+  }).catch(() => null)))).filter((h): h is Hint => !!h);
 
 /**
  * The same over a long period, for cloudy places. The scene files say how cloudy the whole scene is,
  * which is a fair hint of where to look first. The square itself still decides.
  */
 export async function pickFar(list: Scene[], grid: Grid, date: string, cancelled = () => false): Promise<Look | null> {
-  const known = (await warmUp(list)).filter((m): m is SceneMeta => !!m);
-  const cost = (m: SceneMeta) => m.cloud + daysBetween(m.date, date) * 0.35;
-  return firstGood(known.sort((a, b) => cost(a) - cost(b)).slice(0, 48), grid, date, cancelled);
+  const cost = (h: Hint) => h.cloud + daysBetween(h.scene.date, date) * 0.35;
+  return firstGood((await hints(list)).sort((a, b) => cost(a) - cost(b)).slice(0, 48).map((h) => h.scene), grid, date, cancelled);
 }
 
 async function firstGood(near: Scene[], grid: Grid, date: string, cancelled: () => boolean, onCloudy = () => {}): Promise<Look | null> {

@@ -5,7 +5,7 @@ import * as ix from './lib/indices';
 import { classShares, CLASSES, landcoverYears, paintClasses, readLandcover } from './lib/landcover';
 import { ndviChange } from './lib/change';
 import { shortDate } from './format';
-import { readBand, type SceneMeta } from './lib/scenes';
+import { readBand, withSnow, type SceneMeta } from './lib/scenes';
 import { openWater, sampleOn } from './lib/surface';
 import { readTerrain, type Terrain } from './lib/terrain';
 import type { LayerId } from './link';
@@ -99,7 +99,11 @@ export class Layers {
 
   private async loadBand(shot: Shot, band: 'nir' | 'swir') {
     const { scene, grid } = shot.photo;
-    try { shot[band] = await readBand(scene, band === 'nir' ? 'B08' : 'B11', grid); } catch { shot.failed.add(band); }
+    try {
+      const v = await readBand(scene, band === 'nir' ? 'B08' : 'B11', grid);
+      if (band === 'nir') shot.photo = { ...shot.photo, classes: withSnow(shot.photo.classes, shot.photo.rgb[2], shot.photo.rgb[0], v) };
+      shot[band] = v;
+    } catch { shot.failed.add(band); }
     if (shot === this.now || shot === this.then) { this.render(); this.onData(); }
   }
 

@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { spread } from '../src/lib/raster';
 import { isHazy, normDiff, paintRgb, stats, stretchFor } from '../src/lib/indices';
-import { bestPerDay, isGood, isHidden, isHiddenOrSnow, maskFrom, monthsBetween, parsePrefixes, parseScene, rate, sceneById, shiftFrom, type Look } from '../src/lib/scenes';
+import { bestPerDay, isGood, isHidden, isHiddenOrSnow, maskFrom, monthsBetween, parsePrefixes, parseScene, rate, cloudIn, sceneById, shiftFrom, withSnow, type Look } from '../src/lib/scenes';
 
 const p = 'sentinel-s2-l2a-cogs/48/M/XU/2024/8/S2B_48MXU_20240811_1_L2A/';
 const look = (id: string, date: string, clear: number, more: Partial<Look> = {}): Look =>
-  ({ scene: { id, date, platform: 'S2A', seq: 0, url: '', cloud: 0, baseline: '05.12', offsetApplied: true }, clear, hazy: false, sure: true, ...more });
+  ({ scene: { id, date, platform: 'S2A', seq: 0, url: '', baseline: '05.12', offsetApplied: true }, clear, hazy: false, sure: true, ...more });
 
 describe('archive', () => {
   it('splits files over both addresses of the bucket', () => {
@@ -31,6 +31,16 @@ describe('cloud, snow and haze', () => {
   it('hides cloud and shadow but keeps snow, except in the trend', () => {
     expect([0, 3, 4, 6, 8, 9, 10, 11].map(isHidden)).toEqual([true, true, false, false, true, true, true, false]);
     expect([...maskFrom([4, 11, 9], isHiddenOrSnow)]).toEqual([1, 0, 0]);
+  });
+  it('reads the cloud figure from the cut-off start of a scene file', () => {
+    expect(cloudIn('{"properties": {"eo:cloud_cover": 23.93261, "proj:ep')).toBe(23.93261);
+    expect(cloudIn('{"properties":{"eo:cloud_cover":0,')).toBe(0);
+    expect(cloudIn('{"type": "Fea')).toBe(90);
+  });
+  it('finds snow in shade that ESA labels as dark ground', () => {
+    // shaded snow, dark soil, bright roof, cloud, lake: medians measured near Zermatt, plus a roof
+    const c = withSnow(Uint16Array.of(2, 5, 5, 9, 6), Float32Array.of(0.43, 0.1, 0.3, 0.5, 0.22), Float32Array.of(0.4, 0.12, 0.3, 0.5, 0.2), Float32Array.of(0.28, 0.16, 0.33, 0.5, 0.14));
+    expect([...c]).toEqual([11, 5, 5, 9, 6]);
   });
   it('spots haze over plants, but not bright desert', () => {
     const f = (v: number) => new Float32Array(20).fill(v), all = new Uint8Array(20).fill(1);
