@@ -24,6 +24,9 @@ function tiff(url: string): Promise<GeoTIFF> {
   return t;
 }
 
+/** Fetches the start of a file early, so a later read has one step less to wait for. */
+export const prepare = (url: string) => { void tiff(url).then((t) => t.getImage(0)).catch(() => {}); };
+
 /** The image (full size or overview) whose pixel size is closest to `res` without being coarser. */
 async function level(t: GeoTIFF, res: number): Promise<{ img: GeoTIFFImage; res: number; box: number[] }> {
   const full = await t.getImage(0);

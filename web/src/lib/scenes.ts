@@ -5,7 +5,7 @@
  */
 import { candidateTiles, tileKey, withRes, type Aoi, type Grid, type MgrsTile } from './grid';
 import { isHazy } from './indices';
-import { darkest, readGrid, spread } from './raster';
+import { darkest, prepare, readGrid, spread } from './raster';
 
 const BUCKET = 'https://sentinel-cogs.s3.us-west-2.amazonaws.com/';
 const ROOT = 'sentinel-s2-l2a-cogs/';
@@ -153,21 +153,31 @@ export interface Look {
   sure: boolean;
 }
 
-export const LOOK_RES = 40;
-/** Haze spreads wide, so large squares are checked on coarser, much smaller overviews. */
-const hazeRes = (g: Grid) => (g.w * g.res >= 5000 ? 80 : LOOK_RES);
+/** Images are judged, and first shown, on overviews this coarse. Large squares do with less detail. */
+export const lookRes = (g: Grid) => (g.w * g.res >= 5000 ? 80 : 40);
 const WORTH_READING = 0.5;
+const onSite = (g: Grid) => `${g.zone}:${g.x0}:${g.y1}:${g.w * g.res}`;
 
-/** Rates an image over the square from small overviews. */
+/** Share of the square with ground in sight. Reads only the small class map. */
+export const clearShare = (scene: Scene, grid: Grid, signal?: AbortSignal): Promise<number> =>
+  once(`clear:${scene.id}:${onSite(grid)}`, async () => shareOf(maskFrom(await readClasses(scene, withRes(grid, lookRes(grid)), signal))));
+
+/** Starts on the files of an image that will probably be shown. */
+export function expect(scene: Scene) {
+  void sceneMeta(scene).catch(() => {});
+  for (const b of ['B02', 'B03', 'B04', 'B08']) prepare(`${scene.url}${b}.tif`);
+}
+
+/** Rates an image over the square. The haze check reads three bands, a few MB, so ask only when it matters. */
 export const lookAt = (scene: Scene, grid: Grid, signal?: AbortSignal): Promise<Look | null> =>
-  once(`look:${scene.id}:${grid.zone}:${grid.x0}:${grid.y1}:${grid.w * grid.res}`, async () => {
-    const g = withRes(grid, LOOK_RES);
-    const [meta, classes] = await Promise.all([sceneMeta(scene), readClasses(scene, g, signal)]);
+  once(`look:${scene.id}:${onSite(grid)}`, async () => {
+    const g = withRes(grid, lookRes(grid));
+    const [meta, clear] = await Promise.all([sceneMeta(scene), clearShare(scene, grid, signal)]);
     if (!meta) return null;
-    const mask = maskFrom(classes), clear = shareOf(mask);
     if (clear < WORTH_READING) return { scene: meta, clear, hazy: false, sure: true };
-    const h = withRes(grid, hazeRes(grid));
-    const [blue, red, nir, seen, shift] = await Promise.all([readBand(meta, 'B02', h, signal), readBand(meta, 'B04', h, signal), readBand(meta, 'B08', h, signal), readClasses(meta, h, signal), pixelShift(meta)]);
+    // Not needed for the check, but the first picture is made of it.
+    void readBand(meta, 'B03', g, signal).catch(() => {});
+    const [blue, red, nir, seen, shift] = await Promise.all([readBand(meta, 'B02', g, signal), readBand(meta, 'B04', g, signal), readBand(meta, 'B08', g, signal), readClasses(meta, g, signal), pixelShift(meta)]);
     return { scene: meta, clear, hazy: isHazy(blue, red, nir, maskFrom(seen)), sure: shift !== null };
   });
 
@@ -177,7 +187,8 @@ export const isGood = (l: Look, clear = 0.95) => l.clear >= clear && !l.hazy && 
 export const rate = (l: Look, date: string) =>
   l.clear - (l.hazy ? 0.4 : 0) - (l.sure ? 0 : 0.3) - daysBetween(l.scene.date, date) * 0.003;
 
-const BATCH = 6;
+/** A clear place needs only a few images, so the first group is small. */
+const FIRST = 6, NEXT = 12;
 
 /**
  * The best image near a date. Takes the nearest good one, so a clear place loads fast. The longer
@@ -199,7 +210,7 @@ export const cloudIn = (text: string) => Number(/"eo:cloud_cover"\s*:\s*([\d.]+)
  */
 export const hints = async (list: Scene[]): Promise<Hint[]> =>
   (await Promise.all(list.map((s) => once(`hint:${s.id}`, async () => {
-    const r = await fetch(spread(`${s.url}${s.id}.json`), { headers: { Range: 'bytes=0-4095' } });
+    const r = await fetch(spread(`${s.url}${s.id}.json`), { headers: { Range: 'bytes=0-4095' }, priority: 'low' });
     return r.ok ? { scene: s, cloud: cloudIn(await r.text()) } : null;
   }).catch(() => null)))).filter((h): h is Hint => !!h);
 
@@ -213,22 +224,38 @@ export async function pickFar(list: Scene[], grid: Grid, date: string, cancelled
 }
 
 async function firstGood(near: Scene[], grid: Grid, date: string, cancelled: () => boolean, onCloudy = () => {}): Promise<Look | null> {
-  const seen: Look[] = [];
-  for (let i = 0; i < near.length && !cancelled(); i += BATCH) {
-    if (i === 3 * BATCH) onCloudy();
-    const enough = Math.max(0.8, 0.95 - (i / BATCH) * 0.04);
+  const seen: { scene: Scene; clear: number }[] = [], looks = new Map<string, Look>();
+  const look = async (s: Scene, signal?: AbortSignal) => {
+    const l = await lookAt(s, grid, signal).catch(() => null);
+    if (l) looks.set(s.id, l);
+    return l;
+  };
+  if (near.length) expect(near[0]);
+  for (let i = 0; i < near.length && !cancelled(); i += i ? NEXT : FIRST) {
+    if (i === FIRST) onCloudy();
+    const enough = Math.max(0.8, 0.95 - (i / FIRST) * 0.04);
     // Started together, but judged nearest first, so a good near image need not wait for the others.
     const stop = new AbortController();
-    const batch = near.slice(i, i + BATCH).map((s) => lookAt(s, grid, stop.signal).catch(() => null));
-    for (const b of batch) {
-      const l = await b;
-      if (l && isGood(l, enough)) { stop.abort(); return l; }
-      if (l) seen.push(l);
+    const group = near.slice(i, i ? i + NEXT : FIRST).map(async (scene) => {
+      const clear = await clearShare(scene, grid, stop.signal).catch(() => -1);
+      return { scene, clear, look: clear >= enough ? look(scene, stop.signal) : null };
+    });
+    for (const g of group) {
+      const { scene, clear, look: l } = await g, r = await l;
+      if (r && isGood(r, enough)) { stop.abort(); return r; }
+      if (clear >= 0) seen.push({ scene, clear });
     }
-    const best = seen.filter((l) => isGood(l, enough)).sort((a, b) => rate(b, date) - rate(a, date))[0];
+    // The bar is lower now, so earlier images may pass.
+    const again = seen.filter((s) => s.clear >= enough && !looks.has(s.scene.id));
+    await Promise.all(again.map((s) => look(s.scene)));
+    const best = [...looks.values()].filter((l) => isGood(l, enough)).sort((a, b) => rate(b, date) - rate(a, date))[0];
     if (best) return best;
   }
-  return seen.sort((a, b) => rate(b, date) - rate(a, date))[0] ?? null;
+  if (cancelled()) return null;
+  // Nothing is good. Rate the clearest few, hazy or not.
+  const score = (s: { scene: Scene; clear: number }) => s.clear - daysBetween(s.scene.date, date) * 0.003;
+  await Promise.all(seen.sort((a, b) => score(b) - score(a)).slice(0, 4).map((s) => looks.has(s.scene.id) ? null : look(s.scene)));
+  return [...looks.values()].sort((a, b) => rate(b, date) - rate(a, date))[0] ?? null;
 }
 
 /**

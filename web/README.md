@@ -38,6 +38,9 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 - **Zone edges:** a place near a UTM zone edge can be stored under the neighbouring zone (Siak is under
   47, not 48), so both are tried.
 - Sites of 10 km use 20 m pixels to keep the download small.
+- **Speed:** the class map is small, so it is read first, for 6 images and then 12 at a time. The haze check
+  reads colour bands of several MB, so it runs only on images clear enough to win. The same pixels then make
+  the first, coarse picture while the sharp one loads.
 
 ## How the numbers are made
 
