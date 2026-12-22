@@ -20,6 +20,8 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 |---|---|
 | Street map | OpenFreeMap, OpenMapTiles, OpenStreetMap contributors |
 | Satellite images | Copernicus Sentinel-2 L2A, 10 m, `sentinel-cogs` bucket on AWS (Element 84) |
+| Land cover | Impact Observatory, Microsoft and Esri, 10 m, yearly from 2017, CC BY 4.0, `io-10m-annual-lulc` bucket on AWS |
+| Elevation, slope | Terrain Tiles on AWS (SRTM and others), about 30 m |
 | Place search | OpenStreetMap Nominatim, one request per search |
 
 ## How an image is chosen
@@ -36,3 +38,12 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 - **Zone edges:** a place near a UTM zone edge can be stored under the neighbouring zone (Siak is under
   47, not 48), so both are tried.
 - Sites of 10 km use 20 m pixels to keep the download small.
+
+## How the numbers are made
+
+- Areas are pixel counts in hectares. Ground hidden by cloud or shadow is left out of image numbers.
+- **Green vegetation:** NDVI over 0.4. **Average NDVI** leaves open water out.
+- **Open water:** NDWI over 0, and SCL says water, and the slope is 8° or less. Any one test alone also
+  counts shadows and wet tarmac.
+- **Land cover** compares the first and last year. Files stop at UTM zone edges, so a site can read two.
+- **Terrain** leaves water out, because the elevation data holds sea-floor depths offshore.

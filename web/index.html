@@ -12,8 +12,12 @@
 </head>
 <body>
   <main id="stage">
-    <div id="map" aria-label="Map. Click to choose a site."></div>
-    <p id="status" role="status" hidden></p>
+    <div id="view">
+      <div id="map" aria-label="Map. Click to choose a site."></div>
+      <nav id="layers" aria-label="Map layers" hidden></nav>
+      <p id="status" role="status" hidden></p>
+    </div>
+    <div id="legend" hidden></div>
   </main>
   <aside id="panel" aria-label="Site report">
     <header>
@@ -31,6 +35,7 @@
       <div id="image"></div>
       <label class="field" for="date">Find an image near<input id="date" type="date" /></label>
       <details id="others" hidden><summary>Choose another image</summary><div id="other-list"></div></details>
+      <div id="report"></div>
       <h2>Selected site</h2>
       <dl id="facts"></dl>
       <button id="share" type="button">Copy link</button>
@@ -41,6 +46,8 @@
     </section>
     <footer>
       <p>Satellite images: Copernicus Sentinel-2, processed by ESA, hosted by Element 84 on AWS. Contains modified Copernicus Sentinel data.</p>
+      <p>Land cover: Impact Observatory, Microsoft and Esri, 10 m, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>. Elevation: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Terrain Tiles</a> on AWS, from SRTM and others.</p>
+      <p>Good for a first look. It does not replace a field survey or a legal boundary check.</p>
       <p>Street map: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>, © OpenMapTiles. Map data and place search: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.</p>
       <p><a href="https://github.com/aldinorizaldy/GeoMata" target="_blank" rel="noopener">Source code</a></p>
     </footer>

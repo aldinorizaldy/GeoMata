@@ -1,15 +1,13 @@
 /** Finds the satellite image for a site, shows it, and lists the others near the date. */
 import { $, el, note } from './dom';
 import { candidateTiles, makeGrid, withRes, type Grid, type MgrsTile } from './lib/grid';
-import { paintRgb, stretchFor } from './lib/indices';
+import { longDate, percent } from './format';
+import type { Layers } from './layers';
 import { bestPerDay, isGood, isoDay, listScenes, lookAt, maskFrom, pickFar, pickScene, readBand, rate, readClasses, resolveTile, sceneById, warmUp, type Look, type Scene } from './lib/scenes';
 import { today, type View } from './link';
 import type { MapView } from './map';
 
 const NEAR = 45, FAR = 180, SHOWN = 0.5;
-
-const longDate = (d: string) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-const percent = (v: number) => `${v > 0.99 && v < 1 ? 99 : Math.round(v * 100)}%`;
 
 export class Images {
   private run = 0;
@@ -17,7 +15,7 @@ export class Images {
   private grid?: Grid;
   private look?: Look;
 
-  constructor(private view: MapView, private onImage: (id: string) => void, private onChoose: (id: string) => void) {
+  constructor(private view: MapView, private layers: Layers, private onImage: (id: string) => void, private onChoose: (id: string) => void) {
     $('others').addEventListener('toggle', () => { if (($('others') as HTMLDetailsElement).open) void this.listOthers(); });
   }
 
@@ -35,11 +33,12 @@ export class Images {
       void listScenes(candidateTiles(aoi)[0], ...this.span(NEAR)).catch(() => {});
       const tile = await resolveTile(aoi);
       if (stale()) return;
-      if (!tile) return this.fail('No satellite images here. Sentinel-2 covers land and coasts, not open ocean.');
+      if (!tile) { this.layers.begin(); return this.fail('No satellite images here. Sentinel-2 covers land and coasts, not open ocean.'); }
       this.tile = tile;
       // Large squares use 20 m pixels: a quarter of the download.
       const grid = this.grid = makeGrid(aoi, tile, aoi.size > 5000 ? 20 : 10);
       this.view.showSquare(grid, false);
+      this.layers.begin(grid);
       const asked = image ? sceneById(tile, image) : null;
       const look = (asked && await lookAt(asked, grid).catch(() => null)) || await this.search(stale);
       if (stale()) return;
@@ -80,7 +79,7 @@ export class Images {
       const [classes, ...rgb] = await Promise.all([readClasses(scene, g), readBand(scene, 'B04', g), readBand(scene, 'B03', g), readBand(scene, 'B02', g)]);
       if (stale() || sharp) return;
       sharp = g === grid;
-      this.view.showPicture({ w: g.w, h: g.h, px: paintRgb(rgb, stretchFor(rgb, maskFrom(classes))) }, g);
+      this.layers.setPhoto({ scene, grid: g, rgb, classes, mask: maskFrom(classes), sharp });
     };
     // A coarse picture first: most of it is already here from judging the clouds.
     void draw(withRes(grid, 40)).then(() => { if (!stale() && !sharp) this.say('Sharpening…'); }).catch(() => {});
@@ -144,5 +143,6 @@ export class Images {
   private fail(text: string) {
     $('status').hidden = true;
     $('image').replaceChildren(el('p', { className: 'warn', textContent: text }));
+    this.layers.render();
   }
 }

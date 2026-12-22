@@ -3,20 +3,23 @@ import './style.css';
 import { $, el, note } from './dom';
 import { makeGrid, MAX_LAT, tileAt, toUtm, isSouth, type Aoi } from './lib/grid';
 import { Images } from './images';
+import { Layers } from './layers';
+import { renderReport } from './report';
 import { DEFAULT_SIZE, FIRST_DAY, fromHash, isDay, SIZES, toHash, today, type View } from './link';
 import { MapView } from './map';
 import { bindSearch } from './search';
 
 const EXAMPLES = [
-  { name: 'Siak, Riau', what: 'River town among oil palm', lat: 0.79, lon: 102.05, size: 5000 },
-  { name: 'Nusantara, East Kalimantan', what: 'Forest turning into a new capital', lat: -0.982, lon: 116.685, size: 5000, date: '2026-04-21' },
-  { name: 'Mount Merapi, Java', what: 'Steep slopes on an active volcano', lat: -7.5407, lon: 110.4457, size: 5000 },
-  { name: 'Tempelhofer Feld, Berlin', what: 'City park on a former airport', lat: 52.4731, lon: 13.4015, size: 2000 },
+  { name: 'Siak, Riau', what: 'River town among oil palm', lat: 0.79, lon: 102.05, size: 5000, date: '2026-08-07', layer: 'cover' as const },
+  { name: 'Nusantara, East Kalimantan', what: 'Forest turning into a new capital', lat: -0.982, lon: 116.685, size: 5000, date: '2026-04-21', layer: 'photo' as const },
+  { name: 'Mount Merapi, Java', what: 'Steep slopes on an active volcano', lat: -7.5407, lon: 110.4457, size: 5000, layer: 'slope' as const },
+  { name: 'Tempelhofer Feld, Berlin', what: 'City park on a former airport', lat: 52.4731, lon: 13.4015, size: 2000, layer: 'ndvi' as const },
 ];
 
 const view = new MapView();
-const images = new Images(view,
-  (image) => { if (site) { site = { ...site, image }; history.replaceState(null, '', toHash(site)); } },
+const remember = (part: Partial<View>) => { if (site) { site = { ...site, ...part }; history.replaceState(null, '', toHash(site)); } };
+const layers: Layers = new Layers(view, (layer) => remember({ layer }), () => renderReport(layers));
+const images = new Images(view, layers, (image) => remember({ image }),
   (image) => { if (site) { open({ ...site, image }, false); if (innerWidth <= 760) scrollTo({ top: 0 }); } });
 let site: View | null = null;
 let size = DEFAULT_SIZE;
@@ -36,13 +39,15 @@ function open(next: View, move = true) {
     return;
   }
   $('results').replaceChildren();
-  site = next;
+  layers.id = next.layer ?? layers.id;
+  site = { ...next, layer: layers.id };
   size = aoi.size;
   date = $<HTMLInputElement>('date').value = next.date;
   showSizes();
   const tile = tileAt(aoi.lon, aoi.lat);
+  $('legend').hidden = false;
   if (move) view.showSquare(makeGrid(aoi, tile, 10));
-  history.replaceState(null, '', toHash(next));
+  history.replaceState(null, '', toHash(site));
   const [x, y] = toUtm(tile.zone, isSouth(tile.band), aoi.lon, aoi.lat);
   const facts = [
     ['Centre', `${degrees(aoi.lat, 'N', 'S')}, ${degrees(aoi.lon, 'E', 'W')}`],
@@ -69,7 +74,7 @@ function bind() {
   showSizes();
   const list = $('examples');
   list.className = 'list';
-  list.append(...EXAMPLES.map((x) => el('li', {}, el('button', { type: 'button', onclick: () => { open({ aoi: { lat: x.lat, lon: x.lon, size: x.size }, date: x.date ?? today() }); scrollTo({ top: 0 }); } },
+  list.append(...EXAMPLES.map((x) => el('li', {}, el('button', { type: 'button', onclick: () => { open({ aoi: { lat: x.lat, lon: x.lon, size: x.size }, date: x.date ?? today(), layer: x.layer }); scrollTo({ top: 0 }); } },
     el('b', { textContent: x.name }), el('span', { textContent: x.what })))));
   $('share').onclick = async () => {
     const b = $('share');

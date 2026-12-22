@@ -38,7 +38,7 @@ async function addStreets(map: GlMap) {
   } catch (e) { console.warn('The street map did not load.', e); }
 }
 
-export interface Picture { w: number; h: number; px: Uint8ClampedArray }
+export interface Picture { w: number; h: number; px: Uint8ClampedArray; /** Blend pixels when zoomed in. Off for classes. */ smooth: boolean }
 
 export class MapView {
   private map!: GlMap;
@@ -77,10 +77,13 @@ export class MapView {
     const x = c.map((p) => p[0]), y = c.map((p) => p[1]);
     this.hidePicture();
     if (!move) return;
+    // The legend may have just appeared and made the map shorter.
+    this.map.resize();
     // Glide only between nearby views. A long flight downloads map tiles nobody sees.
     const near = this.map.getZoom() > 8 && this.map.getBounds().contains([(x[0] + x[2]) / 2, (y[0] + y[2]) / 2]);
     this.map.fitBounds([[Math.min(...x), Math.min(...y)], [Math.max(...x), Math.max(...y)]], {
-      padding: Math.min(64, this.map.getContainer().clientHeight / 8), duration: near && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 700 : 0,
+      // Room for the layer buttons above.
+      padding: { top: 64, bottom: 36, left: 24, right: 24 }, duration: near && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 700 : 0,
     });
   }
 
@@ -99,6 +102,7 @@ export class MapView {
     }
     const source = this.map.getSource('picture') as CanvasSource;
     source.setCoordinates(corners(g));
+    this.map.setPaintProperty('picture', 'raster-resampling', p.smooth ? 'linear' : 'nearest');
     this.map.setLayoutProperty('picture', 'visibility', 'visible');
     this.map.setLayoutProperty('site-fill', 'visibility', 'none');
     // One play and pause uploads the canvas once instead of on every frame.
