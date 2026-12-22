@@ -72,8 +72,8 @@ describe('link', () => {
     expect(fromHash(toHash(v))).toEqual(v);
   });
   it('falls back on odd values and ignores other links', () => {
-    const v = fromHash('#at=1,2&km=7&date=2099-01-01&image=<b>')!;
-    expect(v.aoi.size).toBe(2000); expect(v.date <= '2090').toBe(true); expect(v.image).toBeUndefined();
+    const v = fromHash('#at=1,2&km=70&date=2099-01-01&image=<b>')!;
+    expect(v.aoi.size).toBe(2000); expect(fromHash('#at=1,2&km=2.9')!.aoi.size).toBe(2900); expect(v.date <= '2090').toBe(true); expect(v.image).toBeUndefined();
     expect(fromHash('#about')).toBeNull();
   });
 });

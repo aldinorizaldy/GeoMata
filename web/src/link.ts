@@ -28,7 +28,7 @@ export function fromHash(hash: string): View | null {
   const size = Number(p.get('km')) * 1000, date = p.get('date'), image = p.get('image') ?? '', compare = p.get('compare'), compareImage = p.get('with') ?? '';
   const layer = LAYER_IDS.find((l) => l === p.get('layer'));
   return {
-    aoi: { ...at, size: SIZES.includes(size) ? size : DEFAULT_SIZE },
+    aoi: { ...at, size: size >= 1000 && size <= 10_000 ? size : DEFAULT_SIZE },
     date: isDay(date) ? date : today(),
     ...(IMAGE.test(image) ? { image } : {}),
     ...(isDay(compare) ? { compare, ...(IMAGE.test(compareImage) ? { compareImage } : {}) } : {}),

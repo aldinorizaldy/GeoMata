@@ -1,0 +1,291 @@
+/** "Report this area": a box to move and resize, and the numbers, trend and downloads for it alone. */
+import type { Map as GlMap } from 'maplibre-gl';
+import { SiteData, type Photo } from './data';
+import { $, el, note } from './dom';
+import { hectares, longDate, percent } from './format';
+import { boxGrid, boxRes, edges, fitSize, placeAt, pullCorner } from './lib/box';
+import { candidateTiles, corners, isSouth, makeGrid, tileAt, toUtm, type Aoi, type Grid, type MgrsTile } from './lib/grid';
+import { bestPerDay, findClear, isGood, listScenes, lookAt, maskFrom, readBand, readClasses, resolveTile, type Look } from './lib/scenes';
+import { today, type LayerId, type View } from './link';
+import { renderReport } from './report';
+import { Save } from './save';
+import { TrendPanel } from './trend-panel';
+
+/** What the map shows now. */
+export interface Showing { day: string; /** The date to search near when no photo was chosen yet. */ asked: string; then?: string; layer: LayerId; year: number }
+
+interface Hooks {
+  showing(): Showing;
+  /** The clearest image was looked up, because the map had none yet. */
+  found(day: string, clear: number, hazy: boolean): void;
+  /** The box opened, moved or closed. */
+  moved(): void;
+  link(): string;
+}
+
+const km = (m: number) => `${m / 1000} × ${m / 1000} km`;
+const degrees = (v: number, pos: string, neg: string) => `${Math.abs(v).toFixed(5)}° ${v < 0 ? neg : pos}`;
+
+export class Area {
+  /** The box on the map. Null while closed. */
+  aoi: Aoi | null = null;
+  /** True from the moment a report was asked for until something it depends on changes. */
+  made = false;
+  private run = 0;
+  private key = '';
+  private at?: { tile: MgrsTile; grid: Grid };
+  private data: SiteData = new SiteData(() => { renderReport(this.data); this.save?.update(); });
+  private trend = new TrendPanel(() => this.at ?? null);
+  private save?: Save;
+  private svg = document.querySelector<SVGSVGElement>('#box svg')!;
+
+  constructor(private map: GlMap, private hooks: Hooks) {
+    this.save = new Save(this.data, this.trend, () => this.view(), () => hooks.link());
+    map.on('move', () => this.draw());
+    map.on('resize', () => this.draw());
+    for (const h of document.querySelectorAll<HTMLElement>('#box button')) this.bindHandle(h);
+    $('area-close').onclick = () => this.close();
+    $('area-make').onclick = () => void this.make();
+    $('share').onclick = async () => {
+      const b = $('share');
+      try { await navigator.clipboard.writeText(hooks.link()); b.textContent = 'Link copied'; } catch { b.textContent = 'Copy it from the address bar'; }
+      setTimeout(() => { b.textContent = 'Copy link'; }, 2500);
+    };
+    // The panel grows and shrinks, and on a phone the buttons above it move along.
+    new ResizeObserver(() => document.body.style.setProperty('--sheet', `${$('area').offsetHeight}px`)).observe($('area'));
+  }
+
+  /** What the saved files describe. */
+  private view(): View | null {
+    if (!this.aoi || !this.made) return null;
+    const s = this.hooks.showing();
+    this.sync();
+    return { aoi: this.aoi, date: s.day, compare: s.then, layer: s.layer };
+  }
+
+  /** Opens a box at a place, or in the middle of the screen. */
+  open(aoi?: Aoi) {
+    $('area').hidden = $('box').hidden = false;
+    document.body.classList.add('reporting');
+    $<HTMLInputElement>('name').value = '';
+    if (aoi) this.aoi = aoi;
+    else {
+      const p = this.room(), { clientWidth: w, clientHeight: h } = this.map.getContainer();
+      const mid = this.map.unproject([(p.left + w - p.right) / 2, (p.top + h - p.bottom) / 2]).wrap();
+      const across = (40_075_016 * Math.cos((mid.lat * Math.PI) / 180)) / (512 * 2 ** this.map.getZoom()) * Math.min(w - p.left - p.right, h - p.top - p.bottom);
+      this.aoi = placeAt({ lon: 0, lat: 0, size: Math.max(1000, Math.floor(fitSize(across * 0.7) / 500) * 500) }, mid.lng, mid.lat);
+    }
+    this.reset();
+    this.fit();
+    this.hooks.moved();
+  }
+
+  close() {
+    if (!this.aoi) return;
+    this.aoi = null;
+    this.reset();
+    $('area').hidden = $('box').hidden = true;
+    document.body.classList.remove('reporting');
+    this.hooks.moved();
+  }
+
+  /** The date, comparison or map changed. Numbers of another date must not stay on show. */
+  sync() {
+    if (!this.aoi) return;
+    const s = this.hooks.showing();
+    if (this.made && this.key !== `${s.day} ${s.then ?? ''}`) this.reset();
+    if (!this.made) return;
+    if (this.data.id !== s.layer) this.data.select(s.layer);
+    if (s.layer === 'cover' && s.year && this.data.years.includes(s.year)) this.data.chooseYear(s.year);
+    // Asking for the picture starts the one band that only the built-up map needs.
+    if (s.layer === 'ndbi') this.data.shown();
+  }
+
+  /** Stops the report and clears its numbers. The box stays. */
+  private reset() {
+    this.run++;
+    this.made = false;
+    this.at = undefined;
+    this.data.comparing = false;
+    this.data.setThen();
+    this.data.begin();
+    $('area-out').hidden = true;
+    $('area-make').hidden = $('area-help').hidden = false;
+    $('image').replaceChildren();
+    $('area').scrollTop = 0;
+    this.draw();
+  }
+
+  /** Screen space taken by the controls around the box. */
+  private room() {
+    if (innerWidth <= 760) return { top: 86, bottom: $('area').offsetHeight + 100, left: 34, right: 34 };
+    return { top: 70, bottom: 170, left: innerWidth > 1150 ? 430 : 40, right: 430 };
+  }
+
+  /** Brings the box into view, unless it already is and has a good size there. */
+  private fit() {
+    const { map, aoi } = this;
+    if (!aoi) return;
+    const [w, s, e, n] = edges(aoi), p = this.room(), c = map.getContainer(), a = map.project([w, n]), b = map.project([e, s]);
+    const wide = Math.min(c.clientWidth - p.left - p.right, c.clientHeight - p.top - p.bottom);
+    if (a.x >= p.left - 14 && a.y >= p.top - 14 && b.x <= c.clientWidth - p.right + 14 && b.y <= c.clientHeight - p.bottom + 14 && b.x - a.x > wide * 0.35) return;
+    map.fitBounds([[w, s], [e, n]], { padding: p, duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 500 });
+  }
+
+  private draw() {
+    const { map, aoi } = this;
+    if (!aoi) return;
+    // Once measured, the box is drawn exactly where the numbers were taken.
+    const g = this.at?.grid ?? boxGrid(aoi), turn = 360 * Math.round((map.getCenter().lng - aoi.lon) / 360);
+    const c = corners(g).map(([lon, lat]) => map.project([lon + turn, lat])), points = c.map((p) => `${p.x},${p.y}`).join(' ');
+    this.svg.querySelectorAll('polygon').forEach((p) => p.setAttribute('points', points));
+    const spots = [...c, { x: (c[0].x + c[1].x) / 2, y: (c[0].y + c[1].y) / 2 }];
+    document.querySelectorAll<HTMLElement>('#box button').forEach((h, i) => { h.style.left = `${spots[i].x}px`; h.style.top = `${spots[i].y}px`; });
+    $('area-size').replaceChildren(el('b', { textContent: `${(aoi.size ** 2 / 10_000).toLocaleString('en')} ha` }), ` · ${km(aoi.size)}`);
+  }
+
+  private set(aoi: Aoi) {
+    this.aoi = aoi;
+    if (this.made) this.reset(); else this.draw();
+  }
+
+  /** The first four handles are corners. The last one moves the whole box. */
+  private bindHandle(h: HTMLElement) {
+    const i = [...document.querySelectorAll('#box button')].indexOf(h);
+    let from: { x: number; y: number; aoi: Aoi; dx: number; dy: number } | null = null;
+    h.onpointerdown = (e) => {
+      if (!this.aoi) return;
+      h.setPointerCapture(e.pointerId);
+      const r = h.getBoundingClientRect();
+      from = { x: e.clientX, y: e.clientY, aoi: this.aoi, dx: r.x + r.width / 2 - e.clientX, dy: r.y + r.height / 2 - e.clientY };
+      e.preventDefault();
+    };
+    h.onpointermove = (e) => {
+      if (!from) return;
+      if (i < 4) {
+        const p = this.map.unproject([e.clientX + from.dx, e.clientY + from.dy]).wrap();
+        this.set(pullCorner(from.aoi, i, p.lng, p.lat));
+      } else {
+        const c = this.map.project([from.aoi.lon + 360 * Math.round((this.map.getCenter().lng - from.aoi.lon) / 360), from.aoi.lat]);
+        const p = this.map.unproject([c.x + e.clientX - from.x, c.y + e.clientY - from.y]);
+        this.set(placeAt(from.aoi, p.lng, p.lat));
+      }
+    };
+    h.onpointerup = h.onpointercancel = () => { if (from && this.aoi !== from.aoi) { this.fit(); this.hooks.moved(); } from = null; };
+    h.onkeydown = (e) => {
+      const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+      if (!d || !this.aoi) return;
+      e.preventDefault();
+      const a = this.aoi, step = a.size / 20 / 111_320;
+      this.set(i < 4 ? { ...a, size: fitSize(a.size + 100 * (d[0] + d[1])) } : placeAt(a, a.lon + (d[0] * step) / Math.cos((a.lat * Math.PI) / 180), a.lat + d[1] * step));
+      this.hooks.moved();
+    };
+  }
+
+  private fail(text: string) {
+    $('image').replaceChildren(el('p', { className: 'warn', textContent: text }), el('button', { type: 'button', textContent: 'Try again', onclick: () => void this.make() }));
+  }
+
+  /** Reads the images and fills in the report. */
+  async make() {
+    const { aoi, data } = this;
+    if (!aoi) return;
+    this.reset();
+    const me = ++this.run, stale = () => me !== this.run, asked = this.hooks.showing();
+    this.made = true;
+    this.key = `${asked.day} ${asked.then ?? ''}`;
+    const say = (text: string) => { const p = note(text); p.classList.add('busy'); p.setAttribute('role', 'status'); $('image').querySelector('.busy')?.remove(); $('image').append(p); };
+    $('area-out').hidden = false;
+    $('area-make').hidden = $('area-help').hidden = true;
+    say(asked.day ? 'Loading the image…' : 'Finding a clear image…');
+    data.id = asked.layer;
+    this.hooks.moved();
+    // The panel is taller now, so the box may need another place on the screen.
+    requestAnimationFrame(() => this.fit());
+    try {
+      const first = await resolveTile(aoi);
+      if (stale()) return;
+      if (!first) return this.fail('No satellite images here. Sentinel-2 covers land and coasts, not open ocean.');
+      let at = { tile: first, grid: makeGrid(aoi, first, boxRes(aoi.size)) }, looks: Look[];
+      if (asked.day) {
+        const days = [asked.day, ...(asked.then ? [asked.then] : [])], best = await this.onDays(aoi, first, days);
+        if (stale()) return;
+        if (!best) return this.fail(`No single image covers this box on ${days.map(longDate).join(' and ')}. Move the box, or choose another date.`);
+        ({ at, looks } = best);
+      } else {
+        const l = await findClear(at.tile, at.grid, asked.asked, today(), stale);
+        if (stale()) return;
+        if (!l || l.clear < 0.05) return this.fail(`No clear image within six months of ${longDate(asked.asked)}. Try another date.`);
+        this.key = `${l.scene.date} `;
+        looks = [l];
+        this.hooks.found(l.scene.date, l.clear, l.hazy);
+      }
+      this.at = at;
+      this.draw();
+      this.describe(looks, at.grid);
+      say('Loading the numbers…');
+      data.begin(at.grid);
+      data.comparing = looks.length > 1;
+      this.facts(aoi, tileAt(aoi.lon, aoi.lat));
+      this.trend.reset(`${aoi.lat} ${aoi.lon} ${aoi.size}`, looks[0].scene.date);
+      const [now, then] = await Promise.all(looks.map((l) => read(l, at.grid)));
+      if (stale()) return;
+      data.setPhoto(now);
+      if (then) data.setThen(then);
+      this.sync();
+      $('image').querySelector('.busy')?.remove();
+    } catch (e) {
+      if (stale()) return;
+      console.error(e);
+      this.fail('The report could not be loaded. Check your connection and try again.');
+    }
+  }
+
+  /**
+   * The best image of each day over the box, all from one square of the archive, so that both dates have the
+   * same pixels. The next squares are tried only when the first has no image or shows little on a day.
+   */
+  private async onDays(aoi: Aoi, first: MgrsTile, days: string[]) {
+    let best: { at: { tile: MgrsTile; grid: Grid }; looks: Look[]; least: number } | null = null;
+    const same = (t: MgrsTile) => t.zone === first.zone && t.band === first.band && t.square === first.square;
+    for (const tile of [first, ...candidateTiles(aoi).filter((t) => !same(t))]) {
+      const grid = makeGrid(aoi, tile, boxRes(aoi.size));
+      const looks = await Promise.all(days.map(async (d) => {
+        // A day can hold several files. As in the image search, the newest good one wins, and else the best.
+        const all = (await Promise.all((await listScenes(tile, d, d)).sort((a, b) => b.seq - a.seq).map((s) => lookAt(s, grid)))).filter((l): l is Look => !!l);
+        return all.find((l) => isGood(l)) ?? bestPerDay(all)[0];
+      }));
+      if (looks.some((l) => !l)) continue;
+      const least = Math.min(...looks.map((l) => l.clear));
+      if (!best || least > best.least + 0.05) best = { at: { tile, grid }, looks, least };
+      if (best.least >= 0.9) break;
+    }
+    return best;
+  }
+
+  private describe(looks: Look[], g: Grid) {
+    $('image').replaceChildren(...looks.flatMap((l) => [
+      el('h3', { textContent: longDate(l.scene.date) }),
+      note(`${percent(l.clear)} of the area is clear · ${g.res} m per pixel`),
+      ...[
+        l.hazy && 'This image is hazy. Haze makes plants look less green than they are, so choose another date to judge vegetation.',
+        l.clear < 0.8 && `Cloud, smoke, shadow or missing data hides ${percent(1 - l.clear)} of the area.`,
+        !l.sure && 'The brightness of this image could not be confirmed, so its colours may be off.',
+      ].filter((w): w is string => !!w).map((w) => el('p', { className: 'warn', textContent: w })),
+    ]));
+  }
+
+  private facts(a: Aoi, t: MgrsTile) {
+    const south = isSouth(t.band), [x, y] = toUtm(t.zone, south, a.lon, a.lat);
+    $('facts').replaceChildren(...[
+      ['Centre', `${degrees(a.lat, 'N', 'S')}, ${degrees(a.lon, 'E', 'W')}`],
+      [`UTM ${t.zone}${south ? 'S' : 'N'}`, `${Math.round(x)} E, ${Math.round(y)} N`],
+      ['Area', hectares(a.size ** 2 / 10_000)],
+    ].map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))));
+  }
+}
+
+async function read({ scene, hazy }: Look, grid: Grid): Promise<Photo> {
+  const [classes, ...rgb] = await Promise.all([readClasses(scene, grid), readBand(scene, 'B04', grid), readBand(scene, 'B03', grid), readBand(scene, 'B02', grid)]);
+  return { scene, grid, rgb, classes, mask: maskFrom(classes), hazy, sharp: true };
+}

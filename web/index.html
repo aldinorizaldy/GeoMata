@@ -22,6 +22,14 @@
   <div id="map" aria-label="Satellite map"></div>
   <div id="over" aria-hidden="true" hidden></div>
   <div id="swipe" role="slider" tabindex="0" aria-label="Slide between the two dates" aria-valuemin="0" aria-valuemax="100" hidden><span id="tag-a"></span><i></i><span id="tag-b"></span></div>
+  <div id="box" hidden>
+    <svg aria-hidden="true"><polygon class="edge"></polygon><polygon class="line"></polygon></svg>
+    <button type="button" class="nw" aria-label="Resize from the top left corner"></button>
+    <button type="button" class="ne" aria-label="Resize from the top right corner"></button>
+    <button type="button" class="nw" aria-label="Resize from the bottom right corner"></button>
+    <button type="button" class="ne" aria-label="Resize from the bottom left corner"></button>
+    <button type="button" class="grip" aria-label="Move the box"></button>
+  </div>
   <div id="top">
     <form id="search" role="search">
       <h1><img src="./icon.svg" alt="GeoMata" width="28" height="28" /></h1>
@@ -36,7 +44,7 @@
       <button id="day" class="day" type="button" aria-expanded="false" aria-controls="dates" hidden><b></b><span></span></button>
       <button id="compare" type="button" hidden>Compare</button>
       <button id="uncompare" type="button" aria-label="Stop comparing" hidden>×</button>
-      <a id="to-report" href="./site.html">Report</a>
+      <button id="to-report" type="button">Report</button>
     </div>
     <section id="dates" aria-labelledby="dates-title" hidden>
       <h2 id="dates-title"></h2>
@@ -59,7 +67,38 @@
     <div id="key" aria-live="polite" hidden></div>
     <nav id="maps" aria-label="Maps"></nav>
   </div>
+  <aside id="area" aria-labelledby="area-title" hidden>
+    <button id="area-close" type="button" aria-label="Close the report">×</button>
+    <h2 id="area-title">Report this area</h2>
+    <p id="area-size" aria-live="polite"></p>
+    <p id="area-help" class="note">Move the box by its top handle. Drag a corner to change its size, from 1 to 10 km.</p>
+    <button id="area-make" type="button" class="main">Make the report</button>
+    <div id="area-out" hidden>
+      <div id="image"></div>
+      <div id="report"></div>
+      <section id="trend">
+        <h2>Vegetation over time</h2>
+        <div id="spans"></div>
+        <div id="trend-chart" aria-live="off"></div>
+      </section>
+      <h2>Selected area</h2>
+      <dl id="facts"></dl>
+      <section id="save">
+        <h2>Save and share</h2>
+        <label class="field" for="name">Name, optional<input id="name" type="text" maxlength="80" autocomplete="off" enterkeyhint="done" /></label>
+        <div id="save-buttons">
+          <button id="save-pdf" type="button">PDF report</button>
+          <button id="save-image" type="button">Save image</button>
+          <button id="save-csv" type="button">Numbers (CSV)</button>
+          <button id="share" type="button">Copy link</button>
+        </div>
+        <p id="save-note" class="note" aria-live="polite"></p>
+      </section>
+      <p class="note">Good for a first look. It does not replace a field survey or a legal boundary check.</p>
+    </div>
+  </aside>
   <p id="status" role="status" hidden></p>
+  <div id="print"></div>
   <script type="module" src="./src/explore.ts"></script>
 </body>
 </html>

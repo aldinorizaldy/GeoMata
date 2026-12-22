@@ -3,9 +3,9 @@ import { $, el, note } from './dom';
 import { crop, figure, font, wrap } from './figure';
 import { longDate } from './format';
 import { fileName, toCsv, type Row } from './lib/csv';
-import { LAYERS, type Layers } from './layers';
+import { LAYERS, type SiteData } from './data';
 import { rows } from './report';
-import type { View } from './link';
+import { today, type View } from './link';
 import type { TrendPanel } from './trend-panel';
 
 const CREDITS = 'Contains modified Copernicus Sentinel data, processed by ESA, hosted by Element 84 on AWS. Land cover: Impact Observatory, Microsoft and Esri, CC BY 4.0. Elevation: Terrain Tiles on AWS, from SRTM and others.';
@@ -17,7 +17,7 @@ const km = (v: View) => `${v.aoi.size / 1000} × ${v.aoi.size / 1000} km, ${(v.a
 export class Save {
   private built = false;
 
-  constructor(private layers: Layers, private trend: TrendPanel, private site: () => View | null) {
+  constructor(private layers: SiteData, private trend: TrendPanel, private site: () => View | null, private link: () => string = () => location.href) {
     $('save-image').onclick = () => void this.run(() => this.image());
     $('save-csv').onclick = () => void this.run(() => this.csv());
     $('save-pdf').onclick = () => void this.run(() => this.pdf());
@@ -90,7 +90,7 @@ export class Save {
       { section: 'Vegetation over time', item: 'NDVI, 10th percentile', date: p.date, value: p.p10 },
       { section: 'Vegetation over time', item: 'NDVI, 90th percentile', date: p.date, value: p.p90 },
     ]);
-    const end: Row[] = [{ section: 'About', item: 'Link', value: location.href }, { section: 'About', item: 'Sources', value: CREDITS }, { section: 'About', item: 'Note', value: CAUTION }];
+    const end: Row[] = [{ section: 'About', item: 'Link', value: this.link() }, { section: 'About', item: 'Sources', value: CREDITS }, { section: 'About', item: 'Note', value: CAUTION }];
     this.download(new Blob([toCsv([...about, ...rows, ...over, ...end])], { type: 'text/csv;charset=utf-8' }), `${fileName(this.name, this.day)}.csv`);
   }
 
@@ -130,7 +130,7 @@ export class Save {
       ...warnings,
       el('div', { className: 'figures' }, ...pictures),
       el('div', { className: 'numbers' }, ...sections),
-      el('div', { className: 'credits' }, note(CAUTION), note(CREDITS), el('p', { className: 'note' }, `Made with GeoMata on ${longDate(new Date().toISOString())}. `, el('a', { href: location.href, textContent: 'Open this site' }))));
+      el('div', { className: 'credits' }, note(CAUTION), note(CREDITS), el('p', { className: 'note' }, `Made with GeoMata on ${longDate(today())}. `, el('a', { href: this.link(), textContent: 'Open this site' }))));
     // Browsers name the PDF after the page.
     document.title = fileName(this.name, this.day);
     return images;

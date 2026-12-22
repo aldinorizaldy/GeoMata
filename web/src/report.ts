@@ -7,7 +7,7 @@ import { stats } from './lib/indices';
 import { CLASSES } from './lib/landcover';
 import { SNOW } from './lib/scenes';
 import { area, sampleOn, SLOPES, type Area } from './lib/surface';
-import { swatch, type Layers } from './layers';
+import { swatch, type SiteData } from './data';
 
 type Line = [name: string | Node, ...values: string[]];
 
@@ -25,7 +25,7 @@ function table(lines: Line[], head?: string[]) {
 
 const block = (title: string, ...kids: Node[]) => el('section', {}, el('h2', { textContent: title }), ...kids);
 
-function surface(l: Layers): Node | null {
+function surface(l: SiteData): Node | null {
   const p = l.now?.photo;
   if (!p) return null;
   const title = `Surface on ${longDate(p.scene.date)}`;
@@ -56,7 +56,7 @@ function surface(l: Layers): Node | null {
 
 const warn = (text: string) => el('p', { className: 'warn', textContent: text });
 
-function change(l: Layers): Node | null {
+function change(l: SiteData): Node | null {
   const pair = l.pair();
   if (!pair) return null;
   const [a, b] = pair.map((s) => s.photo), [from, to] = [a.scene.date, b.scene.date];
@@ -83,7 +83,7 @@ function change(l: Layers): Node | null {
     note(`Compares the ${hectares(all.ha)} of land visible on both dates.`));
 }
 
-function cover(l: Layers): Node {
+function cover(l: SiteData): Node {
   if (l.failed.has('cover')) return block('Land cover', note('Land cover could not be loaded for this place.'));
   const first = l.years[0], last = l.years[l.years.length - 1], a = l.cover.get(first), b = l.cover.get(last);
   if (!a || !b) return block('Land cover', note('Loading…'));
@@ -96,7 +96,7 @@ function cover(l: Layers): Node {
     note('A yearly map made by a computer model. Small shifts between years are often map noise, and oil palm can count as trees or crops.'));
 }
 
-function terrain(l: Layers): Node {
+function terrain(l: SiteData): Node {
   const t = l.terrain;
   if (!t) return block('Terrain', note(l.failed.has('terrain') ? 'Elevation could not be loaded.' : 'Loading…'));
   // The elevation data holds sea-floor depths offshore, so water is left out.
@@ -117,7 +117,7 @@ function terrain(l: Layers): Node {
     note('Land only, from about 30 m data. Small banks and terraces do not show.'));
 }
 
-export function renderReport(l: Layers) {
+export function renderReport(l: SiteData) {
   rows = [];
   $('report').replaceChildren(...(l.grid ? [change(l), surface(l), cover(l), terrain(l)].filter((n): n is Node => !!n) : []));
 }

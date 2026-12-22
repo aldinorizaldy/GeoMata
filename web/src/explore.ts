@@ -5,19 +5,20 @@ import { AttributionControl, Map as GlMap, NavigationControl, ScaleControl } fro
 import { $, el } from './dom';
 import { EXAMPLES } from './examples';
 import { longDate, percent, shortDate } from './format';
-import { swatch, LAYERS } from './layers';
+import { swatch, LAYERS } from './data';
 import { differentSeasons, yearsBefore } from './lib/change';
-import { MAX_LAT, parseLatLon } from './lib/grid';
+import { MAX_LAT, parseLatLon, type Aoi } from './lib/grid';
 import { cssRamp, RAMPS } from './lib/indices';
 import { CLASSES } from './lib/landcover';
 import { isoDay } from './lib/scenes';
-import { FIRST_DAY, isDay, LAYER_IDS, today } from './link';
+import { FIRST_DAY, isDay, LAYER_IDS, toHash, today } from './link';
 import { addStreets, BLANK } from './map';
+import type { Area } from './area';
 import { Engine, MIN_ZOOM, Satellite } from './satellite';
 import { bindSearch } from './search';
 import type { MapLayer } from './tiles.worker';
 
-interface Place { name?: string; lat: number; lon: number; zoom: number; /** Opens this very day. Without it, the clearest is found. */ date?: string; compare?: string; layer?: MapLayer }
+interface Place { name?: string; lat: number; lon: number; zoom: number; /** Opens this very day. Without it, the clearest is found. */ date?: string; compare?: string; layer?: MapLayer; /** The report box to open with. */ box?: Aoi }
 const CLOSE = 12;
 const PLACES: Place[] = EXAMPLES.map((x) => ({ name: x.name.split(',')[0], lat: x.lat, lon: x.lon, zoom: CLOSE, date: x.date, compare: x.compare, layer: x.layer }));
 const OPENING = PLACES.find((p) => p.name === 'Nusantara')!;
@@ -25,7 +26,9 @@ const OPENING = PLACES.find((p) => p.name === 'Nusantara')!;
 /** "#at=-0.98,116.68&zoom=13&date=2026-04-21&compare=2019-02-27&layer=ndvi" opens a place. Without a date it finds the clearest. */
 function fromHash(): Place | null {
   const p = new URLSearchParams(location.hash.slice(1)), at = parseLatLon(p.get('at') ?? ''), day = (k: string) => { const d = p.get(k); return isDay(d) ? d : undefined; };
-  return at ? { ...at, zoom: Number(p.get('zoom')) || CLOSE, date: day('date'), compare: day('date') && day('compare'), layer: LAYER_IDS.find((l) => l === p.get('layer')) } : null;
+  const [, blat, blon, bkm] = /^(-?[\d.]+),(-?[\d.]+),([\d.]+)$/.exec(p.get('box') ?? '') ?? [], spot = parseLatLon(`${blat},${blon}`), size = Number(bkm) * 1000;
+  const box = spot && size >= 1000 && size <= 10_000 ? { ...spot, size } : undefined;
+  return at ? { box, ...at, zoom: Number(p.get('zoom')) || CLOSE, date: day('date'), compare: day('date') && day('compare'), layer: LAYER_IDS.find((l) => l === p.get('layer')) } : null;
 }
 
 const linked = fromHash(), start = linked ?? OPENING, phone = innerWidth <= 760;
@@ -142,7 +145,7 @@ function legend(text = '') {
     const pick = document.createElement('select');
     pick.setAttribute('aria-label', 'Land cover year');
     pick.append(...[...years].reverse().map((y) => new Option(String(y), String(y), false, y === year)));
-    pick.onchange = () => { year = Number(pick.value); begin('New map'); void draw(); };
+    pick.onchange = () => { year = Number(pick.value); begin('New map'); void draw(); area?.sync(); };
     box.replaceChildren(pick, el('ul', {}, ...CLASSES.filter((c) => base.seen.has(c.id)).map((c) => el('li', {}, swatch(c.color), c.name))));
     return;
   }
@@ -209,6 +212,23 @@ function notice(text = '', button = '', act = () => {}) {
   b.hidden = !button; b.textContent = button; b.onclick = act;
 }
 
+/** The report box. Its code loads when first asked for. */
+let area: Area | undefined;
+async function report(at?: Aoi, make = false) {
+  hideIntro(); notice(); togglePanel(false);
+  if (!area) {
+    const { Area: Made } = await import('./area');
+    area ??= new Made(map, {
+      showing: () => ({ day: now.day, asked: now.asked, then: then?.day || undefined, layer, year }),
+      found: (d, clear, hazy) => { const { lon, lat } = middle(); now = { ...now, day: d, clear, hazy }; base.place(d, lon, lat); drawDate(); },
+      moved: () => { if (!area?.aoi) checkSoon(); },
+      link: () => new URL(`./${toHash({ aoi: area!.aoi!, date: now.day || now.asked, compare: then?.day || undefined, layer })}`, location.href).href,
+    });
+  }
+  area.open(at);
+  if (make) void area.make();
+}
+
 const hideIntro = () => { $('intro-line').hidden = true; };
 
 function drawDate() {
@@ -231,8 +251,7 @@ function drawDate() {
   $('date-label').textContent = s.mode === 'exact' ? 'Day' : 'Find the clearest image near';
   $<HTMLInputElement>('date').value = s.asked;
   $('month').hidden = s.mode !== 'exact';
-  const { lat, lon } = middle();
-  $<HTMLAnchorElement>('to-report').href = `./site.html#at=${lat.toFixed(5)},${lon.toFixed(5)}&km=5&date=${now.day || now.asked}${then?.day ? `&compare=${then.day}` : ''}${onGround() || layer === 'photo' ? '' : `&layer=${layer}`}`;
+  area?.sync();
 }
 
 const middle = () => { const c = map.getCenter().wrap(); return { lon: c.lng, lat: c.lat }; };
@@ -314,6 +333,7 @@ function openPlace(p: Place) {
 function openHere(p: Place) {
   $('places').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.textContent === p.name)));
   search?.abort(); searching = false; say(); notice(); togglePanel(false);
+  area?.close();
   heights = null; closed.clear();
   if (p.layer) layer = p.layer;
   if (layer === 'change' && !p.compare) layer = 'photo';
@@ -336,6 +356,7 @@ function openHere(p: Place) {
     base.hide(); drawn = false; placeSlider();
     if (onGround()) { base.place('', p.lon, p.lat); drawDate(); void draw(); } else { legend(); void findClearest(now.asked); }
   }
+  if (p.box) void report(p.box, true);
 }
 
 /** Days whose cloud message was closed, so it does not come back after every drag. */
@@ -424,6 +445,7 @@ function bind() {
   for (const [id, which] of [['day', 'now'], ['day-then', 'then']] as const) $(id).onclick = () => togglePanel(!!$('dates').hidden || editing !== which, which);
   $('compare').onclick = () => { then = { day: '', mode: 'clearest', asked: '', clear: null, hazy: false }; togglePanel(true, 'then'); };
   $('uncompare').onclick = stopComparing;
+  $('to-report').onclick = () => { if (!area?.aoi) void report(); };
   $('intro-close').onclick = () => { hideIntro(); checkSoon(); };
   $('modes').querySelectorAll('button').forEach((b) => { b.onclick = () => {
     const s = side(), to = b.dataset.mode as Shown['mode'];

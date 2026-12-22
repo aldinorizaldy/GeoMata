@@ -1,6 +1,6 @@
 /** Draws a map layer with its dates, scale bar and legend on one canvas, for saving and printing. */
 import { longDate } from './format';
-import type { Layers } from './layers';
+import type { SiteData } from './data';
 import { toCanvas } from './map';
 import type { LayerId } from './link';
 
@@ -16,10 +16,14 @@ export function wrap(x: CanvasRenderingContext2D, text: string, width: number): 
   return out;
 }
 
-const SCALE: Record<number, [number, string]> = { 1000: [200, '200 m'], 2000: [500, '500 m'], 5000: [1000, '1 km'], 10_000: [2000, '2 km'] };
+/** A round length for the scale bar, about a quarter of the picture. */
+export function scaleBar(metres: number): [number, string] {
+  const len = [2000, 1000, 500, 200].find((v) => v <= metres / 4) ?? 100;
+  return [len, len >= 1000 ? `${len / 1000} km` : `${len} m`];
+}
 
 /** Null while the layer is still loading. `zoom` enlarges the text, for pictures printed small. */
-export function figure(layers: Layers, id: LayerId, zoom = 1): HTMLCanvasElement | null {
+export function figure(layers: SiteData, id: LayerId, zoom = 1): HTMLCanvasElement | null {
   const shown = layers.shown(id);
   if (!shown) return null;
   const { pics, dates, grid } = shown, key = layers.key(id), z = (v: number) => v * zoom;
@@ -41,7 +45,7 @@ export function figure(layers: Layers, id: LayerId, zoom = 1): HTMLCanvasElement
     box(left + 16, 16, x.measureText(text).width + z(28), z(42), 8, PAPER);
     x.fillStyle = INK; x.fillText(text, left + 16 + z(14), 16 + z(22));
   });
-  const metres = grid.w * grid.res, [len, label] = SCALE[Math.round(metres / 1000) * 1000] ?? [metres / 5, `${Math.round(metres / 5)} m`], bar = (len / metres) * S;
+  const metres = grid.w * grid.res, [len, label] = scaleBar(metres), bar = (len / metres) * S;
   box(16, S - 16 - z(54), bar + 32, z(54), 8, PAPER);
   x.fillStyle = INK; x.font = font(z(20), 600); x.fillText(label, 32, S - 16 - z(34));
   x.fillRect(32, S - 16 - z(18), bar, z(5));
