@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GeoMata: free satellite site reports</title>
+  <meta name="description" content="Click any place on Earth and get a site report from open satellite data: recent imagery, vegetation, water, land cover, slope and change over time. Free, no account." />
+  <meta property="og:title" content="GeoMata: free satellite site reports" />
+  <meta property="og:description" content="Click any place on Earth. See its imagery, vegetation, land cover, slope and how it changed." />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+</head>
+<body>
+  <div id="app">
+    <aside id="panel" aria-label="Site report">
+      <header class="brand">
+        <h1>GeoMata</h1>
+        <p id="tagline">Satellite site reports for any place on Earth. Free, no account.</p>
+      </header>
+      <form id="search" role="search">
+        <label class="sr" for="q">Place name or coordinates</label>
+        <input id="q" type="search" placeholder="Place name or -6.12, 106.83" autocomplete="off" />
+        <button>Go</button>
+      </form>
+      <div id="results"></div>
+      <section id="intro">
+        <p class="lead">Click the map to place a survey square, or start with one of these.</p>
+        <ul id="examples"></ul>
+      </section>
+      <div id="site" hidden>
+        <p id="place"></p>
+        <p id="status" role="status"></p>
+        <section id="controls">
+          <div class="row">
+            <fieldset id="sizes"><legend>Square side</legend></fieldset>
+            <label class="field">Date<input id="date" type="date" min="2017-01-01" /></label>
+          </div>
+          <div id="scenes"></div>
+          <div class="row compare">
+            <label class="field">Compare with<input id="cdate" type="date" min="2017-01-01" /></label>
+            <button id="cclear" type="button" hidden>Stop comparing</button>
+          </div>
+        </section>
+        <section id="report"></section>
+        <section id="trend"></section>
+        <section id="take">
+          <h2>Take it with you</h2>
+          <div class="actions">
+            <button id="share" type="button">Copy link</button>
+            <button id="png" type="button">Save image</button>
+            <button id="csv" type="button">Save numbers (CSV)</button>
+            <button id="print" type="button">Print or save PDF</button>
+          </div>
+          <p class="note"><a id="gmaps" target="_blank" rel="noopener">See this spot in Google Maps satellite view</a> for a closer, undated photo.</p>
+        </section>
+      </div>
+      <footer>
+        <details>
+          <summary>Data sources and limits</summary>
+          <p>Imagery and indices: Copernicus Sentinel-2 L2A, 10 m, new image every few days, via Element 84 on AWS. Contains modified Copernicus Sentinel data.</p>
+          <p>Land cover: Impact Observatory, Microsoft and Esri 10 m annual land cover, CC BY 4.0. It is a model output, so expect errors, above all in small or mixed plots.</p>
+          <p>Elevation and slope: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Terrain Tiles on AWS</a> (SRTM and others), about 30 m in most places. Small banks and terraces do not show.</p>
+          <p>Good for a first look. Not a substitute for a field survey or a legal boundary check.</p>
+          <p><a href="https://github.com/aldinorizaldy/geomata" target="_blank" rel="noopener">Source code on GitHub</a></p>
+        </details>
+      </footer>
+    </aside>
+    <main id="stage">
+      <div id="map"></div>
+      <nav id="layers" aria-label="Map layers" hidden></nav>
+      <div id="legend" hidden></div>
+      <div id="swipe" role="slider" tabindex="0" aria-label="Move between the two dates" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
+      <div id="tags" hidden><span id="tagA"></span><span id="tagB"></span></div>
+      <button id="basemap" type="button" hidden>Satellite base map</button>
+    </main>
+  </div>
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>

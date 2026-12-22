@@ -1,4 +1,18 @@
-# Palm Passport (GeoMata)
+# GeoMata
+
+The current product is the free public site in `web/`: a static "site report" tool on GitHub Pages.
+The Palm Passport notebooks below are earlier work, kept but not the focus.
+
+## Site (`web/`)
+
+- Vite, TypeScript and MapLibre, no framework. `npm test` and `npm run build` in `web/` must pass.
+- No server and no login. Only use data hosts that allow cross-origin range reads.
+- `src/lib/` holds data access and maths, without DOM code. Put new maths there, with a test.
+- Tests don't touch the network. Check data changes by running the site on a cloudy tropical place, a
+  place on a UTM zone edge (Siak, 0.79, 102.05) and a snowy one.
+- `web/README.md` explains how each number is made. Update it when a method changes.
+
+## Palm Passport
 
 Per-plot oil palm intelligence for Indonesia on Google Earth Engine. Prototype area: Siak, Riau.
 
