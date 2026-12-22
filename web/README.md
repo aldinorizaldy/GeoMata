@@ -47,3 +47,13 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
   counts shadows and wet tarmac.
 - **Land cover** compares the first and last year. Files stop at UTM zone edges, so a site can read two.
 - **Terrain** leaves water out, because the elevation data holds sea-floor depths offshore.
+
+## How two dates are compared
+
+- Change is NDVI on the later date minus the earlier one. A move of more than 0.2 counts as less green or
+  greener. Smaller shifts are often light, thin haze or season.
+- Only ground visible on both dates counts. Snow on either date is left out, and so is ground that is open
+  water on both. Land that became water stays in.
+- The site warns when either image is hazy, or when the dates are more than 60 days apart in the year.
+- An image picked by hand opens however cloudy it is. Thick smoke is classed as cloud, and it can be the
+  thing someone wants to see.

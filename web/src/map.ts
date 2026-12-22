@@ -40,9 +40,21 @@ async function addStreets(map: GlMap) {
 
 export interface Picture { w: number; h: number; px: Uint8ClampedArray; /** Blend pixels when zoomed in. Off for classes. */ smooth: boolean }
 
+const toCanvas = (p: Picture) => {
+  const c = document.createElement('canvas');
+  c.width = p.w; c.height = p.h;
+  c.getContext('2d')!.putImageData(new ImageData(p.px as Uint8ClampedArray<ArrayBuffer>, p.w, p.h), 0, 0);
+  return c;
+};
+
 export class MapView {
   private map!: GlMap;
   private canvas = document.createElement('canvas');
+  private grid?: Grid;
+  /** Earlier and later picture while comparing. */
+  private pair?: [HTMLCanvasElement, HTMLCanvasElement];
+  private split = 0.5;
+  private swipe = document.getElementById('swipe')!;
 
   async init(center: [number, number], zoom: number, onPick: (lat: number, lon: number) => void) {
     const map = this.map = new GlMap({
@@ -57,6 +69,8 @@ export class MapView {
     map.getCanvas().style.cursor = 'crosshair';
     map.on('click', (e) => { const p = e.lngLat.wrap(); onPick(p.lat, p.lng); });
     await new Promise<void>((ok) => { map.once('style.load', () => ok()); if (map.isStyleLoaded()) ok(); });
+    map.on('move', () => this.placeSwipe());
+    this.bindSwipe();
     void addStreets(map);
     // Fold the credits on phones. The (i) button opens them, and the page footer repeats them.
     if (innerWidth <= 760) map.once('idle', () => document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'));
@@ -88,14 +102,18 @@ export class MapView {
   }
 
   hidePicture() {
+    this.pair = undefined;
+    this.placeSwipe();
     if (this.map.getLayer('picture')) this.map.setLayoutProperty('picture', 'visibility', 'none');
     if (this.map.getLayer('site-fill')) this.map.setLayoutProperty('site-fill', 'visibility', 'visible');
   }
 
-  /** Lays a picture over the site square. */
-  showPicture(p: Picture, g: Grid) {
+  /** Lays a picture over the site square, or an earlier and a later one with a slider between them. */
+  showPicture(p: Picture, g: Grid, earlier?: Picture) {
+    this.grid = g;
     this.canvas.width = p.w; this.canvas.height = p.h;
-    this.canvas.getContext('2d')!.putImageData(new ImageData(p.px as Uint8ClampedArray<ArrayBuffer>, p.w, p.h), 0, 0);
+    this.pair = earlier && [toCanvas(earlier), toCanvas(p)];
+    if (!this.pair) this.canvas.getContext('2d')!.drawImage(toCanvas(p), 0, 0);
     if (!this.map.getSource('picture')) {
       this.map.addSource('picture', { type: 'canvas', canvas: this.canvas, coordinates: corners(g), animate: false });
       this.map.addLayer({ id: 'picture', type: 'raster', source: 'picture', paint: { 'raster-fade-duration': 0 } }, 'site-edge');
@@ -105,8 +123,51 @@ export class MapView {
     this.map.setPaintProperty('picture', 'raster-resampling', p.smooth ? 'linear' : 'nearest');
     this.map.setLayoutProperty('picture', 'visibility', 'visible');
     this.map.setLayoutProperty('site-fill', 'visibility', 'none');
-    // One play and pause uploads the canvas once instead of on every frame.
+    if (this.pair) this.drawPair(); else this.upload();
+    this.placeSwipe();
+  }
+
+  /** One play and pause uploads the canvas once instead of on every frame. */
+  private upload() {
+    const source = this.map.getSource('picture') as CanvasSource;
     source.play();
     this.map.once('render', () => source.pause());
+  }
+
+  private drawPair() {
+    const [a, b] = this.pair!, { width: w, height: h } = this.canvas, x = this.canvas.getContext('2d')!, cut = Math.round(this.split * w);
+    x.clearRect(0, 0, w, h);
+    if (cut > 0) x.drawImage(a, 0, 0, cut, h, 0, 0, cut, h);
+    if (cut < w) x.drawImage(b, cut, 0, w - cut, h, cut, 0, w - cut, h);
+    this.upload();
+  }
+
+  /** The slider's line on screen. The square can be tilted a little, because UTM north is not map north. */
+  private placeSwipe() {
+    this.swipe.hidden = !this.pair;
+    if (!this.pair || !this.grid) return;
+    const [tl, tr, br, bl] = corners(this.grid).map((c) => this.map.project(c)), f = this.split;
+    const x1 = tl.x + (tr.x - tl.x) * f, y1 = tl.y + (tr.y - tl.y) * f, x2 = bl.x + (br.x - bl.x) * f, y2 = bl.y + (br.y - bl.y) * f;
+    Object.assign(this.swipe.style, {
+      left: `${(x1 + x2) / 2}px`, top: `${(y1 + y2) / 2}px`, height: `${Math.hypot(x2 - x1, y2 - y1)}px`,
+      rotate: `${Math.atan2(x1 - x2, y2 - y1)}rad`,
+    });
+    this.swipe.setAttribute('aria-valuenow', String(Math.round(f * 100)));
+  }
+
+  private bindSwipe() {
+    const s = this.swipe;
+    const set = (v: number) => { this.split = Math.min(1, Math.max(0, v)); if (this.pair) this.drawPair(); this.placeSwipe(); };
+    s.onpointerdown = (e) => { s.setPointerCapture(e.pointerId); e.preventDefault(); };
+    s.onpointermove = (e) => {
+      if (!s.hasPointerCapture(e.pointerId) || !this.grid) return;
+      const [tl, tr, , bl] = corners(this.grid).map((c) => this.map.project(c)), box = this.map.getContainer().getBoundingClientRect();
+      const left = (tl.x + bl.x) / 2;
+      set((e.clientX - box.left - left) / (tr.x - tl.x));
+    };
+    s.onkeydown = (e) => {
+      const d = { ArrowLeft: -0.05, ArrowRight: 0.05 }[e.key];
+      if (d) { set(this.split + d); e.preventDefault(); }
+    };
   }
 }

@@ -3,13 +3,17 @@ import { $, el } from './dom';
 import type { Grid } from './lib/grid';
 import * as ix from './lib/indices';
 import { classShares, CLASSES, landcoverYears, paintClasses, readLandcover } from './lib/landcover';
+import { ndviChange } from './lib/change';
+import { shortDate } from './format';
 import { readBand, type SceneMeta } from './lib/scenes';
+import { openWater, sampleOn } from './lib/surface';
 import { readTerrain, type Terrain } from './lib/terrain';
 import type { LayerId } from './link';
-import type { MapView } from './map';
+import type { MapView, Picture } from './map';
 
 export const LAYERS: { id: LayerId; name: string; help: string }[] = [
   { id: 'photo', name: 'Photo', help: 'Natural colour, as the eye would see it.' },
+  { id: 'change', name: 'Change', help: 'Change in NDVI from the earlier to the later date.' },
   { id: 'infrared', name: 'Infrared', help: 'Healthy plants glow red. Water is dark. Bare soil and buildings are blue-green to white.' },
   { id: 'ndvi', name: 'Vegetation', help: 'NDVI. Darker green means denser, healthier plants.' },
   { id: 'ndwi', name: 'Water', help: 'NDWI. Above 0 is usually open water.' },
@@ -20,22 +24,27 @@ export const LAYERS: { id: LayerId; name: string; help: string }[] = [
 ];
 
 /** One image over the site, at full detail once `sharp`. */
-export interface Photo { scene: SceneMeta; grid: Grid; rgb: Float32Array[]; classes: Uint16Array; mask: Uint8Array; sharp: boolean }
+export interface Photo { scene: SceneMeta; grid: Grid; rgb: Float32Array[]; classes: Uint16Array; mask: Uint8Array; hazy: boolean; sharp: boolean }
+
+/** A photo with the bands that load after it. */
+export interface Shot { photo: Photo; nir?: Float32Array; swir?: Float32Array; swirAsked?: boolean; failed: Set<'nir' | 'swir'> }
 
 const same = (a: Grid | undefined, b: Grid) => !!a && a.zone === b.zone && a.x0 === b.x0 && a.y1 === b.y1 && a.w === b.w && a.res === b.res;
 
 export class Layers {
   id: LayerId = 'photo';
   grid?: Grid;
-  photo?: Photo;
-  nir?: Float32Array;
+  now?: Shot;
+  /** The image to compare with. It can be older or newer than `now`. */
+  then?: Shot;
+  /** True from the moment a comparison is asked for. */
+  comparing = false;
   terrain?: Terrain;
   years: number[] = [];
   readonly cover = new Map<number, Uint8Array>();
   /** What could not be loaded. */
-  readonly failed = new Set<'nir' | 'swir' | 'terrain' | 'cover'>();
-  private swir?: Float32Array;
-  private swirAsked = false;
+  readonly failed = new Set<'terrain' | 'cover'>();
+  private changed?: { key: unknown[]; delta: Float32Array };
   private year = 0;
 
   constructor(private view: MapView, private onSelect: (id: LayerId) => void, private onData: () => void) {
@@ -55,11 +64,10 @@ export class Layers {
 
   /** Forgets the image, and the ground data too when the site moved. */
   begin(grid?: Grid) {
-    this.photo = this.nir = this.swir = undefined;
-    this.swirAsked = false;
-    this.failed.delete('nir'); this.failed.delete('swir');
+    this.now = undefined;
     if (!grid || !same(this.grid, grid)) {
       this.grid = grid;
+      this.then = undefined;
       this.terrain = undefined; this.years = []; this.year = 0; this.cover.clear(); this.failed.clear();
       if (grid) { void this.loadTerrain(grid); void this.loadCover(grid); }
     }
@@ -74,19 +82,59 @@ export class Layers {
     if (b) bar.scrollTo({ left: b.offsetLeft - (bar.clientWidth - b.clientWidth) / 2 });
   }
 
-  setPhoto(p: Photo) {
-    this.photo = p;
+  setPhoto(photo: Photo) {
+    this.now = { photo, failed: new Set() };
     this.render(); this.onData();
-    if (!p.sharp) return;
-    void readBand(p.scene, 'B08', p.grid).then((v) => { if (this.photo === p) this.nir = v; }, () => { if (this.photo === p) this.failed.add('nir'); })
-      .then(() => { if (this.photo === p) { this.render(); this.onData(); } });
+    if (photo.sharp) void this.loadBand(this.now, 'nir');
   }
 
-  index(id: 'ndvi' | 'ndwi' | 'ndbi'): Float32Array | null {
-    const { photo: p, nir } = this;
-    if (!p?.sharp || !nir) return null;
-    if (id === 'ndbi') return this.swir ? ix.masked(ix.normDiff(this.swir, nir), p.mask) : null;
+  /** Starts, changes or, without a photo, ends the comparison. */
+  setThen(photo?: Photo) {
+    this.then = photo && { photo, failed: new Set() };
+    this.comparing = !!photo;
+    if (this.then) void this.loadBand(this.then, 'nir');
+    else if (this.id === 'change') this.select('photo');
+    this.render(); this.onData();
+  }
+
+  private async loadBand(shot: Shot, band: 'nir' | 'swir') {
+    const { scene, grid } = shot.photo;
+    try { shot[band] = await readBand(scene, band === 'nir' ? 'B08' : 'B11', grid); } catch { shot.failed.add(band); }
+    if (shot === this.now || shot === this.then) { this.render(); this.onData(); }
+  }
+
+  /** Both images, earlier first, once both are at full detail. */
+  pair(): [Shot, Shot] | null {
+    const { now, then } = this;
+    if (!now?.photo.sharp || !then) return null;
+    return then.photo.scene.date <= now.photo.scene.date ? [then, now] : [now, then];
+  }
+
+  index(id: 'ndvi' | 'ndwi' | 'ndbi', shot = this.now): Float32Array | null {
+    if (!shot?.photo.sharp || !shot.nir) return null;
+    const { photo: p, nir } = shot;
+    if (id === 'ndbi') return shot.swir ? ix.masked(ix.normDiff(shot.swir, nir), p.mask) : null;
     return ix.masked(id === 'ndvi' ? ix.normDiff(nir, p.rgb[0]) : ix.normDiff(p.rgb[1], nir), p.mask);
+  }
+
+  /** Open water on one date. Null until the image and the slope are here. */
+  water(shot = this.now): Float32Array | null {
+    const ndwi = this.index('ndwi', shot), t = this.terrain;
+    if (!ndwi || !shot || (!t && !this.failed.has('terrain'))) return null;
+    return openWater(ndwi, shot.photo.classes, t ? sampleOn(shot.photo.grid, t.grid, t.slope) : new Float32Array(ndwi.length));
+  }
+
+  /** NDVI change between the two dates. */
+  change(): Float32Array | null {
+    const pair = this.pair();
+    if (!pair) return null;
+    const key = [pair[0].nir, pair[1].nir, this.terrain];
+    if (this.changed && key.every((k, i) => k === this.changed!.key[i])) return this.changed.delta;
+    const [a, b] = pair.map((s) => ({ ndvi: this.index('ndvi', s), classes: s.photo.classes, water: this.water(s) }));
+    if (!a.ndvi || !b.ndvi || !a.water || !b.water) return null;
+    const delta = ndviChange(a as Parameters<typeof ndviChange>[0], b as Parameters<typeof ndviChange>[0]);
+    this.changed = { key, delta };
+    return delta;
   }
 
   private async loadTerrain(grid: Grid) {
@@ -129,31 +177,27 @@ export class Layers {
     void this.loadYear(grid, year).catch(() => { if (this.grid === grid) { this.failed.add('cover'); this.render(); } });
   }
 
-  private loadSwir() {
-    const p = this.photo;
-    if (this.swirAsked || !p?.sharp) return;
-    this.swirAsked = true;
-    void readBand(p.scene, 'B11', p.grid).then((v) => { if (this.photo === p) this.swir = v; }, () => { if (this.photo === p) this.failed.add('swir'); })
-      .then(() => { if (this.photo === p) this.render(); });
-  }
-
   private heights(): ix.Ramp {
     const s = ix.stats(this.terrain!.elevation), lo = s?.min ?? 0;
     return { ...ix.RAMPS.elevation, min: lo, max: Math.max(s?.max ?? 1, lo + 10) };
   }
 
+  /** The current layer for one image. Null while its data is not here yet. */
+  private picture(shot: Shot): Picture | null {
+    const { photo: p } = shot, { id } = this, size = { w: p.grid.w, h: p.grid.h, smooth: true };
+    if (id === 'photo') return { ...size, px: ix.paintRgb(p.rgb, ix.stretchFor(p.rgb, p.mask)) };
+    // Plants reflect far more infrared than visible light, so it is toned down to match.
+    if (id === 'infrared') return shot.nir ? { ...size, px: ix.paintRgb([shot.nir.map((v) => v * 0.45), p.rgb[0], p.rgb[1]], ix.stretchFor(p.rgb, p.mask)) } : null;
+    if (id !== 'ndvi' && id !== 'ndwi' && id !== 'ndbi') return null;
+    if (id === 'ndbi' && p.sharp && !shot.swirAsked) { shot.swirAsked = true; void this.loadBand(shot, 'swir'); }
+    const v = this.index(id, shot);
+    return v && { ...size, px: ix.paintRamp(v, ix.RAMPS[id]) };
+  }
+
   /** Paints the current layer. False while its data is not here yet. */
   private paint(): boolean {
-    const { photo: p, terrain: t, grid: g } = this;
+    const { terrain: t, grid: g } = this;
     if (!g) return false;
-    if (this.id === 'photo' || this.id === 'infrared') {
-      if (!p || (this.id === 'infrared' && !this.nir)) return false;
-      const stretch = ix.stretchFor(p.rgb, p.mask);
-      // Plants reflect far more infrared than visible light, so it is toned down to match.
-      const bands = this.id === 'photo' ? p.rgb : [this.nir!.map((v) => v * 0.45), p.rgb[0], p.rgb[1]];
-      this.view.showPicture({ w: p.grid.w, h: p.grid.h, px: ix.paintRgb(bands, stretch), smooth: true }, p.grid);
-      return true;
-    }
     if (this.id === 'cover') {
       const v = this.cover.get(this.year);
       if (v) this.view.showPicture({ w: g.w, h: g.h, px: paintClasses(v), smooth: false }, g);
@@ -165,15 +209,31 @@ export class Layers {
       this.view.showPicture({ w: t.grid.w, h: t.grid.h, px, smooth: true }, t.grid);
       return true;
     }
-    if (this.id === 'ndbi') this.loadSwir();
-    const v = this.index(this.id);
-    if (v) this.view.showPicture({ w: g.w, h: g.h, px: ix.paintRamp(v, ix.RAMPS[this.id]), smooth: true }, g);
-    return !!v;
+    if (this.id === 'change') {
+      const v = this.change();
+      if (v) this.view.showPicture({ w: g.w, h: g.h, px: ix.paintRamp(v, ix.RAMPS.change), smooth: true }, g);
+      return !!v;
+    }
+    const pair = this.pair();
+    if (pair) {
+      const [a, b] = pair.map((s) => this.picture(s));
+      if (!a || !b) return false;
+      $('tag-a').textContent = shortDate(pair[0].photo.scene.date);
+      $('tag-b').textContent = shortDate(pair[1].photo.scene.date);
+      this.view.showPicture(b, g, a);
+      return true;
+    }
+    const one = this.now && this.picture(this.now);
+    if (one) this.view.showPicture(one, this.now!.photo.grid);
+    return !!one;
   }
 
   render() {
     $('layers').hidden = $('legend').hidden = !this.grid;
-    $('layers').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.id === this.id)));
+    $('layers').querySelectorAll('button').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.id === this.id));
+      if (b.dataset.id === 'change') b.hidden = !this.comparing;
+    });
     if (!this.grid) return;
     const ready = this.paint();
     if (!ready) this.view.hidePicture();
@@ -182,10 +242,10 @@ export class Layers {
 
   private legend(ready: boolean) {
     const { id } = this, info = LAYERS.find((l) => l.id === id)!, box = $('legend');
-    const needs = { photo: [], infrared: ['nir'], ndvi: ['nir'], ndwi: ['nir'], ndbi: ['nir', 'swir'], cover: ['cover'], elevation: ['terrain'], slope: ['terrain'] }[id] as ('nir' | 'swir' | 'terrain' | 'cover')[];
+    const ground = id === 'cover' || id === 'elevation' || id === 'slope';
     if (!ready) {
-      const broken = needs.some((n) => this.failed.has(n));
-      const noPhoto = !this.photo && $('status').hidden && !['cover', 'elevation', 'slope'].includes(id);
+      const broken = ground ? this.failed.has(id === 'cover' ? 'cover' : 'terrain') : [this.now, this.then].some((x) => x?.failed.has('nir') || (id === 'ndbi' && x?.failed.has('swir')));
+      const noPhoto = !this.now && $('status').hidden && !ground;
       box.replaceChildren(el('p', { textContent: broken ? `${info.name} could not be loaded. Try again later.` : noPhoto ? 'No image to show here.' : `Loading ${info.name.toLowerCase()}…` }));
       return;
     }
@@ -207,8 +267,10 @@ export class Layers {
     };
     if (id === 'elevation') bar(this.heights(), (v) => `${Math.round(v).toLocaleString('en')} m`);
     else if (id === 'slope') bar(ix.RAMPS.slope, (v) => (v >= 40 ? '40°+' : `${v}°`));
+    else if (id === 'change') bar(ix.RAMPS.change, (v) => (v < 0 ? 'Less green' : v > 0 ? 'Greener' : 'Same'));
     else if (id !== 'photo' && id !== 'infrared') bar(ix.RAMPS[id], (v) => String(+v.toFixed(2)));
-    const gaps = ['ndvi', 'ndwi', 'ndbi'].includes(id) && this.photo!.mask.includes(0) ? ' Gaps are cloud or shadow.' : '';
+    const cloudy = [this.now, this.then].some((x) => x?.photo.mask.includes(0));
+    const gaps = id === 'change' ? ' Gaps: water, cloud, snow.' : ['ndvi', 'ndwi', 'ndbi'].includes(id) && cloudy ? ' Gaps are cloud or shadow.' : '';
     box.replaceChildren(...kids, el('p', { textContent: info.help + gaps }));
   }
 }

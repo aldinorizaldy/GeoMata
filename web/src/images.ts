@@ -15,18 +15,22 @@ export class Images {
   private grid?: Grid;
   private look?: Look;
 
-  constructor(private view: MapView, private layers: Layers, private onImage: (id: string) => void, private onChoose: (id: string) => void) {
+  private compareRun = 0;
+
+  constructor(private view: MapView, private layers: Layers, private onImage: (id: string) => void, private onChoose: (id: string) => void, private onCompare: (id?: string) => void) {
     $('others').addEventListener('toggle', () => { if (($('others') as HTMLDetailsElement).open) void this.listOthers(); });
   }
 
   private date = '';
 
-  async open({ aoi, date, image }: View) {
+  async open({ aoi, date, image, compare, compareImage }: View) {
     const me = ++this.run, stale = () => me !== this.run;
     this.date = date;
     this.look = undefined;
     $('image').replaceChildren();
-    $('others').hidden = true;
+    $('others').hidden = $('compare').hidden = true;
+    this.compareRun++;
+    if (!compare) this.stopComparing(); else this.layers.comparing = true;
     this.say('Finding a clear image…');
     try {
       // Start on the most likely tile while the archive confirms it.
@@ -40,10 +44,13 @@ export class Images {
       this.view.showSquare(grid, false);
       this.layers.begin(grid);
       const asked = image ? sceneById(tile, image) : null;
-      const look = (asked && await lookAt(asked, grid).catch(() => null)) || await this.search(stale);
+      // An image picked by hand opens whatever its cloud: smoke or a storm may be what someone wants to see.
+      const picked = asked && await lookAt(asked, grid).catch(() => null);
+      const look = picked || await this.search(date, stale);
       if (stale()) return;
-      if (!look || look.clear < 0.05) return this.fail(`No clear image within six months of ${longDate(date)}. Try another date.`);
+      if (!look || (!picked && look.clear < 0.05)) return this.fail(`No clear image within six months of ${longDate(date)}. Try another date.`);
       await this.show(look, stale);
+      if (!stale() && compare) await this.compareWith(compare, compareImage);
     } catch (e) {
       if (stale()) return;
       console.error(e);
@@ -51,19 +58,65 @@ export class Images {
     }
   }
 
-  private span(days: number): [string, string] {
-    const at = Date.parse(this.date), to = isoDay(at + days * 864e5);
+  /** Finds the best image near another date and compares it with the one on show. */
+  async compareWith(date: string, image?: string) {
+    const run = this.run, me = ++this.compareRun, stale = () => run !== this.run || me !== this.compareRun;
+    const { tile, grid, look, layers } = this, box = $('compare-info');
+    if (!tile || !grid || !look) return;
+    const stop = (text: string) => { $('status').hidden = true; layers.setThen(); box.replaceChildren(el('p', { className: 'warn', textContent: text })); };
+    layers.comparing = true;
+    layers.render();
+    $('stop').hidden = false;
+    this.say('Finding an image to compare…');
+    try {
+      const asked = image ? sceneById(tile, image) : null;
+      const picked = asked && await lookAt(asked, grid).catch(() => null);
+      const other = picked || await this.search(date, stale);
+      if (stale()) return;
+      if (!other || (!picked && other.clear < 0.05)) return stop(`No clear image within six months of ${longDate(date)}. Try another date.`);
+      if (other.scene.id === look.scene.id) return stop('The clearest image near that date is the one already on show. Pick a date further away.');
+      if (layers.then?.photo.scene.id !== other.scene.id) {
+        this.say('Loading the image to compare…');
+        const photo = await this.read(other, grid);
+        if (stale()) return;
+        layers.setThen(photo);
+      }
+      $('status').hidden = true;
+      box.replaceChildren(el('p', {}, 'Comparing with ', el('b', { textContent: longDate(other.scene.date) }), `, ${percent(other.clear)} clear. Drag the slider on the map, or open the Change layer.`));
+      this.onCompare(other.scene.id);
+    } catch (e) {
+      if (stale()) return;
+      console.error(e);
+      stop('The image to compare could not be loaded. Try again.');
+    }
+  }
+
+  stopComparing() {
+    this.compareRun++;
+    $('stop').hidden = true;
+    $('compare-info').replaceChildren();
+    this.layers.setThen();
+    this.onCompare();
+  }
+
+  private async read({ scene, hazy }: Look, grid: Grid) {
+    const [classes, ...rgb] = await Promise.all([readClasses(scene, grid), readBand(scene, 'B04', grid), readBand(scene, 'B03', grid), readBand(scene, 'B02', grid)]);
+    return { scene, grid, rgb, classes, mask: maskFrom(classes), hazy, sharp: grid === this.grid };
+  }
+
+  private span(days: number, date = this.date): [string, string] {
+    const at = Date.parse(date), to = isoDay(at + days * 864e5);
     return [isoDay(at - days * 864e5), to > today() ? today() : to];
   }
 
-  private async search(stale: () => boolean): Promise<Look | null> {
-    const wide = () => listScenes(this.tile!, ...this.span(FAR));
+  private async search(date: string, stale: () => boolean): Promise<Look | null> {
+    const wide = () => listScenes(this.tile!, ...this.span(FAR, date));
     // Three groups without a good image usually mean a wider search, so get that ready.
     const onCloudy = () => { this.say('Cloudy near this date. Looking further…'); void wide().then(warmUp).catch(() => {}); };
-    const near = await pickScene(await listScenes(this.tile!, ...this.span(NEAR)), this.grid!, this.date, stale, onCloudy);
+    const near = await pickScene(await listScenes(this.tile!, ...this.span(NEAR, date)), this.grid!, date, stale, onCloudy);
     if (stale() || (near && isGood(near, 0.8))) return near;
-    const far = await pickFar(await wide(), this.grid!, this.date, stale);
-    return far && near && rate(near, this.date) > rate(far, this.date) ? near : far ?? near;
+    const far = await pickFar(await wide(), this.grid!, date, stale);
+    return far && near && rate(near, date) > rate(far, date) ? near : far ?? near;
   }
 
   private async show(look: Look, stale: () => boolean) {
@@ -71,15 +124,15 @@ export class Images {
     this.look = look;
     this.onImage(scene.id);
     this.describe(look);
-    $('others').hidden = false;
+    $('others').hidden = $('compare').hidden = false;
     if (($('others') as HTMLDetailsElement).open) void this.listOthers();
     this.say('Loading the image…');
     let sharp = false;
     const draw = async (g: Grid) => {
-      const [classes, ...rgb] = await Promise.all([readClasses(scene, g), readBand(scene, 'B04', g), readBand(scene, 'B03', g), readBand(scene, 'B02', g)]);
+      const photo = await this.read(look, g);
       if (stale() || sharp) return;
-      sharp = g === grid;
-      this.layers.setPhoto({ scene, grid: g, rgb, classes, mask: maskFrom(classes), sharp });
+      sharp = photo.sharp;
+      this.layers.setPhoto(photo);
     };
     // A coarse picture first: most of it is already here from judging the clouds.
     void draw(withRes(grid, 40)).then(() => { if (!stale() && !sharp) this.say('Sharpening…'); }).catch(() => {});
@@ -90,7 +143,7 @@ export class Images {
   private describe(l: Look) {
     const warnings = [
       l.hazy && 'This image is hazy. Haze makes plants look less green than they are, so choose another date to judge vegetation.',
-      l.clear < 0.8 && `Cloud, shadow or missing data hides ${percent(1 - l.clear)} of the site.`,
+      l.clear < 0.8 && `Cloud, smoke, shadow or missing data hides ${percent(1 - l.clear)} of the site.`,
       !l.sure && 'The brightness of this image could not be confirmed, so its colours may be off.',
     ].filter((w): w is string => !!w);
     const far = Math.round(Math.abs(Date.parse(l.scene.date) - Date.parse(this.date)) / 864e5);

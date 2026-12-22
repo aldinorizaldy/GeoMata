@@ -1,10 +1,11 @@
 /** The site numbers, in hectares first. */
 import { $, el, note } from './dom';
 import { hectares, longDate, percent } from './format';
+import { CLEAR_CHANGE, differentSeasons } from './lib/change';
 import { stats } from './lib/indices';
 import { CLASSES } from './lib/landcover';
 import { SNOW } from './lib/scenes';
-import { area, openWater, sampleOn, SLOPES, type Area } from './lib/surface';
+import { area, sampleOn, SLOPES, type Area } from './lib/surface';
 import { swatch, type Layers } from './layers';
 
 type Row = [name: string | Node, ...values: string[]];
@@ -20,16 +21,15 @@ function table(rows: Row[], head?: string[]) {
 const block = (title: string, ...kids: Node[]) => el('section', {}, el('h2', { textContent: title }), ...kids);
 
 function surface(l: Layers): Node | null {
-  const p = l.photo;
+  const p = l.now?.photo;
   if (!p) return null;
   const title = `Surface on ${longDate(p.scene.date)}`;
-  if (l.failed.has('nir')) return block(title, note('The vegetation numbers could not be loaded.'));
-  const ndvi = l.index('ndvi'), ndwi = l.index('ndwi');
-  if (!ndvi || !ndwi || (!l.terrain && !l.failed.has('terrain'))) return block(title, note('Measuring…'));
+  if (l.now!.failed.has('nir')) return block(title, note('The vegetation numbers could not be loaded.'));
+  const ndvi = l.index('ndvi'), water = l.water();
+  if (!ndvi || !water) return block(title, note('Measuring…'));
   const { res } = p.grid;
-  if (!stats(ndvi)) return block(title, note('Cloud hides the whole site on this date.'));
-  const slope = l.terrain ? sampleOn(p.grid, l.terrain.grid, l.terrain.slope) : new Float32Array(ndvi.length);
-  const water = openWater(ndwi, p.classes, slope), land = stats(ndvi.map((v, i) => (water[i] === 1 ? NaN : v)));
+  if (!stats(ndvi)) return block(title, note('Cloud or smoke hides the whole site on this date.'));
+  const land = stats(ndvi.map((v, i) => (water[i] === 1 ? NaN : v)));
   const seen = Float32Array.from(p.classes, (v, i) => (p.mask[i] ? v : NaN));
   const snow = area(seen, res, (v) => v === SNOW), hidden = p.mask.reduce((n, v) => n + (v ? 0 : 1), 0) * res * res / 10_000;
   return block(title,
@@ -39,8 +39,32 @@ function surface(l: Layers): Node | null {
       ...(snow.share > 0.005 ? [['Snow', ...both(snow)] as Row] : []),
       ...(land ? [['Average NDVI on land', '', land.mean.toFixed(2)] as Row] : []),
     ]),
-    ...(hidden >= 0.5 ? [note(`Cloud, shadow or missing data hides ${hectares(hidden)}. It is not counted.`)] : []),
+    ...(hidden >= 0.5 ? [note(`Cloud, smoke, shadow or missing data hides ${hectares(hidden)}. It is not counted.`)] : []),
     ...(snow.share > 0.005 ? [note('Snow covers plants, so there may be more vegetation than shown.')] : []));
+}
+
+const warn = (text: string) => el('p', { className: 'warn', textContent: text });
+
+function change(l: Layers): Node | null {
+  const pair = l.pair();
+  if (!pair) return null;
+  const [a, b] = pair.map((s) => s.photo), [from, to] = [a.scene.date, b.scene.date];
+  const title = `Change, ${longDate(from)} to ${longDate(to)}`;
+  if (pair.some((s) => s.failed.has('nir'))) return block(title, note('The change could not be measured, because part of an image did not load.'));
+  const d = l.change();
+  if (!d) return block(title, note('Measuring…'));
+  const { res } = a.grid, less = area(d, res, (v) => v < -CLEAR_CHANGE), more = area(d, res, (v) => v > CLEAR_CHANGE), all = area(d, res, () => true);
+  if (!all.ha) return block(title, note('Cloud, smoke or water covers the site on one of these dates, so the change cannot be measured.'));
+  const hazy = [a, b].filter((p) => p.hazy).map((p) => longDate(p.scene.date));
+  return block(title,
+    ...(hazy.length ? [warn(`The image of ${hazy.join(' and ')} is hazy. Haze looks like plant loss or gain, so do not rely on these numbers.`)] : []),
+    ...(differentSeasons(from, to) ? [warn('These dates are in different seasons. Part of the change may be normal growth, harvest or dry season. For a fair comparison, use the same time of year.')] : []),
+    table([
+      ['Less green (NDVI down over 0.2)', ...both(less)],
+      ['Greener (NDVI up over 0.2)', ...both(more)],
+      ['Little change', hectares(all.ha - less.ha - more.ha), percent(1 - less.share - more.share)],
+    ]),
+    note(`Compares the ${hectares(all.ha)} of land visible on both dates.`));
 }
 
 function cover(l: Layers): Node {
@@ -74,5 +98,5 @@ function terrain(l: Layers): Node {
 }
 
 export function renderReport(l: Layers) {
-  $('report').replaceChildren(...(l.grid ? [surface(l), cover(l), terrain(l)].filter((n): n is Node => !!n) : []));
+  $('report').replaceChildren(...(l.grid ? [change(l), surface(l), cover(l), terrain(l)].filter((n): n is Node => !!n) : []));
 }

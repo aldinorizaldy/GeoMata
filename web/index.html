@@ -15,6 +15,7 @@
     <div id="view">
       <div id="map" aria-label="Map. Click to choose a site."></div>
       <nav id="layers" aria-label="Map layers" hidden></nav>
+      <div id="swipe" role="slider" tabindex="0" aria-label="Slide between the two dates" aria-valuemin="0" aria-valuemax="100" hidden><span id="tag-a"></span><i></i><span id="tag-b"></span></div>
       <p id="status" role="status" hidden></p>
     </div>
     <div id="legend" hidden></div>
@@ -35,6 +36,13 @@
       <div id="image"></div>
       <label class="field" for="date">Find an image near<input id="date" type="date" /></label>
       <details id="others" hidden><summary>Choose another image</summary><div id="other-list"></div></details>
+      <section id="compare" hidden>
+        <h2>Compare with an earlier image</h2>
+        <div id="years"></div>
+        <label class="field" for="cdate">Or pick a date<input id="cdate" type="date" /></label>
+        <div id="compare-info" aria-live="polite"></div>
+        <button id="stop" type="button" hidden>Stop comparing</button>
+      </section>
       <div id="report"></div>
       <h2>Selected site</h2>
       <dl id="facts"></dl>

@@ -79,9 +79,11 @@ export interface Stretch { lo: number; hi: number }
 export function stretchFor(bands: Float32Array[], mask: Uint8Array): Stretch {
   const v: number[] = [];
   for (const b of bands) for (let i = 0; i < b.length; i += 3) if (mask[i] && b[i] > 0) v.push(b[i]);
+  // All cloud or smoke: set the brightness by that, so it is not a plain white square.
+  if (v.length < 50) for (const b of bands) for (let i = 0; i < b.length; i += 3) if (b[i] > 0) v.push(b[i]);
   if (v.length < 50) return { lo: 0, hi: 0.3 };
   v.sort((x, y) => x - y);
-  return { lo: v[Math.floor(v.length * 0.01)] * 0.8, hi: Math.min(1.1, Math.max(0.12, v[Math.floor(v.length * 0.985)])) };
+  return { lo: v[Math.floor(v.length * 0.01)] * 0.8, hi: Math.min(1.4, Math.max(0.12, v[Math.floor(v.length * 0.985)])) };
 }
 
 export function paintRgb([r, g, b]: Float32Array[], s: Stretch): Uint8ClampedArray {
