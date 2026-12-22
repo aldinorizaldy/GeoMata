@@ -1,0 +1,222 @@
+/**
+ * Finds and reads Sentinel-2 L2A scenes in the open `sentinel-cogs` bucket.
+ *
+ * The bucket allows cross-origin listing and range reads, so no search API or server is needed.
+ */
+import { candidateTiles, tileKey, withRes, type Aoi, type Grid, type MgrsTile } from './grid';
+import { isHazy } from './indices';
+import { darkest, readGrid, spread } from './raster';
+
+const BUCKET = 'https://sentinel-cogs.s3.us-west-2.amazonaws.com/';
+const ROOT = 'sentinel-s2-l2a-cogs/';
+const DAY = 86_400_000;
+
+export interface Scene { id: string; date: string; platform: string; seq: number; url: string }
+export interface SceneMeta extends Scene { /** Cloud over the whole 110 km scene, in percent. */ cloud: number; baseline: string; offsetApplied: boolean }
+export type Band = 'B02' | 'B03' | 'B04' | 'B08' | 'B11';
+
+export const isoDay = (t: number) => new Date(t).toISOString().slice(0, 10);
+export const daysBetween = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / DAY;
+
+const memo = new Map<string, Promise<unknown>>();
+function once<T>(key: string, make: () => Promise<T>): Promise<T> {
+  if (!memo.has(key)) {
+    const p = make();
+    p.catch(() => memo.delete(key));
+    memo.set(key, p);
+  }
+  return memo.get(key) as Promise<T>;
+}
+
+export const parsePrefixes = (xml: string) =>
+  [...xml.matchAll(/<CommonPrefixes><Prefix>([^<]+)<\/Prefix>/g)].map((m) => m[1]);
+
+const listDirs = (prefix: string) =>
+  once(prefix, async () => {
+    const r = await fetch(`${BUCKET}?list-type=2&delimiter=/&prefix=${prefix}`);
+    if (!r.ok) throw new Error(`The satellite archive answered with error ${r.status}.`);
+    return parsePrefixes(await r.text());
+  });
+
+export function parseScene(prefix: string): Scene | null {
+  const m = /\/(S2[A-Z])_\w+_(\d{4})(\d{2})(\d{2})_(\d+)_L2A\/$/.exec(prefix);
+  if (!m) return null;
+  return {
+    id: prefix.split('/').at(-2)!, platform: m[1], date: `${m[2]}-${m[3]}-${m[4]}`,
+    seq: Number(m[5]), url: BUCKET + prefix,
+  };
+}
+
+/** The tile that holds the square, or null where Sentinel-2 takes no images, such as open ocean. */
+export async function resolveTile(aoi: Aoi): Promise<MgrsTile | null> {
+  const tiles = candidateTiles(aoi);
+  const found = await Promise.all(tiles.map((t) => listDirs(`${ROOT}${tileKey(t)}/`)));
+  return tiles.find((_, i) => found[i].length) ?? null;
+}
+
+/** A scene known only by its id, as in a shared link. Null when the id belongs to another tile. */
+export function sceneById(tile: MgrsTile, id: string): Scene | null {
+  const m = /^S2[A-Z]_(\w{4,5})_(\d{4})(\d{2})\d{2}_\d+_L2A$/.exec(id);
+  if (!m || m[1].replace(/^0/, '') !== `${tile.zone}${tile.band}${tile.square}`) return null;
+  return parseScene(`${ROOT}${tileKey(tile)}/${m[2]}/${Number(m[3])}/${id}/`);
+}
+
+/** Months touched by the range, as "2024/8". */
+export function monthsBetween(from: string, to: string): string[] {
+  const out: string[] = [];
+  let [y, m] = from.split('-').map(Number);
+  const [y2, m2] = to.split('-').map(Number);
+  while (y < y2 || (y === y2 && m <= m2)) {
+    out.push(`${y}/${m}`);
+    if (++m > 12) { m = 1; y++; }
+  }
+  return out;
+}
+
+export async function listScenes(tile: MgrsTile, from: string, to: string): Promise<Scene[]> {
+  const dirs = await Promise.all(monthsBetween(from, to).map((m) => listDirs(`${ROOT}${tileKey(tile)}/${m}/`)));
+  return dirs.flat().map(parseScene)
+    .filter((s): s is Scene => !!s && s.date >= from && s.date <= to)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.seq - b.seq);
+}
+
+const sceneMeta = (s: Scene): Promise<SceneMeta | null> =>
+  once(s.id, async () => {
+    const r = await fetch(spread(`${s.url}${s.id}.json`));
+    if (!r.ok) return null;
+    const p = (await r.json()).properties;
+    return {
+      ...s, cloud: p['eo:cloud_cover'] ?? 100, baseline: p['s2:processing_baseline'] ?? '',
+      offsetApplied: p['earthsearch:boa_offset_applied'] === true,
+    };
+  });
+
+export const WATER = 6;
+export const SNOW = 11;
+
+/** Scene classification values that hide the ground: no data, defective, cloud shadow, clouds, cirrus. */
+export const isHidden = (scl: number) => scl <= 1 || scl === 3 || (scl >= 8 && scl <= 10);
+
+/** The same, plus snow, which covers plants without them being gone. */
+export const isHiddenOrSnow = (scl: number) => isHidden(scl) || scl === SNOW;
+
+/** 1 where the ground is visible, 0 where it is hidden. */
+export const maskFrom = (classes: ArrayLike<number>, hidden = isHidden) => Uint8Array.from(classes, (v) => (hidden(v) ? 0 : 1));
+
+export const shareOf = (mask: Uint8Array) => mask.reduce((n, v) => n + v, 0) / mask.length;
+
+/**
+ * What to subtract from the pixel numbers, given the 1st percentile of several bands.
+ *
+ * ESA added 1000 to every pixel from processing baseline 04.00 (January 2022). Most files in this
+ * bucket have it removed and say so. The rest say they do not, and are often wrong. With the shift
+ * still there, the darkest ground sits just above 1000 in every band. Without it, some band goes
+ * lower. Bright desert and ice fit neither pattern, so the answer is null: not known.
+ */
+export function shiftFrom(darkest: number[]): number | null {
+  if (darkest.some((v) => v < 950)) return 0;
+  return darkest.every((v) => v <= 1300) ? 1000 : null;
+}
+
+export const pixelShift = (m: SceneMeta): Promise<number | null> =>
+  m.offsetApplied || !(m.baseline >= '04') ? Promise.resolve(0)
+    : once(`shift:${m.id}`, async () => shiftFrom(await Promise.all(['B02', 'B04', 'B11'].map((b) => darkest(`${m.url}${b}.tif`)))));
+
+/** Surface reflectance (0 to 1). NaN where there is no data. */
+export async function readBand(m: SceneMeta, band: Band, grid: Grid, signal?: AbortSignal): Promise<Float32Array> {
+  const [dn, shift] = await Promise.all([readGrid(`${m.url}${band}.tif`, grid, signal), pixelShift(m)]);
+  return Float32Array.from(dn, (v) => (v === 0 ? NaN : Math.max(v - (shift ?? 0), 1) / 10_000));
+}
+
+/** ESA's scene classification of each pixel. */
+export const readClasses = (s: Scene, grid: Grid, signal?: AbortSignal) => readGrid(`${s.url}SCL.tif`, grid, signal);
+
+/** How one image looks over the square itself. */
+export interface Look {
+  scene: SceneMeta;
+  /** Share of the square with ground in sight. */
+  clear: number;
+  hazy: boolean;
+  /** False when the brightness shift could not be settled, so index numbers may be off. */
+  sure: boolean;
+}
+
+export const LOOK_RES = 40;
+/** Haze spreads wide, so large squares are checked on coarser, much smaller overviews. */
+const hazeRes = (g: Grid) => (g.w * g.res >= 5000 ? 80 : LOOK_RES);
+const WORTH_READING = 0.5;
+
+/** Rates an image over the square from small overviews. */
+export const lookAt = (scene: Scene, grid: Grid, signal?: AbortSignal): Promise<Look | null> =>
+  once(`look:${scene.id}:${grid.zone}:${grid.x0}:${grid.y1}:${grid.w * grid.res}`, async () => {
+    const g = withRes(grid, LOOK_RES);
+    const [meta, classes] = await Promise.all([sceneMeta(scene), readClasses(scene, g, signal)]);
+    if (!meta) return null;
+    const mask = maskFrom(classes), clear = shareOf(mask);
+    if (clear < WORTH_READING) return { scene: meta, clear, hazy: false, sure: true };
+    const h = withRes(grid, hazeRes(grid));
+    const [blue, red, nir, seen, shift] = await Promise.all([readBand(meta, 'B02', h, signal), readBand(meta, 'B04', h, signal), readBand(meta, 'B08', h, signal), readClasses(meta, h, signal), pixelShift(meta)]);
+    return { scene: meta, clear, hazy: isHazy(blue, red, nir, maskFrom(seen)), sure: shift !== null };
+  });
+
+export const isGood = (l: Look, clear = 0.95) => l.clear >= clear && !l.hazy && l.sure;
+
+/** Higher is better. Ten days further away costs as much as 3% more cloud. */
+export const rate = (l: Look, date: string) =>
+  l.clear - (l.hazy ? 0.4 : 0) - (l.sure ? 0 : 0.3) - daysBetween(l.scene.date, date) * 0.003;
+
+const BATCH = 6;
+
+/**
+ * The best image near a date. Takes the nearest good one, so a clear place loads fast. The longer
+ * the search, the more cloud it accepts, because very cloudy places may have nothing better.
+ */
+export async function pickScene(list: Scene[], grid: Grid, date: string, cancelled = () => false, onCloudy = () => {}): Promise<Look | null> {
+  const near = [...list].sort((a, b) => daysBetween(a.date, date) - daysBetween(b.date, date) || b.seq - a.seq);
+  return firstGood(near, grid, date, cancelled, onCloudy);
+}
+
+/** Fetches the small scene files, which `pickFar` ranks by. */
+export const warmUp = (list: Scene[]) => Promise.all(list.map((s) => sceneMeta(s).catch(() => null)));
+
+/**
+ * The same over a long period, for cloudy places. The scene files say how cloudy the whole scene is,
+ * which is a fair hint of where to look first. The square itself still decides.
+ */
+export async function pickFar(list: Scene[], grid: Grid, date: string, cancelled = () => false): Promise<Look | null> {
+  const known = (await warmUp(list)).filter((m): m is SceneMeta => !!m);
+  const cost = (m: SceneMeta) => m.cloud + daysBetween(m.date, date) * 0.35;
+  return firstGood(known.sort((a, b) => cost(a) - cost(b)).slice(0, 48), grid, date, cancelled);
+}
+
+async function firstGood(near: Scene[], grid: Grid, date: string, cancelled: () => boolean, onCloudy = () => {}): Promise<Look | null> {
+  const seen: Look[] = [];
+  for (let i = 0; i < near.length && !cancelled(); i += BATCH) {
+    if (i === 3 * BATCH) onCloudy();
+    const enough = Math.max(0.8, 0.95 - (i / BATCH) * 0.04);
+    // Started together, but judged nearest first, so a good near image need not wait for the others.
+    const stop = new AbortController();
+    const batch = near.slice(i, i + BATCH).map((s) => lookAt(s, grid, stop.signal).catch(() => null));
+    for (const b of batch) {
+      const l = await b;
+      if (l && isGood(l, enough)) { stop.abort(); return l; }
+      if (l) seen.push(l);
+    }
+    const best = seen.filter((l) => isGood(l, enough)).sort((a, b) => rate(b, date) - rate(a, date))[0];
+    if (best) return best;
+  }
+  return seen.sort((a, b) => rate(b, date) - rate(a, date))[0] ?? null;
+}
+
+/**
+ * One image per day, the best over the square. A day can have several: two satellites, repeat
+ * processing, or a pass split in two files that each cover part of the tile.
+ */
+export function bestPerDay(looks: Look[], keep = ''): Look[] {
+  const days = new Map<string, Look>();
+  for (const l of looks) {
+    const d = l.scene.date, had = days.get(d);
+    if (!had || l.scene.id === keep || (had.scene.id !== keep && rate(l, d) > rate(had, d))) days.set(d, l);
+  }
+  return [...days.values()].sort((a, b) => a.scene.date.localeCompare(b.scene.date));
+}

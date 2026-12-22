@@ -11,7 +11,10 @@
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
 </head>
 <body>
-  <main id="stage"><div id="map" aria-label="Map. Click to choose a site."></div></main>
+  <main id="stage">
+    <div id="map" aria-label="Map. Click to choose a site."></div>
+    <p id="status" role="status" hidden></p>
+  </main>
   <aside id="panel" aria-label="Site report">
     <header>
       <h1><img src="./icon.svg" alt="" width="28" height="28" />GeoMata</h1>
@@ -25,16 +28,19 @@
     <div id="results" aria-live="polite"></div>
     <fieldset id="sizes"><legend>Site size</legend></fieldset>
     <section id="site" hidden>
-      <h2 id="site-title">Selected site</h2>
+      <div id="image"></div>
+      <label class="field" for="date">Find an image near<input id="date" type="date" /></label>
+      <details id="others" hidden><summary>Choose another image</summary><div id="other-list"></div></details>
+      <h2>Selected site</h2>
       <dl id="facts"></dl>
       <button id="share" type="button">Copy link</button>
-      <p class="note">Satellite images arrive in the next update.</p>
     </section>
     <section id="intro">
       <h2>Tap the map, or try a place</h2>
       <ul id="examples"></ul>
     </section>
     <footer>
+      <p>Satellite images: Copernicus Sentinel-2, processed by ESA, hosted by Element 84 on AWS. Contains modified Copernicus Sentinel data.</p>
       <p>Street map: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>, © OpenMapTiles. Map data and place search: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.</p>
       <p><a href="https://github.com/aldinorizaldy/GeoMata" target="_blank" rel="noopener">Source code</a></p>
     </footer>

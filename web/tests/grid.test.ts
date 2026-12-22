@@ -66,9 +66,14 @@ describe('typed coordinates', () => {
 });
 
 describe('link', () => {
-  it('round-trips a site', () => expect(fromHash(toHash({ lat: -0.982, lon: 116.685, size: 5000 }))).toEqual({ lat: -0.982, lon: 116.685, size: 5000 }));
-  it('falls back on odd sizes and ignores other links', () => {
-    expect(fromHash('#at=1,2&km=7')?.size).toBe(2000);
+  const aoi = { lat: -0.982, lon: 116.685, size: 5000 };
+  it('round-trips a site, date and image', () => {
+    const v = { aoi, date: '2026-04-21', image: 'S2B_50MMD_20260421_0_L2A' };
+    expect(fromHash(toHash(v))).toEqual(v);
+  });
+  it('falls back on odd values and ignores other links', () => {
+    const v = fromHash('#at=1,2&km=7&date=2099-01-01&image=<b>')!;
+    expect(v.aoi.size).toBe(2000); expect(v.date <= '2090').toBe(true); expect(v.image).toBeUndefined();
     expect(fromHash('#about')).toBeNull();
   });
 });

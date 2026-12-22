@@ -19,4 +19,20 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 | What | Source |
 |---|---|
 | Street map | OpenFreeMap, OpenMapTiles, OpenStreetMap contributors |
+| Satellite images | Copernicus Sentinel-2 L2A, 10 m, `sentinel-cogs` bucket on AWS (Element 84) |
 | Place search | OpenStreetMap Nominatim, one request per search |
+
+## How an image is chosen
+
+- **Cloud** is judged over the site itself with ESA's scene classification (SCL), not over the whole
+  110 km scene. The nearest good image to the date wins. After 45 days either side, the search widens
+  to 180 days, starting with the scenes that have the least cloud overall.
+- **Haze:** SCL misses thin haze. Plants are dark in blue light, so if even the darkest plant pixels
+  reflect over 5% in B02, the image is avoided, and flagged when picked by hand.
+- **Brightness shift:** ESA added 1000 to pixel values from baseline 04.00 (2022). Most files have it
+  removed. When a file says otherwise, the darkest 1% of B02, B04 and B11 decide: just above 1000 in
+  all three means the shift is there, lower in any band means it is not. Bright desert or ice can fit
+  neither. Such images are avoided, and flagged when picked by hand.
+- **Zone edges:** a place near a UTM zone edge can be stored under the neighbouring zone (Siak is under
+  47, not 48), so both are tried.
+- Sites of 10 km use 20 m pixels to keep the download small.
