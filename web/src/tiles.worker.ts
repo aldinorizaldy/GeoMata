@@ -1,16 +1,31 @@
 /** Makes the pieces of the draggable satellite photo, away from the page so that dragging stays smooth. */
 import { keepUpTo, openCog, readWindow } from './lib/blocks';
-import { isSouth } from './lib/grid';
+import { isSouth, makeGrid } from './lib/grid';
 import { stretchFor, type Stretch } from './lib/indices';
 import { boxAround, boxOf, inside, latOf, levelFor, lonOf, mesh, metresPerPixel, needed, squaresFor, type Box, type Ring } from './lib/mosaic';
-import { listScenes, maskFrom, pixelShift, sceneMeta, type SceneMeta } from './lib/scenes';
+import { daysBetween, findClear, findClearer, hints, listScenes, maskFrom, pixelShift, resolveTile, sceneMeta, shareOf, spanAround, type SceneMeta } from './lib/scenes';
 
 export type Ask =
   | { type: 'start'; memory: number }
-  | { type: 'place'; key: string; date: string; lon: number; lat: number; /** Metres per pixel of the coarse photo, which also sets the brightness. */ res: number }
+  | { type: 'place'; key: string; date: string; lon: number; lat: number; /** Metres per pixel of the coarse photo, which also sets the brightness. */ res: number; /** The satellite to prefer, when known. */ first?: string }
   | { type: 'tile'; id: number; key: string; coarse: boolean; /** Pixels along one side. Fewer means coarser data. */ size: number; z: number; x: number; y: number }
-  | { type: 'stop'; id: number };
-export type Answer = { type: 'tile'; id: number; image?: ImageBitmap; error?: string } | { type: 'bytes'; bytes: number };
+  | { type: 'stop'; id: number }
+  | ({ type: 'ask'; id: number } & Question);
+export type Question =
+  /** How the middle of the screen looks on a day. */
+  | { what: 'here'; date: string; lon: number; lat: number; size: number }
+  /** Days with an image over a point, between two dates. */
+  | { what: 'days'; from: string; to: string; lon: number; lat: number }
+  | { what: 'nearest'; date: string; today: string; lon: number; lat: number }
+  /** The clearest image near a date. With `above`, one that shows clearly more than that share, even if further away. */
+  | { what: 'find'; date: string; today: string; lon: number; lat: number; above?: number };
+export interface Replies {
+  here: { covered: boolean; clear: number };
+  days: string[];
+  nearest: string | null;
+  find: { date: string; platform: string; clear: number } | 'no images' | null;
+}
+export type Answer = { type: 'tile'; id: number; image?: ImageBitmap; error?: string } | { type: 'bytes'; bytes: number } | { type: 'reply'; id: number; value?: unknown; error?: string } | { type: 'cloudy'; id: number };
 
 const send = (a: Answer, move: Transferable[] = []) => (self as unknown as Worker).postMessage(a, move);
 
@@ -119,9 +134,9 @@ async function read(box: Box, n: number, date: string, bands: string[], first: s
 }
 
 /** Sets the brightness by the middle 10 km, once for a place and date. */
-function lookFor(date: string, lon: number, lat: number, res: number): Look {
+function lookFor(date: string, lon: number, lat: number, res: number, wish = ''): Look {
   // The square under the place comes first, and there the satellite that covers most of it.
-  const first = filesFor(boxAround(lon, lat, 100), date, '', [...BANDS, 'SCL']).then((f) => f[0]?.scene.platform ?? '');
+  const first = filesFor(boxAround(lon, lat, 100), date, '', [...BANDS, 'SCL']).then((f) => (f.some((x) => x.scene.platform === wish) ? wish : f[0]?.scene.platform ?? ''));
   const stretch = first.then(async (f) => {
     const { data } = await read(boxAround(lon, lat, 10_000), Math.round(10_000 / res), date, [...BANDS, 'SCL'], f, new AbortController().signal);
     const [r, g, b] = data.map((d) => Float32Array.from(d, (v) => (v ? v / 10_000 : NaN)));
@@ -139,13 +154,50 @@ async function paint(look: Look, box: Box, size: number, signal: AbortSignal): P
   return createImageBitmap(img);
 }
 
+/** Days with ground in the image at a point. Reads only the start of each scene file. */
+async function daysAt(lon: number, lat: number, from: string, to: string): Promise<string[]> {
+  if (from > to) return [];
+  const lists = await Promise.all(squaresFor(boxAround(lon, lat, 100)).map((t) => listScenes(t, from, to)));
+  const found = await Promise.all((await hints(lists.flat())).map(async (h) => (inside(h.outline ?? (await sceneMeta(h.scene))?.outline, lon, lat) ? h.scene.date : '')));
+  return [...new Set(found.filter(Boolean))].sort();
+}
+
+async function answer(q: Question, signal: AbortSignal, cloudy: () => void): Promise<Replies[keyof Replies]> {
+  const { lon, lat } = q;
+  if (q.what === 'days') return daysAt(lon, lat, q.from, q.to);
+  if (q.what === 'nearest') {
+    for (const days of [12, 60]) {
+      const all = await daysAt(lon, lat, ...spanAround(q.date, days, q.today));
+      if (all.length) return all.sort((a, b) => daysBetween(a, q.date) - daysBetween(b, q.date))[0];
+    }
+    return null;
+  }
+  if (q.what === 'here') {
+    const point = boxAround(lon, lat, 100), files = await filesFor(point, q.date, '', []);
+    if (!files.some((f) => inside(f.outline, lon, lat))) return { covered: false, clear: 0 };
+    const { data: [scl] } = await read(boxAround(lon, lat, q.size), 100, q.date, ['SCL'], '', signal);
+    const known = scl.filter((v) => v > 0);
+    return { covered: true, clear: known.length ? shareOf(maskFrom(known)) : 0 };
+  }
+  const aoi = { lon, lat, size: 10_000 }, tile = await resolveTile(aoi);
+  if (!tile) return 'no images';
+  const grid = makeGrid(aoi, tile, 20), stale = () => signal.aborted;
+  const look = q.above === undefined ? await findClear(tile, grid, q.date, q.today, stale, cloudy) : await findClearer(tile, grid, q.date, q.today, q.above, stale);
+  return look && look.clear >= 0.05 ? { date: look.scene.date, platform: look.scene.platform, clear: look.clear } : null;
+}
+
 const running = new Map<number, AbortController>();
 const coarse = new Set<Promise<unknown>>();
 
 self.onmessage = async ({ data: m }: MessageEvent<Ask>) => {
   if (m.type === 'start') keepUpTo(m.memory);
-  if (m.type === 'place') { const l = lookFor(m.date, m.lon, m.lat, m.res); l.stretch.catch(() => {}); looks.clear(); looks.set(m.key, l); }
+  if (m.type === 'place') { const l = lookFor(m.date, m.lon, m.lat, m.res, m.first); l.stretch.catch(() => {}); looks.clear(); looks.set(m.key, l); }
   if (m.type === 'stop') running.get(m.id)?.abort();
+  if (m.type === 'ask') {
+    const stop = new AbortController();
+    running.set(m.id, stop);
+    try { send({ type: 'reply', id: m.id, value: await answer(m, stop.signal, () => send({ type: 'cloudy', id: m.id })) }); } catch (e) { send({ type: 'reply', id: m.id, error: String(e) }); } finally { running.delete(m.id); }
+  }
   if (m.type !== 'tile') return;
   const stop = new AbortController();
   running.set(m.id, stop);

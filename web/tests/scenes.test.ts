@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { spread } from '../src/lib/raster';
 import { isHazy, normDiff, paintRgb, stats, stretchFor } from '../src/lib/indices';
-import { bestPerDay, isGood, isHidden, isHiddenOrSnow, maskFrom, monthsBetween, parsePrefixes, parseScene, rate, cloudIn, sceneById, shiftFrom, withSnow, type Look } from '../src/lib/scenes';
+import { bestPerDay, isGood, isHidden, isHiddenOrSnow, maskFrom, monthsBetween, parsePrefixes, parseScene, rate, cloudIn, sceneById, shiftFrom, withSnow, type Look, outlineIn, spanAround } from '../src/lib/scenes';
 
 const p = 'sentinel-s2-l2a-cogs/48/M/XU/2024/8/S2B_48MXU_20240811_1_L2A/';
 const look = (id: string, date: string, clear: number, more: Partial<Look> = {}): Look =>
@@ -92,5 +92,15 @@ describe('numbers and colour', () => {
     const b = [NaN, 0.1].map((v) => v), band = Float32Array.from(b);
     const px = paintRgb([band, band, band], stretchFor([band, band, band], Uint8Array.of(0, 1)));
     expect([px[3], px[7]]).toEqual([0, 255]);
+  });
+});
+
+describe('scene file starts', () => {
+  const poly = '{"type":"Polygon","coordinates":[[[110.1,-7.2],[110.0,-8.1],[110.3,-7.2],[110.1,-7.2]]]}';
+  it('reads the outline', () => expect(outlineIn(`{"id":"x","geometry": ${poly},"bbox":[1,2]`)).toEqual([[[110.1, -7.2], [110, -8.1], [110.3, -7.2], [110.1, -7.2]]]));
+  it('gives nothing when the outline is cut off', () => expect(outlineIn(`{"geometry":${poly.slice(0, 60)}`)).toBeUndefined());
+  it('looks around a date but never past today', () => {
+    expect(spanAround('2026-08-14', 12, '2026-12-22')).toEqual(['2026-08-02', '2026-08-26']);
+    expect(spanAround('2026-12-20', 45, '2026-12-22')).toEqual(['2026-11-05', '2026-12-22']);
   });
 });

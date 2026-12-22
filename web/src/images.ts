@@ -3,11 +3,11 @@ import { $, el, note } from './dom';
 import { candidateTiles, makeGrid, withRes, type Grid, type MgrsTile } from './lib/grid';
 import { longDate, percent } from './format';
 import type { Layers } from './layers';
-import { bestPerDay, expect, hints, isGood, isoDay, listScenes, lookAt, lookRes, maskFrom, pickFar, pickScene, readBand, rate, readClasses, resolveTile, sceneById, type Look, type Scene } from './lib/scenes';
+import { bestPerDay, expect, findClear, listScenes, lookAt, lookRes, maskFrom, NEAR, readBand, readClasses, resolveTile, sceneById, spanAround, type Look, type Scene } from './lib/scenes';
 import { today, type View } from './link';
 import type { MapView } from './map';
 
-const NEAR = 45, FAR = 180, SHOWN = 0.5;
+const SHOWN = 0.5;
 
 export class Images {
   private run = 0;
@@ -34,7 +34,7 @@ export class Images {
     this.say('Finding a clear image…');
     try {
       // Start on the most likely tile while the archive confirms it.
-      void listScenes(candidateTiles(aoi)[0], ...this.span(NEAR)).catch(() => {});
+      void listScenes(candidateTiles(aoi)[0], ...spanAround(date, NEAR, today())).catch(() => {});
       const tile = await resolveTile(aoi);
       if (stale()) return;
       if (!tile) { this.layers.begin(); return this.fail('No satellite images here. Sentinel-2 covers land and coasts, not open ocean.'); }
@@ -109,19 +109,8 @@ export class Images {
     return { scene, grid, rgb, classes, mask: maskFrom(classes), hazy, sharp: grid === this.grid };
   }
 
-  private span(days: number, date = this.date): [string, string] {
-    const at = Date.parse(date), to = isoDay(at + days * 864e5);
-    return [isoDay(at - days * 864e5), to > today() ? today() : to];
-  }
-
-  private async search(date: string, stale: () => boolean): Promise<Look | null> {
-    const wide = () => listScenes(this.tile!, ...this.span(FAR, date));
-    // A first group without a good image often means a wider search, so get that ready.
-    const onCloudy = () => { this.say('Cloudy near this date. Looking further…'); void wide().then(hints).catch(() => {}); };
-    const near = await pickScene(await listScenes(this.tile!, ...this.span(NEAR, date)), this.grid!, date, stale, onCloudy);
-    if (stale() || (near && isGood(near, 0.8))) return near;
-    const far = await pickFar(await wide(), this.grid!, date, stale);
-    return far && near && rate(near, date) > rate(far, date) ? near : far ?? near;
+  private search(date: string, stale: () => boolean): Promise<Look | null> {
+    return findClear(this.tile!, this.grid!, date, today(), stale, () => this.say('Cloudy near this date. Looking further…'));
   }
 
   private async show(look: Look, stale: () => boolean) {
@@ -165,7 +154,7 @@ export class Images {
     box.replaceChildren(note('Checking images over your site…'));
     const looks: Look[] = [look];
     try {
-      const queue: Scene[] = (await listScenes(tile, ...this.span(NEAR))).filter((s) => s.id !== look.scene.id).reverse();
+      const queue: Scene[] = (await listScenes(tile, ...spanAround(this.date, NEAR, today()))).filter((s) => s.id !== look.scene.id).reverse();
       const total = queue.length;
       let done = 0, all = false;
       const render = () => {

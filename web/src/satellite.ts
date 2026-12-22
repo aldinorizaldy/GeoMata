@@ -1,7 +1,7 @@
 /** The draggable satellite photo as a map layer: a coarse one first, with the sharp one over it. */
 import { addProtocol, setMaxParallelImageRequests, type Map as GlMap, type RasterTileSource } from 'maplibre-gl';
 import { boxOf, metresPerPixel, yOf } from './lib/mosaic';
-import type { Answer, Ask } from './tiles.worker';
+import type { Answer, Ask, Question, Replies } from './tiles.worker';
 
 /** Farther out than this, about 150 m per pixel at the equator, one screen needs too many images. */
 export const MIN_ZOOM = 9;
@@ -13,6 +13,7 @@ const COARSE = 64;
 export class Satellite {
   private worker = new Worker(new URL('./tiles.worker.ts', import.meta.url), { type: 'module' });
   private waiting = new Map<number, { ok: (i: ImageBitmap) => void; no: (e: Error) => void }>();
+  private questions = new Map<number, { ok: (v: never) => void; no: (e: Error) => void; cloudy?: () => void }>();
   private count = 0;
   private places = 0;
   bytes = 0;
@@ -23,6 +24,13 @@ export class Satellite {
     this.ask({ type: 'start', memory });
     this.worker.onmessage = ({ data: a }: MessageEvent<Answer>) => {
       if (a.type === 'bytes') { this.bytes = a.bytes; return; }
+      if (a.type === 'cloudy') { this.questions.get(a.id)?.cloudy?.(); return; }
+      if (a.type === 'reply') {
+        const q = this.questions.get(a.id);
+        this.questions.delete(a.id);
+        if (a.error) q?.no(new Error(a.error)); else q?.ok(a.value as never);
+        return;
+      }
       const w = this.waiting.get(a.id);
       this.waiting.delete(a.id);
       if (a.image) { if (w) w.ok(a.image); else a.image.close(); } else w?.no(new Error(a.error));
@@ -41,15 +49,27 @@ export class Satellite {
 
   private ask(a: Ask) { this.worker.postMessage(a); }
 
+  /** Asks about images without showing one. Aborting `signal` drops the question. */
+  question<Q extends Question>(q: Q, signal?: AbortSignal, cloudy?: () => void): Promise<Replies[Q['what']]> {
+    const id = ++this.count;
+    return new Promise((ok, no) => {
+      this.questions.set(id, { ok, no, cloudy });
+      signal?.addEventListener('abort', () => { if (this.questions.delete(id)) { this.ask({ type: 'stop', id }); no(new DOMException('No longer needed', 'AbortError')); } });
+      this.ask({ type: 'ask', id, ...q });
+    });
+  }
+
+  hide() { for (const id of ['coarse', 'sharp']) if (this.map.getLayer(id)) this.map.setLayoutProperty(id, 'visibility', 'none'); }
+
   /** Shows one day. The brightness is set by the ground around this point and then stays. */
-  show(date: string, lon: number, lat: number) {
+  show(date: string, lon: number, lat: number, first?: string) {
     const key = `p${++this.places}`, { map } = this;
     const z = Math.min(DEEPEST, Math.max(WIDEST + 1, Math.round(map.getZoom() + 1))) - 1;
-    this.ask({ type: 'place', key, date, lon, lat, res: Math.min(250, metresPerPixel(boxOf(z, 0, Math.floor(yOf(lat) * 2 ** z)), COARSE)) });
+    this.ask({ type: 'place', key, date, lon, lat, res: Math.min(250, metresPerPixel(boxOf(z, 0, Math.floor(yOf(lat) * 2 ** z)), COARSE)), first });
     // The coarse photo has pixels eight times larger. Its pieces stay small, so it loads nothing far off screen.
     for (const { id, on, pixels, deepest } of [{ id: 'coarse', on: 512, pixels: COARSE, deepest: DEEPEST - 1 }, { id: 'sharp', on: 256, pixels: 256, deepest: DEEPEST }]) {
       const tiles = [`photo://${key}/${pixels}/{z}/{x}/{y}`], s = map.getSource(id) as RasterTileSource | undefined;
-      if (s) { s.setTiles(tiles); continue; }
+      if (s) { s.setTiles(tiles); map.setLayoutProperty(id, 'visibility', 'visible'); continue; }
       map.addSource(id, { type: 'raster', tiles, tileSize: on, minzoom: WIDEST, maxzoom: deepest });
       map.addLayer({ id, type: 'raster', source: id, minzoom: MIN_ZOOM, paint: { 'raster-fade-duration': id === 'sharp' ? 150 : 0 } });
     }
