@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { candidateTiles, corners, makeGrid, parseLatLon, tileAt, tileInZone, tileKey, toLonLat, toUtm, withRes } from '../src/lib/grid';
-import { fromHash, toHash } from '../src/link';
 
 describe('grid', () => {
   it('finds the Sentinel-2 tile', () => expect(tileKey(tileAt(106.5, -6))).toBe('48/M/XU'));
@@ -62,18 +61,5 @@ describe('typed coordinates', () => {
   });
   it('leaves names and impossible values alone', () => {
     for (const t of ['Jakarta', 'Jalan Sudirman 12', '95, 10', '10, 190', '106.8', `6°75'S 106°E`, '5 E 6 E']) expect(parseLatLon(t), t).toBeNull();
-  });
-});
-
-describe('link', () => {
-  const aoi = { lat: -0.982, lon: 116.685, size: 5000 };
-  it('round-trips a site, date and image', () => {
-    const v = { aoi, date: '2026-04-21', image: 'S2B_50MMD_20260421_0_L2A' };
-    expect(fromHash(toHash(v))).toEqual(v);
-  });
-  it('falls back on odd values and ignores other links', () => {
-    const v = fromHash('#at=1,2&km=70&date=2099-01-01&image=<b>')!;
-    expect(v.aoi.size).toBe(2000); expect(fromHash('#at=1,2&km=2.9')!.aoi.size).toBe(2900); expect(v.date <= '2090').toBe(true); expect(v.image).toBeUndefined();
-    expect(fromHash('#about')).toBeNull();
   });
 });

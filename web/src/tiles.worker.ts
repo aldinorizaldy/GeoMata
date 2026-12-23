@@ -28,7 +28,7 @@ export type Question =
   | { what: 'days'; from: string; to: string; lon: number; lat: number }
   | { what: 'nearest'; date: string; today: string; lon: number; lat: number }
   /** The clearest image near a date. With `above`, one that shows clearly more than that share, even if further away. */
-  | { what: 'find'; date: string; today: string; lon: number; lat: number; above?: number }
+  | { what: 'find'; date: string; today: string; lon: number; lat: number; above?: number; /** Metres across the area to judge, 10 km unless told. */ size?: number }
   /** Lowest and highest ground in view. */
   | { what: 'heights'; west: number; south: number; east: number; north: number }
   /** Years with land cover here. */
@@ -303,7 +303,7 @@ async function answer(q: Question, signal: AbortSignal, cloudy: () => void): Pro
     const known = scl.filter((v) => v > 0);
     return { covered: true, clear: known.length ? shareOf(maskFrom(known)) : 0 };
   }
-  const aoi = { lon, lat, size: 10_000 }, tile = await resolveTile(aoi);
+  const aoi = { lon, lat, size: q.size ?? 10_000 }, tile = await resolveTile(aoi);
   if (!tile) return 'no images';
   const grid = makeGrid(aoi, tile, 20), stale = () => signal.aborted;
   const look = q.above === undefined ? await findClear(tile, grid, q.date, q.today, stale, cloudy) : await findClearer(tile, grid, q.date, q.today, q.above, stale);

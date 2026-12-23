@@ -44,14 +44,11 @@ export class SiteData {
   /** What could not be loaded. */
   readonly failed = new Set<'terrain' | 'cover'>();
   private changed?: { key: unknown[]; delta: Float32Array };
-  protected year = 0;
-
-  /** Called after every change. */
-  protected render() {}
+  private year = 0;
 
   constructor(private onData: () => void) {}
 
-  select(id: LayerId) { this.id = id; this.render(); }
+  select(id: LayerId) { this.id = id; }
 
   /** Forgets the image, and the ground data too when the site moved. */
   begin(grid?: Grid) {
@@ -62,13 +59,12 @@ export class SiteData {
       this.terrain = undefined; this.years = []; this.year = 0; this.cover.clear(); this.failed.clear();
       if (grid) { void this.loadTerrain(grid); void this.loadCover(grid); }
     }
-    this.render();
     this.onData();
   }
 
   setPhoto(photo: Photo) {
     this.now = { photo, failed: new Set() };
-    this.render(); this.onData();
+    this.onData();
     if (photo.sharp) void this.loadBand(this.now, 'nir');
   }
 
@@ -78,7 +74,7 @@ export class SiteData {
     this.comparing = !!photo;
     if (this.then) void this.loadBand(this.then, 'nir');
     else if (this.id === 'change') this.select('photo');
-    this.render(); this.onData();
+    this.onData();
   }
 
   private async loadBand(shot: Shot, band: 'nir' | 'swir') {
@@ -88,7 +84,7 @@ export class SiteData {
       if (band === 'nir') shot.photo = { ...shot.photo, classes: withSnow(shot.photo.classes, shot.photo.rgb[2], shot.photo.rgb[0], v) };
       shot[band] = v;
     } catch { shot.failed.add(band); }
-    if (shot === this.now || shot === this.then) { this.render(); this.onData(); }
+    if (shot === this.now || shot === this.then) { this.onData(); }
   }
 
   /** Both images, earlier first, once both are at full detail. */
@@ -130,7 +126,7 @@ export class SiteData {
     try { t = await readTerrain(grid); } catch (e) { console.warn(e); }
     if (this.grid !== grid) return;
     if (t) this.terrain = t; else this.failed.add('terrain');
-    this.render(); this.onData();
+    this.onData();
   }
 
   /** The first and last year, which the numbers compare. Others load when chosen. */
@@ -146,7 +142,7 @@ export class SiteData {
       if (this.grid !== grid) return;
       console.warn(e);
       this.failed.add('cover');
-      this.render(); this.onData();
+      this.onData();
     }
   }
 
@@ -154,15 +150,14 @@ export class SiteData {
     const v = await readLandcover(grid, year);
     if (this.grid !== grid) return;
     this.cover.set(year, v);
-    this.render(); this.onData();
+    this.onData();
   }
 
   chooseYear(year: number) {
     const { grid } = this;
     this.year = year;
-    this.render();
     if (this.cover.has(year) || !grid) return;
-    void this.loadYear(grid, year).catch(() => { if (this.grid === grid) { this.failed.add('cover'); this.render(); } });
+    void this.loadYear(grid, year).catch(() => { if (this.grid === grid) { this.failed.add('cover'); } });
   }
 
   private heights(): ix.Ramp {

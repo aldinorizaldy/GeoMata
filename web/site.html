@@ -2,81 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#ffffff" />
-  <title>GeoMata: free satellite site reports</title>
-  <meta name="description" content="Pick any place on Earth and see what is on the land and how it has changed, from open satellite data. Free, no account." />
-  <meta property="og:title" content="GeoMata: free satellite site reports" />
-  <meta property="og:description" content="Pick any place on Earth and see what is on the land and how it has changed." />
-  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <meta name="robots" content="noindex" />
+  <title>GeoMata</title>
+  <script>location.replace('./' + location.hash);</script>
 </head>
-<body>
-  <main id="stage">
-    <div id="view">
-      <div id="map" aria-label="Map. Click to choose a site."></div>
-      <nav id="layers" aria-label="Map layers" hidden></nav>
-      <div id="swipe" role="slider" tabindex="0" aria-label="Slide between the two dates" aria-valuemin="0" aria-valuemax="100" hidden><span id="tag-a"></span><i></i><span id="tag-b"></span></div>
-      <p id="status" role="status" hidden></p>
-    </div>
-    <div id="legend" hidden></div>
-  </main>
-  <aside id="panel" aria-label="Site report">
-    <header>
-      <h1><img src="./icon.svg" alt="" width="28" height="28" />GeoMata</h1>
-      <p><a href="./">Back to the map</a></p>
-      <p id="tagline">See what is on the land, anywhere on Earth. Free, no account.</p>
-    </header>
-    <form id="search" role="search">
-      <label class="sr" for="q">Place name or coordinates</label>
-      <input id="q" type="search" placeholder="Place or coordinates" autocomplete="off" enterkeyhint="search" />
-      <button class="main">Search</button>
-    </form>
-    <div id="results" aria-live="polite"></div>
-    <fieldset id="sizes"><legend>Site size</legend></fieldset>
-    <section id="site" hidden>
-      <div id="image"></div>
-      <label class="field" for="date">Find an image near<input id="date" type="date" /></label>
-      <details id="others" hidden><summary>Choose another image</summary><div id="other-list"></div></details>
-      <section id="compare" hidden>
-        <h2>Compare with an earlier image</h2>
-        <div id="years"></div>
-        <label class="field" for="cdate">Or pick a date<input id="cdate" type="date" /></label>
-        <div id="compare-info" aria-live="polite"></div>
-        <button id="stop" type="button" hidden>Stop comparing</button>
-      </section>
-      <section id="trend" hidden>
-        <h2>Vegetation over time</h2>
-        <div id="spans"></div>
-        <div id="trend-chart" aria-live="off"></div>
-      </section>
-      <div id="report"></div>
-      <h2>Selected site</h2>
-      <dl id="facts"></dl>
-      <section id="save">
-        <h2>Save and share</h2>
-        <label class="field" for="name">Site name, optional<input id="name" type="text" maxlength="80" autocomplete="off" enterkeyhint="done" /></label>
-        <div id="save-buttons">
-          <button id="save-pdf" type="button">PDF report</button>
-          <button id="save-image" type="button">Save image</button>
-          <button id="save-csv" type="button">Numbers (CSV)</button>
-          <button id="share" type="button">Copy link</button>
-        </div>
-        <p id="save-note" class="note" aria-live="polite"></p>
-      </section>
-    </section>
-    <section id="intro">
-      <h2>Tap the map, or try a place</h2>
-      <ul id="examples"></ul>
-    </section>
-    <footer>
-      <p>Satellite images: Copernicus Sentinel-2, processed by ESA, hosted by Element 84 on AWS. Contains modified Copernicus Sentinel data.</p>
-      <p>Land cover: Impact Observatory, Microsoft and Esri, 10 m, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>. Elevation: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Terrain Tiles</a> on AWS, from SRTM and others.</p>
-      <p>Good for a first look. It does not replace a field survey or a legal boundary check.</p>
-      <p>Street map: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>, © OpenMapTiles. Map data and place search: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.</p>
-      <p><a href="https://github.com/aldinorizaldy/GeoMata" target="_blank" rel="noopener">Source code</a></p>
-    </footer>
-  </aside>
-  <div id="print"></div>
-  <script type="module" src="./src/main.ts"></script>
-</body>
+<body><a href="./">Open GeoMata</a></body>
 </html>

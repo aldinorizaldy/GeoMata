@@ -5,19 +5,20 @@ import { longDate } from './format';
 import { fileName, toCsv, type Row } from './lib/csv';
 import { LAYERS, type SiteData } from './data';
 import { rows } from './report';
-import { today, type View } from './link';
+import type { Aoi } from './lib/grid';
+import { today } from './link';
 import type { TrendPanel } from './trend-panel';
 
 const CREDITS = 'Contains modified Copernicus Sentinel data, processed by ESA, hosted by Element 84 on AWS. Land cover: Impact Observatory, Microsoft and Esri, CC BY 4.0. Elevation: Terrain Tiles on AWS, from SRTM and others.';
 const CAUTION = 'Good for a first look. It does not replace a field survey or a legal boundary check.';
 
-const coords = (v: View) => `${Math.abs(v.aoi.lat).toFixed(5)}° ${v.aoi.lat < 0 ? 'S' : 'N'}, ${Math.abs(v.aoi.lon).toFixed(5)}° ${v.aoi.lon < 0 ? 'W' : 'E'}`;
-const km = (v: View) => `${v.aoi.size / 1000} × ${v.aoi.size / 1000} km, ${(v.aoi.size ** 2 / 10_000).toLocaleString('en')} ha`;
+const coords = (v: Aoi) => `${Math.abs(v.lat).toFixed(5)}° ${v.lat < 0 ? 'S' : 'N'}, ${Math.abs(v.lon).toFixed(5)}° ${v.lon < 0 ? 'W' : 'E'}`;
+const km = (v: Aoi) => `${v.size / 1000} × ${v.size / 1000} km, ${(v.size ** 2 / 10_000).toLocaleString('en')} ha`;
 
 export class Save {
   private built = false;
 
-  constructor(private layers: SiteData, private trend: TrendPanel, private site: () => View | null, private link: () => string = () => location.href) {
+  constructor(private layers: SiteData, private trend: TrendPanel, private site: () => Aoi | null, private link: () => string) {
     $('save-image').onclick = () => void this.run(() => this.image());
     $('save-csv').onclick = () => void this.run(() => this.csv());
     $('save-pdf').onclick = () => void this.run(() => this.pdf());
@@ -79,9 +80,9 @@ export class Save {
     const v = this.site()!, { now, then } = this.layers;
     const about: Row[] = [
       ...(this.name ? [{ section: 'Site', item: 'Name', value: this.name }] : []),
-      { section: 'Site', item: 'Centre latitude', value: v.aoi.lat, unit: 'degrees' },
-      { section: 'Site', item: 'Centre longitude', value: v.aoi.lon, unit: 'degrees' },
-      { section: 'Site', item: 'Area', value: v.aoi.size ** 2 / 10_000, unit: 'ha' },
+      { section: 'Site', item: 'Centre latitude', value: v.lat, unit: 'degrees' },
+      { section: 'Site', item: 'Centre longitude', value: v.lon, unit: 'degrees' },
+      { section: 'Site', item: 'Area', value: v.size ** 2 / 10_000, unit: 'ha' },
       ...[now, then].filter((s) => !!s).map((s): Row => ({ section: 'Site', item: 'Satellite image', date: s.photo.scene.date, value: s.photo.scene.id })),
       ...[now, then].filter((s) => s?.photo.hazy).map((s): Row => ({ section: 'Site', item: 'Warning', date: s!.photo.scene.date, value: 'Hazy image, vegetation numbers are not reliable' })),
     ];

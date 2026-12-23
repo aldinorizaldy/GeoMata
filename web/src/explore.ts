@@ -7,31 +7,36 @@ import { EXAMPLES } from './examples';
 import { longDate, percent, shortDate } from './format';
 import { swatch, LAYERS } from './data';
 import { differentSeasons, yearsBefore } from './lib/change';
-import { MAX_LAT, parseLatLon, type Aoi } from './lib/grid';
+import { MAX_LAT, type Aoi } from './lib/grid';
 import { cssRamp, RAMPS } from './lib/indices';
 import { CLASSES } from './lib/landcover';
 import { isoDay } from './lib/scenes';
-import { FIRST_DAY, isDay, LAYER_IDS, toHash, today } from './link';
+import { FIRST_DAY, fromHash, isDay, toHash, today, type Dated } from './link';
 import { addStreets, BLANK } from './map';
 import type { Area } from './area';
 import { Engine, MIN_ZOOM, Satellite } from './satellite';
 import { bindSearch } from './search';
 import type { MapLayer } from './tiles.worker';
 
-interface Place { name?: string; lat: number; lon: number; zoom: number; /** Opens this very day. Without it, the clearest is found. */ date?: string; compare?: string; layer?: MapLayer; /** The report box to open with. */ box?: Aoi }
+interface Place {
+  name?: string; lat: number; lon: number; zoom: number;
+  /** Opens this very day. Without it, the clearest near `near`, or near the last date asked for, is found. */
+  date?: string; near?: string;
+  compare?: string; compareNear?: string;
+  layer?: MapLayer; year?: number;
+  /** The report box to open with. */
+  box?: Aoi;
+}
 const CLOSE = 12;
 const PLACES: Place[] = EXAMPLES.map((x) => ({ name: x.name.split(',')[0], lat: x.lat, lon: x.lon, zoom: CLOSE, date: x.date, compare: x.compare, layer: x.layer }));
 const OPENING = PLACES.find((p) => p.name === 'Nusantara')!;
 
-/** "#at=-0.98,116.68&zoom=13&date=2026-04-21&compare=2019-02-27&layer=ndvi" opens a place. Without a date it finds the clearest. */
-function fromHash(): Place | null {
-  const p = new URLSearchParams(location.hash.slice(1)), at = parseLatLon(p.get('at') ?? ''), day = (k: string) => { const d = p.get(k); return isDay(d) ? d : undefined; };
-  const [, blat, blon, bkm] = /^(-?[\d.]+),(-?[\d.]+),([\d.]+)$/.exec(p.get('box') ?? '') ?? [], spot = parseLatLon(`${blat},${blon}`), size = Number(bkm) * 1000;
-  const box = spot && size >= 1000 && size <= 10_000 ? { ...spot, size } : undefined;
-  return at ? { box, ...at, zoom: Number(p.get('zoom')) || CLOSE, date: day('date'), compare: day('date') && day('compare'), layer: LAYER_IDS.find((l) => l === p.get('layer')) } : null;
-}
+const linkedPlace = (): Place | null => {
+  const v = fromHash(location.hash);
+  return v && { ...v, date: v.now.day, near: v.now.near, compare: v.then?.day, compareNear: v.then?.near };
+};
 
-const linked = fromHash(), start = linked ?? OPENING, phone = innerWidth <= 760;
+const linked = linkedPlace(), start = linked ?? OPENING, phone = innerWidth <= 760;
 const still = { maxZoom: 18, dragRotate: false, pitchWithRotate: false, touchPitch: false, attributionControl: false as const, maxTileCacheSize: phone ? 40 : 150 };
 const map = new GlMap({ container: 'map', style: BLANK, center: [start.lon, start.lat], zoom: start.zoom, ...still });
 map.touchZoomRotate.disableRotation();
@@ -107,6 +112,8 @@ async function draw() {
   drawing?.abort();
   const stop = drawing = new AbortController(), l = layer;
   drawn = false;
+  // What was finished before is not what loads now.
+  coarse = sharp = 0;
   base.hide(); over?.photo.hide();
   placeSlider();
   if (!searching) say();
@@ -145,7 +152,7 @@ function legend(text = '') {
     const pick = document.createElement('select');
     pick.setAttribute('aria-label', 'Land cover year');
     pick.append(...[...years].reverse().map((y) => new Option(String(y), String(y), false, y === year)));
-    pick.onchange = () => { year = Number(pick.value); begin('New map'); void draw(); area?.sync(); };
+    pick.onchange = () => { year = Number(pick.value); begin('New map'); void draw(); area?.sync(); remember(); };
     box.replaceChildren(pick, el('ul', {}, ...CLASSES.filter((c) => base.seen.has(c.id)).map((c) => el('li', {}, swatch(c.color), c.name))));
     return;
   }
@@ -191,7 +198,8 @@ const drawTimes = () => { if (timing) $('speed').replaceChildren(...Object.entri
 function settle() { ready = performance.now() + 100; setTimeout(() => map.triggerRepaint(), 120); }
 function measure() {
   const t = performance.now();
-  if (sharp || !drawn || t < ready || map.getZoom() < MIN_ZOOM) return;
+  // During a search the old photo is still on show. It must not count as the new one.
+  if (sharp || searching || !drawn || t < ready || map.getZoom() < MIN_ZOOM) return;
   const s = (v: number) => ((v - since) / 1000).toFixed(1), all = sliding() && over ? [base, over.photo] : [base];
   if (!coarse && all.every((m) => m.visible())) coarse = t;
   if (all.every((m) => m.complete('sharp'))) { sharp = t; coarse ||= t; }
@@ -221,15 +229,29 @@ async function report(at?: Aoi, make = false) {
     area ??= new Made(map, {
       showing: () => ({ day: now.day, asked: now.asked, then: then?.day || undefined, layer, year }),
       found: (d, clear, hazy) => { const { lon, lat } = middle(); now = { ...now, day: d, clear, hazy }; base.place(d, lon, lat); drawDate(); },
-      moved: () => { if (!area?.aoi) checkSoon(); },
-      link: () => new URL(`./${toHash({ aoi: area!.aoi!, date: now.day || now.asked, compare: then?.day || undefined, layer })}`, location.href).href,
+      moved: () => { remember(); if (!area?.aoi) checkSoon(); },
+      link: linkNow,
     });
   }
   area.open(at);
   if (make) void area.make();
 }
 
-const hideIntro = () => { $('intro-line').hidden = true; };
+const hideIntro = () => { $('intro-line').hidden = true; remember(); };
+
+/** The address of exactly this view. */
+function hashNow(): string {
+  const dated = (d: Shown): Dated => ({ day: d.day || undefined, near: d.mode === 'clearest' || !d.day ? d.asked || undefined : undefined });
+  return toHash({ ...middle(), zoom: map.getZoom(), now: dated(now), then: then ? dated(then) : undefined, layer, year, box: area?.aoi ?? undefined });
+}
+const linkNow = () => new URL(`./${hashNow()}`, location.href).href;
+
+let writing = 0;
+/** Keeps the address in step. Browsers allow only so many changes, so it waits a moment. A first visit keeps the plain one. */
+function remember() {
+  clearTimeout(writing);
+  writing = window.setTimeout(() => { if ($('intro-line').hidden) history.replaceState(null, '', location.pathname + location.search + hashNow()); }, 400);
+}
 
 function drawDate() {
   const pill = (id: string, s: Shown | null, empty: string) => {
@@ -252,6 +274,7 @@ function drawDate() {
   $<HTMLInputElement>('date').value = s.asked;
   $('month').hidden = s.mode !== 'exact';
   area?.sync();
+  remember();
 }
 
 const middle = () => { const c = map.getCenter().wrap(); return { lon: c.lng, lat: c.lat }; };
@@ -264,6 +287,8 @@ function setDay(which: 'now' | 'then', s: Shown, platform?: string) {
 }
 
 const exactly = (day: string): Shown => ({ day, mode: 'exact', asked: day, clear: null, hazy: false });
+/** A date from a link. */
+const dated = (day: string, near?: string): Shown => (near ? { ...exactly(day), mode: 'clearest', asked: near } : exactly(day));
 
 /** Shows a date that was chosen or found, on the side the panel is about. */
 function showDay(s: Shown, platform?: string) {
@@ -283,7 +308,7 @@ function shown() {
 let search: AbortController | undefined, searching = false;
 
 /** Finds the clearest image near a date at the middle of the map, or one clearer than the share `above`. The photo on show stays until then. */
-async function findClearest(near: string, above?: number) {
+async function findClearest(near: string, above?: number, size?: number) {
   search?.abort();
   const stop = search = new AbortController(), s = side(), had = s.day, other = editing === 'then' ? now.day : then?.day;
   searching = true;
@@ -291,7 +316,7 @@ async function findClearest(near: string, above?: number) {
   notice(); drawDate();
   say('Finding a clear image…', true);
   try {
-    const f = await engine.question({ what: 'find', date: near, today: today(), ...middle(), above }, stop.signal, () => say('Cloudy near this date. Looking further…', true));
+    const f = await engine.question({ what: 'find', date: near, today: today(), ...middle(), above, size }, stop.signal, () => say('Cloudy near this date. Looking further…', true));
     if (stop.signal.aborted) return;
     searching = false;
     say();
@@ -306,7 +331,7 @@ async function findClearest(near: string, above?: number) {
     console.error(e);
     searching = false;
     say();
-    notice('The satellite archive is not answering. Check your connection and try again.', 'Try again', () => void findClearest(near, above));
+    notice('The satellite archive is not answering. Check your connection and try again.', 'Try again', () => void findClearest(near, above, size));
   }
 }
 
@@ -327,36 +352,46 @@ function openPlace(p: Place) {
   begin('Opening');
   hideIntro();
   map.jumpTo({ center: [p.lon, p.lat], zoom: p.zoom });
-  openHere(p);
+  void openHere(p);
 }
 
-function openHere(p: Place) {
+let opening = 0;
+async function openHere(p: Place) {
+  const me = ++opening;
   $('places').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.textContent === p.name)));
   search?.abort(); searching = false; say(); notice(); togglePanel(false);
   area?.close();
   heights = null; closed.clear();
   if (p.layer) layer = p.layer;
+  if (p.year) year = p.year;
   if (layer === 'change' && !p.compare) layer = 'photo';
   if (!p.compare) { then = null; closeOver(); }
   editing = 'now';
   if (p.date) {
-    if (p.compare) setDay('then', exactly(p.compare));
+    if (p.compare) setDay('then', dated(p.compare, p.compareNear));
     editing = 'now';
-    setDay('now', exactly(p.date));
+    setDay('now', dated(p.date, p.near));
     // Examples of two photos have ready-made pictures, taken from this very map, so they start at once.
     if (p.compare && PLACES.includes(p)) for (const [m, day] of [[base, p.date], [over?.photo, p.compare]] as const) {
       const shape = phone ? { w: 480, h: 960 } : { w: 2048, h: 1280 };
       if (m && day) m.still = { url: `./opening/${day}-${phone ? 'phone' : 'wide'}.webp`, lon: p.lon, lat: p.lat, zoom: p.zoom, ...shape };
     }
     shown();
-  } else if (keepExact) showDay(exactly(now.day || now.asked));
+  } else if (keepExact && !p.near) showDay(exactly(now.day || now.asked));
   // The last photo belongs to another place, so it goes while the search runs.
   else {
-    now = { day: '', mode: 'clearest', asked: now.mode === 'clearest' ? now.asked : today(), clear: null, hazy: false };
+    now = { day: '', mode: 'clearest', asked: p.near ?? (now.mode === 'clearest' ? now.asked : today()), clear: null, hazy: false };
     base.hide(); drawn = false; placeSlider();
-    if (onGround()) { base.place('', p.lon, p.lat); drawDate(); void draw(); } else { legend(); void findClearest(now.asked); }
+    if (onGround()) { base.place('', p.lon, p.lat); drawDate(); void draw(); } else { legend(); await findClearest(now.asked, undefined, p.box?.size); }
   }
-  if (p.box) void report(p.box, true);
+  // An old link can hold a date to compare with whose image still has to be found.
+  if (me === opening && !p.compare && p.compareNear && now.day) {
+    then = { ...exactly(''), mode: 'clearest', asked: p.compareNear };
+    editing = 'then';
+    await findClearest(p.compareNear, undefined, p.box?.size);
+    if (me === opening && p.layer === 'change' && then?.day) choose('change');
+  }
+  if (me === opening && p.box) void report(p.box, true);
 }
 
 /** Days whose cloud message was closed, so it does not come back after every drag. */
@@ -446,6 +481,11 @@ function bind() {
   $('compare').onclick = () => { then = { day: '', mode: 'clearest', asked: '', clear: null, hazy: false }; togglePanel(true, 'then'); };
   $('uncompare').onclick = stopComparing;
   $('to-report').onclick = () => { if (!area?.aoi) void report(); };
+  $('share-view').onclick = async () => {
+    const b = $('share-view');
+    try { await navigator.clipboard.writeText(linkNow()); b.textContent = 'Link copied'; } catch { b.textContent = 'Copy it from the address bar'; }
+    setTimeout(() => { b.textContent = 'Copy link'; }, 2500);
+  };
   $('intro-close').onclick = () => { hideIntro(); checkSoon(); };
   $('modes').querySelectorAll('button').forEach((b) => { b.onclick = () => {
     const s = side(), to = b.dataset.mode as Shown['mode'];
@@ -476,7 +516,7 @@ function bind() {
 
 bind();
 map.once('style.load', () => {
-  openHere(start);
+  void openHere(start);
   // Set after opening, which would hide it. A link to a place needs no introduction.
   $('intro-line').hidden = !!linked;
   void addStreets(map);
@@ -493,8 +533,8 @@ map.once('style.load', () => {
   // Close in, a tap could change the date by accident, so it only opens places from far out.
   map.on('click', (e) => { if (map.getZoom() < MIN_ZOOM) { const p = e.lngLat.wrap(); openPlace({ lat: p.lat, lon: p.lng, zoom: CLOSE }); } });
   map.on('render', measure);
-  // On a phone the credits would cover the buttons. They stay one tap away.
+  // Where the credits would cover the buttons, they stay one tap away.
   const fold = () => document.querySelector('#map .maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
-  if (phone) { fold(); map.once('sourcedata', () => setTimeout(fold)); map.once('idle', fold); }
+  if (innerWidth <= 1200) { fold(); map.once('sourcedata', () => setTimeout(fold)); map.once('idle', fold); }
 });
-addEventListener('hashchange', () => { const p = fromHash(); if (p) openPlace(p); });
+addEventListener('hashchange', () => { const p = linkedPlace(); if (p) openPlace(p); });

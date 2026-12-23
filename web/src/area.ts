@@ -6,7 +6,7 @@ import { hectares, longDate, percent } from './format';
 import { boxGrid, boxRes, edges, fitSize, placeAt, pullCorner } from './lib/box';
 import { candidateTiles, corners, isSouth, makeGrid, tileAt, toUtm, type Aoi, type Grid, type MgrsTile } from './lib/grid';
 import { bestPerDay, findClear, isGood, listScenes, lookAt, maskFrom, readBand, readClasses, resolveTile, type Look } from './lib/scenes';
-import { today, type LayerId, type View } from './link';
+import { today, type LayerId } from './link';
 import { renderReport } from './report';
 import { Save } from './save';
 import { TrendPanel } from './trend-panel';
@@ -40,7 +40,7 @@ export class Area {
   private svg = document.querySelector<SVGSVGElement>('#box svg')!;
 
   constructor(private map: GlMap, private hooks: Hooks) {
-    this.save = new Save(this.data, this.trend, () => this.view(), () => hooks.link());
+    this.save = new Save(this.data, this.trend, () => this.measured(), () => hooks.link());
     map.on('move', () => this.draw());
     map.on('resize', () => this.draw());
     for (const h of document.querySelectorAll<HTMLElement>('#box button')) this.bindHandle(h);
@@ -55,12 +55,10 @@ export class Area {
     new ResizeObserver(() => document.body.style.setProperty('--sheet', `${$('area').offsetHeight}px`)).observe($('area'));
   }
 
-  /** What the saved files describe. */
-  private view(): View | null {
-    if (!this.aoi || !this.made) return null;
-    const s = this.hooks.showing();
+  /** The box the saved files describe, with the map now on show. */
+  private measured(): Aoi | null {
     this.sync();
-    return { aoi: this.aoi, date: s.day, compare: s.then, layer: s.layer };
+    return this.made ? this.aoi : null;
   }
 
   /** Opens a box at a place, or in the middle of the screen. */
@@ -118,8 +116,10 @@ export class Area {
 
   /** Screen space taken by the controls around the box. */
   private room() {
+    const side = $('area').offsetWidth + 34;
+    if (innerHeight <= 480) return { top: 84, bottom: 100, left: 34, right: side };
     if (innerWidth <= 760) return { top: 86, bottom: $('area').offsetHeight + 100, left: 34, right: 34 };
-    return { top: 70, bottom: 170, left: innerWidth > 1150 ? 430 : 40, right: 430 };
+    return { top: innerWidth > 1150 ? 70 : 200, bottom: 170, left: innerWidth > 1150 ? 430 : 40, right: side };
   }
 
   /** Brings the box into view, unless it already is and has a good size there. */

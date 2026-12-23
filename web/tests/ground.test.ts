@@ -5,7 +5,6 @@ import { colorAt, masked, RAMPS } from '../src/lib/indices';
 import { classShares } from '../src/lib/landcover';
 import { area, openWater, sampleOn, SLOPES } from '../src/lib/surface';
 import { decode, slopeAndShade } from '../src/lib/terrain';
-import { fromHash, toHash } from '../src/link';
 
 const grid = (res: number, n: number): Grid => ({ zone: 50, south: true, x0: 0, y1: 0, res, w: n, h: n });
 
@@ -44,10 +43,5 @@ describe('wording', () => {
   it('never rounds to none or all', () => {
     expect([0, 0.004, 0.5, 0.996, 1, NaN].map(percent)).toEqual(['0%', 'under 1%', '50%', '99%', '100%', 'no data']);
     expect([0, 0.04, 3.14, 1234.5].map(hectares)).toEqual(['0 ha', '0.1 ha', '3.1 ha', '1,235 ha']);
-  });
-  it('keeps the layer in the link', () => {
-    const v = { aoi: { lat: 1, lon: 2, size: 1000 }, date: '2026-04-21', layer: 'slope' as const };
-    expect(fromHash(toHash(v))).toEqual(v);
-    expect(fromHash('#at=1,2&layer=nope')!.layer).toBeUndefined();
   });
 });

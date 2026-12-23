@@ -4,21 +4,19 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#ffffff" />
-  <title>GeoMata: free satellite site reports</title>
-  <meta name="description" content="Pick any place on Earth and see what is on the land and how it has changed, from open satellite data. Free, no account." />
-  <meta property="og:title" content="GeoMata: free satellite site reports" />
-  <meta property="og:description" content="Pick any place on Earth and see what is on the land and how it has changed." />
+  <title>GeoMata: free satellite maps of any place on Earth</title>
+  <meta name="description" content="See any place on Earth from space, compare two dates with a slider, and get a report in hectares. Open satellite data, free, no account." />
+  <meta property="og:title" content="GeoMata: free satellite maps of any place on Earth" />
+  <meta property="og:description" content="See any place on Earth from space, and compare two dates with a slider." />
   <script>
-    // Links from the first version hold a square. They open in the site view.
-    if (/[#&]km=/.test(location.hash)) location.replace('./site.html' + location.hash);
     // Without a link, the opening pictures are needed first.
-    else if (!location.hash) for (const day of ['2019-02-27', '2026-04-21']) document.head.append(Object.assign(document.createElement('link'), { rel: 'preload', as: 'fetch', crossOrigin: 'anonymous', href: `./opening/${day}-${innerWidth <= 760 ? 'phone' : 'wide'}.webp` }));
+    if (!location.hash) for (const day of ['2019-02-27', '2026-04-21']) document.head.append(Object.assign(document.createElement('link'), { rel: 'preload', as: 'fetch', crossOrigin: 'anonymous', href: `./opening/${day}-${innerWidth <= 760 ? 'phone' : 'wide'}.webp` }));
   </script>
   <link rel="preconnect" href="https://sentinel-cogs.s3.us-west-2.amazonaws.com" crossorigin />
   <link rel="preconnect" href="https://s3.us-west-2.amazonaws.com" crossorigin />
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
 </head>
-<body class="explore">
+<body>
   <div id="map" aria-label="Satellite map"></div>
   <div id="over" aria-hidden="true" hidden></div>
   <div id="swipe" role="slider" tabindex="0" aria-label="Slide between the two dates" aria-valuemin="0" aria-valuemax="100" hidden><span id="tag-a"></span><i></i><span id="tag-b"></span></div>
@@ -67,6 +65,7 @@
     <div id="key" aria-live="polite" hidden></div>
     <nav id="maps" aria-label="Maps"></nav>
   </div>
+  <button id="share-view" type="button">Copy link</button>
   <aside id="area" aria-labelledby="area-title" hidden>
     <button id="area-close" type="button" aria-label="Close the report">×</button>
     <h2 id="area-title">Report this area</h2>

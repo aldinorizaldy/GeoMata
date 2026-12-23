@@ -1,7 +1,8 @@
 # GeoMata site
 
-A free satellite site report for any place on Earth. The visitor's browser reads open data directly,
-so there is no server, no API key and no running cost.
+Free satellite maps of any place on Earth: drag the map freely, compare two dates with a slider, and get
+a report in hectares for a box. The visitor's browser reads open data directly, so there is no server,
+no API key and no running cost.
 
 ```bash
 cd web
@@ -24,10 +25,38 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 | Elevation, slope | Terrain Tiles on AWS (SRTM and others), about 30 m |
 | Place search | OpenStreetMap Nominatim, one request per search |
 
+## How the map works
+
+- `src/explore.ts` is the page. `src/satellite.ts` is the draggable photo, and `src/tiles.worker.ts` downloads
+  and paints its pieces outside the page, so dragging stays smooth.
+- **Only what is on screen:** each piece reads just its part of the files, from the copy with the right detail.
+  A coarse picture comes first, then the sharp one. A map such as Vegetation loads when it is chosen.
+- **The date never changes by itself.** Dragging loads the neighbours of the same day. Where that day has no
+  image or is cloudy, the page offers another date.
+- **Comparing** lays a second map over the first and cuts it at the slider. What the slider hides stays coarse
+  until it is uncovered. Closing the comparison stops its downloads.
+- **Zoomed out** past about 150 m per pixel, one screen would need too many files, so the street map shows.
+- **Example comparisons** start with ready-made pictures in `public/opening/`, taken from this same map. Make new
+  ones when an example's date, place or zoom changes.
+- Loading times show on the page when the address has `?speed`.
+
+## Links
+
+`#at=lat,lon&zoom=&date=&near=&compare=&comparenear=&layer=&year=&box=lat,lon,km`. `near` is the date someone
+asked for when the clearest image near it was found. Links of the first version (`km=`, `image=`, `with=`)
+still open, with the same box, images and numbers. `site.html` and `explore.html` only pass old links on.
+
+## The report
+
+- `src/area.ts` is the box, 1 to 10 km a side. `src/data.ts` loads its data and works out the numbers, apart
+  from the pieces on the map, so moving or zooming the map never changes a number.
+- Moving the box or changing a date clears the numbers until a new report is made.
+- Both dates come from one 110 km square of the archive, so their pixels match.
+
 ## How an image is chosen
 
-- **Cloud** is judged over the site itself with ESA's scene classification (SCL), not over the whole
-  110 km scene. The nearest good image to the date wins. After 45 days either side, the search widens
+- **Cloud** is judged over the middle 10 km of the screen with ESA's scene classification (SCL), not over
+  the whole 110 km scene. The nearest good image to the date wins. After 45 days either side, the search widens
   to 180 days, starting with the scenes that have the least cloud overall.
 - **Haze:** SCL misses thin haze. Plants are dark in blue light, so if even the darkest plant pixels
   reflect over 5% in B02, the image is avoided, and flagged when picked by hand.
@@ -37,10 +66,13 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
   neither. Such images are avoided, and flagged when picked by hand.
 - **Zone edges:** a place near a UTM zone edge can be stored under the neighbouring zone (Siak is under
   47, not 48), so both are tried.
-- Sites of 10 km use 20 m pixels to keep the download small.
+- Boxes over 5 km use 20 m pixels to keep the download small.
 - **Speed:** the class map is small, so it is read first, for 6 images and then 12 at a time. The haze check
   reads colour bands of several MB, so it runs only on images clear enough to win. The same pixels then make
   the first, coarse picture while the sharp one loads.
+
+- **Brightness between squares:** ESA corrects haze for each 110 km square on its own. In some older images two
+  neighbours differ a little, which shows as a straight edge in the photo (Nusantara 2019, about 0.07 NDVI).
 
 ## How the numbers are made
 
@@ -80,4 +112,4 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 - **Image:** the current layer as PNG, with name, dates, scale bar, legend and credits. Two pictures while comparing.
 - **CSV:** the numbers of the report without rounding, plus the trend if it was loaded. `report.ts` collects them
   while it draws the page, so page, PDF and CSV cannot disagree.
-- The site name stays in the browser. It is not part of the link.
+- The name typed in the report stays in the browser. It is not part of the link.

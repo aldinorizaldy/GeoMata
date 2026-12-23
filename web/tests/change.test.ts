@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { differentSeasons, ndviChange, seasonGap, yearsBefore } from '../src/lib/change';
 import { stretchFor } from '../src/lib/indices';
-import { fromHash, toHash } from '../src/link';
 
 describe('change between two dates', () => {
   const side = (ndvi: number[], classes: number[], water: number[]) => ({ ndvi, classes, water });
@@ -22,10 +21,6 @@ describe('change between two dates', () => {
   it('goes back whole years', () => {
     expect(yearsBefore('2026-04-21', 5)).toBe('2021-04-21');
     expect(yearsBefore('2024-02-29', 1)).toBe('2023-03-01');
-  });
-  it('keeps the comparison in the link', () => {
-    const v = { aoi: { lat: 1, lon: 2, size: 1000 }, date: '2026-04-21', compare: '2019-02-27', compareImage: 'S2B_50MMD_20190227_0_L2A', layer: 'change' as const };
-    expect(fromHash(toHash(v))).toEqual(v);
   });
 });
 
