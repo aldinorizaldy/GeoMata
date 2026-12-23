@@ -133,6 +133,12 @@ export function detailOf(bands: FormulaBand[]): string {
   return [20, 60].filter((m) => of(m).length).map((m) => `${of(m).join(', ')}: ${m} m detail.`).join(' ');
 }
 
+/** What a map of a formula is called, also in short for file names. */
+export function titleOf(f: Formula): { name: string; short: string; what: string } {
+  const r = READY.find((x) => x.formula === f.text);
+  return r ? { name: r.name, short: /\((\w+)\)/.exec(r.name)![1], what: r.what } : { name: 'Your formula', short: 'Custom', what: '' };
+}
+
 /** Formulas that are ready to use. */
 export const READY: { name: string; what: string; formula: string }[] = [
   { name: 'Oil palm and crop chlorophyll (NDRE)', what: 'Higher means greener, better-fed leaves, also in dense palm where NDVI stops rising.', formula: '(B8A - B05) / (B8A + B05)' },

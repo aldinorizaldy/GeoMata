@@ -2,8 +2,9 @@
 import { $, el, note } from './dom';
 import { crop, figure, font, wrap } from './figure';
 import { longDate } from './format';
+import { titleOf } from './lib/formula';
 import { fileName, toCsv, type Row } from './lib/csv';
-import { LAYERS, type SiteData } from './data';
+import type { SiteData } from './data';
 import { MapFiles } from './mapfiles';
 import { rows } from './report';
 import type { Aoi } from './lib/grid';
@@ -72,13 +73,13 @@ export class Save {
       for (const l of wrap(x, text, map.width)) { x.fillText(l, P, y); y += line; }
     };
     write(this.name || coords(v), 42, 650, '#10131a', 52);
-    write([LAYERS.find((l) => l.id === id)!.name, this.name && coords(v), km(v)].filter(Boolean).join(' · '), 24, 400, '#5b6270', 34);
+    write([this.layers.nameOf(id), this.name && coords(v), km(v)].filter(Boolean).join(' · '), 24, 400, '#5b6270', 34);
     y += 16;
     x.drawImage(map, P, y); y += map.height + 20;
     write(`GeoMata · ${CREDITS} North is up.`, 18, 400, '#5b6270', 26);
     const blob = await new Promise<Blob | null>((ok) => crop(c, y + P - 8).toBlob(ok, 'image/png'));
     if (!blob) throw new Error('No image');
-    this.download(blob, `${fileName(this.name, this.day, id)}.png`);
+    this.download(blob, `${fileName(this.name, this.day, id === 'custom' && this.layers.own ? titleOf(this.layers.own.formula).short : id)}.png`);
   }
 
   private csv() {
@@ -119,7 +120,7 @@ export class Save {
       if (!c) return [];
       const img = el('img', { src: c.toDataURL('image/jpeg', 0.92), alt: '' });
       images.push(img);
-      return [el<'figure' | 'section'>('figure', { className: wide ? 'wide' : '' }, el('figcaption', { textContent: LAYERS.find((l) => l.id === k)!.name }), img)];
+      return [el<'figure' | 'section'>('figure', { className: wide ? 'wide' : '' }, el('figcaption', { textContent: this.layers.nameOf(k) }), img)];
     });
     const sections = [...$('report').children].map((n) => n.cloneNode(true) as HTMLElement);
     if (this.trend.points.length) {

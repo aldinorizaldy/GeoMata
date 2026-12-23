@@ -24,4 +24,14 @@ describe('link', () => {
     expect(fromHash('#at=1,2&km=70')!.box!.size).toBe(2000);
     expect(fromHash('#about')).toBeNull();
   });
+  it('keeps a formula with all its signs, its colours and the value for hectares', () => {
+    const v: View = { ...view, layer: 'custom', formula: '2.5 * (B08 - B04) / (B08 + 6 * B04 - 7.5 * B02 + 1)', range: [-0.13, 0.69], above: 0 };
+    expect(fromHash(toHash(v))).toEqual(v);
+    expect(toHash(v)).not.toMatch(/[ +]/);
+  });
+  it('keeps a formula out of links to other maps', () => expect(toHash({ ...view, layer: 'ndvi', formula: 'B08', range: [0, 1] })).not.toContain('B08'));
+  it('ignores odd colours, and a custom map without a formula', () => {
+    expect(fromHash('#at=1,2&layer=custom')).toMatchObject({ layer: 'photo' });
+    for (const r of ['1,0', 'a,b', '1', ',', '0,Infinity']) expect(fromHash(`#at=1,2&layer=custom&formula=B08&range=${r}`)!.range, r).toBeUndefined();
+  });
 });

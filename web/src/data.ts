@@ -3,6 +3,7 @@ import { el } from './dom';
 import type { Grid } from './lib/grid';
 import * as ix from './lib/indices';
 import { classShares, CLASSES, landcoverYears, paintClasses, readLandcover, type LcClass } from './lib/landcover';
+import { rangeOf, runFormula, titleOf, type Formula, type FormulaBand } from './lib/formula';
 import { ndviChange } from './lib/change';
 import { maskFrom, readBand, readClasses, withSnow, type SceneMeta } from './lib/scenes';
 import { openWater, sampleOn } from './lib/surface';
@@ -10,6 +11,7 @@ import { readTerrain, type Terrain } from './lib/terrain';
 import type { LayerId } from './link';
 import type { Picture } from './map';
 
+/** The maps with a button of their own. A custom map gets its name from its formula. */
 export const LAYERS: { id: LayerId; name: string; help: string }[] = [
   { id: 'photo', name: 'Photo', help: 'Natural colour, as the eye would see it.' },
   { id: 'change', name: 'Change', help: 'Change in NDVI from the earlier to the later date.' },
@@ -22,6 +24,9 @@ export const LAYERS: { id: LayerId; name: string; help: string }[] = [
   { id: 'slope', name: 'Slope', help: 'Steepness of the ground, from 30 m data.' },
 ];
 
+/** A custom map: its formula, the two ends of its colours once known, and the value to count hectares above. */
+export interface Own { formula: Formula; ends: [number, number] | null; above: number | null }
+
 /** One image over the site, at full detail once `sharp`. */
 export interface Photo { scene: SceneMeta; grid: Grid; rgb: Float32Array[]; classes: Uint16Array; mask: Uint8Array; hazy: boolean; sharp: boolean }
 
@@ -31,7 +36,7 @@ export async function readPhoto(scene: SceneMeta, hazy: boolean, grid: Grid): Pr
 }
 
 /** A photo with the bands that load after it. */
-export interface Shot { photo: Photo; nir?: Float32Array; swir?: Float32Array; swirAsked?: boolean; failed: Set<'nir' | 'swir'> }
+export interface Shot { photo: Photo; nir?: Float32Array; swir?: Float32Array; swirAsked?: boolean; /** Bands that only a formula needs. Null while on their way. */ more: Map<FormulaBand, Float32Array | null>; failed: Set<'nir' | 'swir' | FormulaBand> }
 
 const same = (a: Grid | undefined, b: Grid) => !!a && a.zone === b.zone && a.x0 === b.x0 && a.y1 === b.y1 && a.w === b.w && a.res === b.res;
 
@@ -47,6 +52,10 @@ export class SiteData {
   years: number[] = [];
   readonly cover = new Map<number, Uint8Array>();
   /** What could not be loaded. */
+  own: Own | null = null;
+  /** The visitor typed another value to count hectares above. */
+  onAbove = (_: number) => {};
+  private made?: { key: unknown[]; values: Float32Array }[];
   readonly failed = new Set<'terrain' | 'cover'>();
   private changed?: { key: unknown[]; delta: Float32Array };
   private year = 0;
@@ -54,6 +63,8 @@ export class SiteData {
   constructor(private onData: () => void) {}
 
   select(id: LayerId) { this.id = id; }
+  /** Draws the numbers again for another map. */
+  changedMap() { this.onData(); }
 
   /** Forgets the image, and the ground data too when the site moved. */
   begin(grid?: Grid, load = { terrain: true, cover: true }) {
@@ -69,14 +80,14 @@ export class SiteData {
   }
 
   setPhoto(photo: Photo) {
-    this.now = { photo, failed: new Set() };
+    this.now = { photo, more: new Map(), failed: new Set() };
     this.onData();
     if (photo.sharp) void this.loadBand(this.now, 'nir');
   }
 
   /** Starts, changes or, without a photo, ends the comparison. */
   setThen(photo?: Photo) {
-    this.then = photo && { photo, failed: new Set() };
+    this.then = photo && { photo, more: new Map(), failed: new Set() };
     this.comparing = !!photo;
     if (this.then) void this.loadBand(this.then, 'nir');
     else if (this.id === 'change') this.select('photo');
@@ -92,6 +103,58 @@ export class SiteData {
     } catch { shot.failed.add(band); }
     if (shot === this.now || shot === this.then) { this.onData(); }
   }
+
+  /** Sets the custom map. Its bands load only while it is on show, or when asked for. */
+  setOwn(own: Own | null) {
+    const a = this.own, b = own;
+    if (a?.formula.text === b?.formula.text && a?.above === b?.above && a?.ends?.join() === b?.ends?.join()) return;
+    this.own = own;
+    this.onData();
+  }
+
+  /** Loads what the formula needs and the report does not have yet. */
+  askOwn() {
+    if (!this.own) return;
+    const { bands } = this.own.formula;
+    if (bands.includes('B11')) this.askSwir();
+    for (const s of [this.now, this.then]) if (s?.photo.sharp) for (const b of bands) {
+      if (HAS.has(b) || s.more.has(b)) continue;
+      s.more.set(b, null);
+      readBand(s.photo.scene, b, s.photo.grid).then((v) => { s.more.set(b, v); }, () => { s.failed.add(b); }).finally(() => { if (s === this.now || s === this.then) this.onData(); });
+    }
+  }
+
+  private bandOf(s: Shot, b: FormulaBand): Float32Array | null {
+    const { rgb } = s.photo;
+    return (b === 'B04' ? rgb[0] : b === 'B03' ? rgb[1] : b === 'B02' ? rgb[2] : b === 'B08' ? s.nir : b === 'B11' ? s.swir : s.more.get(b)) ?? null;
+  }
+
+  /** True when a band of the formula did not load. */
+  ownFailed(s = this.now) { return !!this.own?.formula.bands.some((b) => s?.failed.has(b === 'B08' ? 'nir' : b === 'B11' ? 'swir' : b)); }
+
+  /** The formula on one date, without cloud and shadow. Null until its bands are here. */
+  custom(s = this.now): Float32Array | null {
+    if (!this.own || !s?.photo.sharp) return null;
+    const { formula } = this.own, bands = formula.bands.map((b) => this.bandOf(s, b));
+    if (!bands.every((b) => !!b)) return null;
+    const key = [formula.text, s.photo.mask, ...bands], had = this.made?.find((m) => m.key.length === key.length && m.key.every((k, i) => k === key[i]));
+    if (had) return had.values;
+    const values = ix.masked(runFormula(formula, bands as Float32Array[]), s.photo.mask);
+    this.made = [{ key, values }, ...(this.made ?? []).slice(0, 1)];
+    return values;
+  }
+
+  /** The two ends of the colours: those of the map, or else fitted to the box. */
+  ownEnds(): [number, number] {
+    if (this.own?.ends) return this.own.ends;
+    return rangeOf([this.now, this.then].flatMap((s) => Array.from((s && this.custom(s)) ?? []))) ?? [0, 1];
+  }
+
+  /** Hectares are counted above this value: the middle of the colours, until another is typed. */
+  ownAbove() { const [lo, hi] = this.ownEnds(); return this.own?.above ?? Number(((lo + hi) / 2).toPrecision(3)); }
+
+  /** Name of a map, as on its button. */
+  nameOf(id: LayerId) { return id === 'custom' && this.own ? titleOf(this.own.formula).name : LAYERS.find((l) => l.id === id)?.name ?? 'Custom'; }
 
   /** Both images, earlier first, once both are at full detail. */
   pair(): [Shot, Shot] | null {
@@ -183,6 +246,11 @@ export class SiteData {
     if (id === 'photo') return { ...size, px: ix.paintRgb(p.rgb, ix.stretchFor(p.rgb, p.mask)) };
     // Plants reflect far more infrared than visible light, so it is toned down to match.
     if (id === 'infrared') return shot.nir ? { ...size, px: ix.paintRgb([shot.nir.map((v) => v * 0.45), p.rgb[0], p.rgb[1]], ix.stretchFor(p.rgb, p.mask)) } : null;
+    if (id === 'custom') {
+      this.askOwn();
+      const v = this.custom(shot), [min, max] = this.ownEnds();
+      return v && { ...size, px: ix.paintRamp(v, { ...ix.RAMPS.custom, min, max }) };
+    }
     if (id !== 'ndvi' && id !== 'ndwi' && id !== 'ndbi') return null;
     if (id === 'ndbi' && p.sharp && !shot.swirAsked) { shot.swirAsked = true; void this.loadBand(shot, 'swir'); }
     const v = this.index(id, shot);
@@ -218,7 +286,7 @@ export class SiteData {
   /** True once every number is final: all data is here or has failed. */
   ready(): boolean {
     const shots = this.comparing ? [this.now, this.then] : [this.now];
-    return shots.every((s) => s?.photo.sharp && (s.nir || s.failed.has('nir')))
+    return shots.every((s) => s?.photo.sharp && (s.nir || s.failed.has('nir')) && (this.id !== 'custom' || !this.own || !!this.custom(s) || this.ownFailed(s)))
       && (!!this.terrain || this.failed.has('terrain'))
       && (this.failed.has('cover') || (this.years.length > 0 && [this.years[0], this.years[this.years.length - 1]].every((y) => this.cover.has(y))));
   }
@@ -226,6 +294,10 @@ export class SiteData {
   /** What the colours of a loaded layer mean. */
   key(id: LayerId): { classes?: LcClass[]; ramp?: ix.Ramp; marks?: string[]; help: string } {
     if (id === 'cover') { const seen = classShares(this.cover.get(this.year)!); return { classes: CLASSES.filter((c) => seen.has(c.id)), help: '' }; }
+    if (id === 'custom') {
+      const [min, max] = this.ownEnds(), { formula } = this.own!, t = titleOf(formula);
+      return { ramp: { ...ix.RAMPS.custom, min, max }, marks: [min, (min + max) / 2, max].map((v) => String(+v.toPrecision(3))), help: `${t.what ? `${t.what} ` : ''}Formula: ${formula.text}. Gaps are cloud, shadow or no data.` };
+    }
     const cloudy = [this.now, this.then].some((x) => x?.photo.mask.includes(0));
     const gaps = id === 'change' ? ' Gaps: water, cloud, snow.' : ['ndvi', 'ndwi', 'ndbi'].includes(id) && cloudy ? ' Gaps are cloud or shadow.' : '';
     const help = LAYERS.find((l) => l.id === id)!.help + gaps;
@@ -236,5 +308,8 @@ export class SiteData {
     return { ramp, marks: [ramp.min, (ramp.min + ramp.max) / 2, ramp.max].map(mark), help };
   }
 }
+
+/** Bands that every report loads, or that load by themselves. */
+const HAS = new Set<FormulaBand>(['B02', 'B03', 'B04', 'B08', 'B11']);
 
 export const swatch = (color: string) => { const i = el('i', { className: 'swatch' }); i.style.background = color; return i; };

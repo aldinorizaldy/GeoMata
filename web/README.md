@@ -48,6 +48,10 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 asked for when the clearest image near it was found. Links of the first version (`km=`, `image=`, `with=`)
 still open, with the same box, images and numbers. `site.html` and `explore.html` only pass old links on.
 
+A custom map adds `formula=`, `range=` (the two ends of its colours) and `above=` (the value hectares are counted
+above, only when it was changed). A formula from a link is read by the same strict reader as a typed one, and is never
+run as code. When it does not work, the photo opens and the formula box says what is wrong.
+
 ## The report
 
 - `src/area.ts` is the box, 1 to 10 km a side. `src/data.ts` loads its data and works out the numbers, apart
@@ -134,4 +138,7 @@ still open, with the same box, images and numbers. `site.html` and `explore.html
     Hectares then differ a little from the report. Elevation and slope always have 30 m pixels.
   - More than one file goes into a zip (`src/lib/zip.ts`), because phones often block several downloads at once.
     A text file inside explains each map and holds the sources and licences, which are in each GeoTIFF too.
+- **Custom maps:** while one is on show, the report adds its average, lowest and highest value and the hectares above
+  a value you can change, for each date. They go into the PDF, image, CSV and GeoTIFF too. Cloud and shadow are left
+  out, water is counted. `SiteData.custom()` in `src/data.ts` works them out with `runFormula`, as the map does.
 - The name typed in the report stays in the browser. It is not part of the link.

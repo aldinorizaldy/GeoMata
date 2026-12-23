@@ -1,9 +1,10 @@
 /** The site numbers, in hectares first. */
 import { $, el, note } from './dom';
-import { hectares, longDate, percent } from './format';
+import { hectares, longDate, percent, shortDate } from './format';
 import type { Row } from './lib/csv';
 import { CLEAR_CHANGE, differentSeasons } from './lib/change';
 import { stats } from './lib/indices';
+import { detailOf, titleOf } from './lib/formula';
 import { CLASSES } from './lib/landcover';
 import { SNOW } from './lib/scenes';
 import { area, sampleOn, SLOPES, type Area } from './lib/surface';
@@ -13,7 +14,7 @@ type Line = [name: string | Node, ...values: string[]];
 
 /** The numbers on show, unrounded, for the CSV. Filled while the report is drawn, so the two always agree. */
 export let rows: Row[] = [];
-const keep = (section: string, date?: string) => (item: string, value: number, unit = '', share?: number) => { rows.push({ section, item, date, value, unit, share }); };
+const keep = (section: string, date?: string) => (item: string, value: number | string, unit = '', share?: number) => { rows.push({ section, item, date, value, unit, share }); };
 
 const both = (a: Area) => [hectares(a.ha), percent(a.share)];
 
@@ -83,6 +84,41 @@ function change(l: SiteData): Node | null {
     note(`Compares the ${hectares(all.ha)} of land visible on both dates.`));
 }
 
+const plain = (v: number) => (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en') : String(+v.toPrecision(3)));
+
+/** The numbers of a custom map, for each date on show. */
+function custom(l: SiteData): Node | null {
+  if (l.id !== 'custom' || !l.own || !l.now) return null;
+  const { formula } = l.own, { name, short } = titleOf(formula), shots = l.pair() ?? [l.now], code = el('p', { className: 'note' }, el('code', { textContent: formula.text }));
+  if (shots.some((s) => l.ownFailed(s))) return block(name, code, note('This map could not be loaded for the box. Check your connection, then close the report and make it again.'));
+  const values = shots.map((s) => l.custom(s));
+  if (!values.every((v) => !!v)) return block(name, code, note('Measuring…'));
+  const all = values.map((v) => stats(v)), { res } = l.now.photo.grid, above = l.ownAbove(), days = shots.map((s) => s.photo.scene.date);
+  if (!all.some((s) => s)) return block(name, code, note('There is no value to show here: cloud or smoke hides the box, or the formula gives no number.'));
+  const over = values.map((v) => area(v, res, (x) => x > above)), known = values.map((v) => area(v, res, () => true).ha);
+  keep('Custom map')('Formula', formula.text);
+  all.forEach((s, i) => {
+    if (!s) return;
+    const add = keep('Custom map', days[i]);
+    add(`Average ${short}`, s.mean); add(`Lowest ${short}`, s.min); add(`Highest ${short}`, s.max);
+    add(`${short} above ${above}`, over[i].ha, 'ha', over[i].share); add('Ground with a value', known[i], 'ha');
+  });
+  const limit = el('input', { type: 'text', value: String(above) });
+  limit.setAttribute('aria-label', 'Count hectares above this value');
+  limit.setAttribute('autocomplete', 'off');
+  limit.onchange = () => { const v = Number(limit.value.replace(',', '.').replace('−', '-')); if (limit.value.trim() && Number.isFinite(v)) l.onAbove(v); else limit.value = String(above); };
+  limit.onkeydown = (e) => { if (e.key === 'Enter') limit.blur(); };
+  const line = (title: string | Node, of: (s: NonNullable<(typeof all)[number]>, i: number) => string): Line => [title, ...all.map((s, i) => (s ? of(s, i) : 'hidden'))];
+  return block(name, code,
+    ...(shots.some((s) => s.photo.hazy) ? [warn('This image is hazy, so these values may be off.')] : []),
+    table([
+      line('Average', (s) => plain(s.mean)), line('Lowest', (s) => plain(s.min)), line('Highest', (s) => plain(s.max)),
+      line(el('label', { className: 'above' }, 'Above ', limit), (_, i) => hectares(over[i].ha)),
+      line('Share of the ground', (_, i) => percent(over[i].share)),
+    ], ['', ...days.map(shots.length > 1 ? shortDate : longDate)]),
+    note(`Water is counted too. Ground hidden by cloud or shadow is not. ${detailOf(formula.bands)}`));
+}
+
 function cover(l: SiteData): Node {
   if (l.failed.has('cover')) return block('Land cover', note('Land cover could not be loaded for this place.'));
   const first = l.years[0], last = l.years[l.years.length - 1], a = l.cover.get(first), b = l.cover.get(last);
@@ -119,5 +155,5 @@ function terrain(l: SiteData): Node {
 
 export function renderReport(l: SiteData) {
   rows = [];
-  $('report').replaceChildren(...(l.grid ? [change(l), surface(l), cover(l), terrain(l)].filter((n): n is Node => !!n) : []));
+  $('report').replaceChildren(...(l.grid ? [custom(l), change(l), surface(l), cover(l), terrain(l)].filter((n): n is Node => !!n) : []));
 }

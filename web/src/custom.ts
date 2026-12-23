@@ -3,7 +3,7 @@ import { $, el, note } from './dom';
 import { detailOf, FORMULA_BANDS, LONGEST, readFormula, READY, type FormulaBand } from './lib/formula';
 
 /** `show` puts a formula on the map. It answers with what is wrong, or with nothing when it works. */
-export function bindCustom(show: (formula: string) => string) {
+export function bindCustom(show: (formula: string) => string): (formula: string) => void {
   const text = el('textarea', { id: 'formula', rows: 2, maxLength: LONGEST, spellcheck: false, placeholder: '(B08 - B04) / (B08 + B04)' });
   text.setAttribute('autocomplete', 'off');
   text.setAttribute('autocapitalize', 'characters');
@@ -38,4 +38,6 @@ export function bindCustom(show: (formula: string) => string) {
   $('custom').append(
     el('ul', { className: 'list' }, ...READY.map((r) => el('li', {}, el('button', { type: 'button', onclick: () => { text.value = r.formula; check(); show(r.formula); } }, el('b', { textContent: r.name }), el('span', { textContent: r.what }))))),
     own);
+  // For a formula that came with a link and does not work.
+  return (formula) => { text.value = formula; check(); own.open = true; };
 }

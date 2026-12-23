@@ -3,6 +3,7 @@ import { readPhoto, SiteData, type Shot } from './data';
 import { $, el, note } from './dom';
 import { percent } from './format';
 import { fileName } from './lib/csv';
+import { detailOf, titleOf } from './lib/formula';
 import { asWhole, classNames, epsgOf, NO_DATA, tiffSize, withoutGaps, writeTiff, type Tiff } from './lib/geotiff';
 import { withRes } from './lib/grid';
 import { CLASSES } from './lib/landcover';
@@ -10,7 +11,7 @@ import { TERRAIN_RES } from './lib/terrain';
 import { zip, type Packed } from './lib/zip';
 import type { LayerId } from './link';
 
-type Kind = 'photo' | 'ndvi' | 'ndwi' | 'ndbi' | 'change' | 'cover' | 'elevation' | 'slope';
+type Kind = 'photo' | 'ndvi' | 'ndwi' | 'ndbi' | 'change' | 'cover' | 'elevation' | 'slope' | 'custom';
 const KINDS: { id: Kind; name: string; /** Bytes per pixel. */ bytes: number; /** One file per date. */ dated?: true; about: string }[] = [
   { id: 'photo', name: 'Photo and near-infrared (4 bands)', bytes: 8, dated: true, about: 'Reflectance x 10000, bands B04 red, B03 green, B02 blue, B08 near-infrared. Cloud is not removed. No data is 0.' },
   { id: 'ndvi', name: 'Vegetation (NDVI)', bytes: 4, dated: true, about: 'NDVI, (B08 - B04) / (B08 + B04), from -1 to 1.' },
@@ -20,6 +21,7 @@ const KINDS: { id: Kind; name: string; /** Bytes per pixel. */ bytes: number; /*
   { id: 'cover', name: 'Land cover', bytes: 1, about: `Class numbers: ${CLASSES.map((c) => `${c.id} ${c.name}`).sort((a, b) => parseInt(a) - parseInt(b)).join(', ')}. No data or cloud is 0.` },
   { id: 'elevation', name: 'Elevation', bytes: 4, about: 'Metres above sea level. Offshore it can hold the depth of the sea floor.' },
   { id: 'slope', name: 'Slope', bytes: 4, about: 'Steepness in degrees, from 30 m elevation data.' },
+  { id: 'custom', name: 'Your formula', bytes: 4, dated: true, about: '' },
 ];
 const GAPS = `Cloud, shadow and missing pixels are ${NO_DATA}, no data.`;
 const SENTINEL = 'Contains modified Copernicus Sentinel data, processed by ESA, hosted by Element 84 on AWS.';
@@ -73,9 +75,10 @@ export class MapFiles {
     this.look();
     const { data } = this;
     if ($('mapfiles').hidden || !data.grid) return;
-    const can = (id: Kind) => (id === 'change' ? !!data.pair() : id === 'cover' ? !data.failed.has('cover') : id === 'elevation' || id === 'slope' ? !data.failed.has('terrain') : true);
+    const can = (id: Kind) => (id === 'change' ? !!data.pair() : id === 'cover' ? !data.failed.has('cover') : id === 'elevation' || id === 'slope' ? !data.failed.has('terrain') : id === 'custom' ? !!data.own : true);
     for (const [id, row] of this.rows) { row.hidden = !can(id); if (row.hidden) this.ticks.get(id)!.checked = false; }
     this.rows.get('cover')!.querySelector('span')!.textContent = `Land cover, ${data.shownYear}`;
+    if (data.own) this.rows.get('custom')!.querySelector('span')!.textContent = titleOf(data.own.formula).name;
     this.fineRow.hidden = data.grid.res <= 10;
     if (this.fineRow.hidden) this.fine.checked = false;
     this.sum();
@@ -114,10 +117,11 @@ export class MapFiles {
       const files: Packed[] = [], total = kinds.reduce((n, k) => n + (k.dated ? data.pair()?.length ?? 1 : 1), 0);
       const shots: Shot[] = data.pair() ?? [data.now!], days = shots.map((s) => s.photo.scene.date), text = new TextEncoder(), about: string[] = [];
       const add = async (k: (typeof KINDS)[number], when: string, make: () => Omit<Tiff, 'about' | 'rights'>, scene = '') => {
+        const title = k.id === 'custom' ? titleOf(data.own!.formula) : { name: k.name, short: k.id, what: '' };
         say(`Making file ${about.length + 1} of ${total}…`);
         await breathe();
-        const name = `${fileName(this.around.name(), when, k.id)}.tif`, t = make();
-        const words = `${k.name.replace(/ \(4 bands\)/, '')}${when ? `, ${when}` : ''}. ${k.about}${k.bytes === 4 && k.id !== 'elevation' && k.id !== 'slope' ? ` ${GAPS}` : ''}${k.id === 'change' ? ' So are snow, and water on both dates.' : ''}${scene ? ` Image ${scene}.` : ''}`;
+        const name = `${fileName(this.around.name(), when, title.short)}.tif`, t = make();
+        const words = `${title.name.replace(/ \(4 bands\)/, '')}${when ? `, ${when}` : ''}. ${k.id === 'custom' ? `Formula: ${data.own!.formula.text}, with reflectance from 0 to 1. ${detailOf(data.own!.formula.bands)}`.trim() : k.about}${k.bytes === 4 && k.id !== 'elevation' && k.id !== 'slope' ? ` ${GAPS}` : ''}${k.id === 'change' ? ' So are snow, and water on both dates.' : ''}${scene ? ` Image ${scene}.` : ''}`;
         about.push(`${name}\n  ${words}\n  EPSG:${epsgOf(t.grid)}, ${t.grid.res} m pixels, ${t.grid.w} x ${t.grid.h}, ${percent(shareOfGaps(t))} no data`);
         files.push({ name, data: writeTiff({ ...t, about: words, rights: rightsOf(k.id) }) });
         if (k.id === 'cover') files.push({ name: `${name}.aux.xml`, data: text.encode(classNames(new Map(CLASSES.map((c) => [c.id, c.name])))) });
@@ -126,6 +130,7 @@ export class MapFiles {
         const { id } = k;
         if (id === 'photo') for (const s of shots) await add(k, s.photo.scene.date, () => ({ grid: s.photo.grid, bands: [...s.photo.rgb, s.nir!].map(asWhole), empty: 0, bandNames: ['B04 red', 'B03 green', 'B02 blue', 'B08 near-infrared'] }), s.photo.scene.id);
         else if (id === 'ndvi' || id === 'ndwi' || id === 'ndbi') for (const s of shots) await add(k, s.photo.scene.date, () => ({ grid: s.photo.grid, bands: [withoutGaps(data.index(id, s)!)], empty: NO_DATA, bandNames: [id.toUpperCase()] }), s.photo.scene.id);
+        else if (id === 'custom') for (const s of shots) await add(k, s.photo.scene.date, () => ({ grid: s.photo.grid, bands: [withoutGaps(data.custom(s)!)], empty: NO_DATA, bandNames: [titleOf(data.own!.formula).short] }), s.photo.scene.id);
         else if (id === 'change') await add(k, days.join(' to '), () => ({ grid: data.grid!, bands: [withoutGaps(data.change()!)], empty: NO_DATA, bandNames: ['NDVI change'] }), shots.map((s) => s.photo.scene.id).join(' and '));
         else if (id === 'cover') await add(k, String(data.shownYear), () => ({ grid: data.grid!, bands: [data.cover.get(data.shownYear)!.map((v) => (KNOWN.has(v) ? v : 0))], empty: 0, bandNames: ['Land cover class'], colours: KNOWN }));
         else await add(k, '', () => ({ grid: data.terrain!.grid, bands: [withoutGaps(data.terrain![id])], empty: NO_DATA, bandNames: [id === 'slope' ? 'Slope, degrees' : 'Elevation, metres'] }));
@@ -159,6 +164,7 @@ export class MapFiles {
         if (!this.around.open()) return no(new Stopped());
         const shots = images ? [data.now, ...(from.then ? [data.then] : [])] : [], parts: [done: boolean, failed: boolean][] = shots.flatMap((s): [boolean, boolean][] => [
           [!!s, false], [!!s?.nir, !!s?.failed.has('nir')], ...(kinds.includes('ndbi') ? [[!!s?.swir, !!s?.failed.has('swir')] as [boolean, boolean]] : []),
+          ...(kinds.includes('custom') ? [[!!s && !!data.custom(s), !!s && data.ownFailed(s)] as [boolean, boolean]] : []),
         ]);
         if (kinds.includes('cover')) parts.push([data.cover.has(year), data.failed.has('cover')]);
         if (kinds.includes('elevation') || kinds.includes('slope')) parts.push([!!data.terrain, data.failed.has('terrain')]);
@@ -177,6 +183,7 @@ export class MapFiles {
         if (kinds.includes('cover') && data.years.length && data.shownYear !== year) data.chooseYear(year);
         this.look();
       });
+      data.setOwn(from.own);
       data.begin(grid, { terrain: true, cover: kinds.includes('cover') });
       if (images) {
         data.comparing = !!from.then;
@@ -186,6 +193,7 @@ export class MapFiles {
       }
     }
     if (kinds.includes('ndbi')) data.askSwir();
+    if (kinds.includes('custom')) data.askOwn();
     this.look();
     await here;
     return data;

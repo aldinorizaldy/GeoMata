@@ -1,9 +1,10 @@
 /** The page address holds the whole view, so a copied link opens the same thing. */
+import { LONGEST } from './lib/formula';
 import { parseLatLon, type Aoi } from './lib/grid';
 
 export const FIRST_DAY = '2017-01-01';
 
-export const LAYER_IDS = ['photo', 'change', 'infrared', 'ndvi', 'ndwi', 'ndbi', 'cover', 'elevation', 'slope'] as const;
+export const LAYER_IDS = ['photo', 'change', 'infrared', 'ndvi', 'ndwi', 'ndbi', 'cover', 'elevation', 'slope', 'custom'] as const;
 export type LayerId = (typeof LAYER_IDS)[number];
 
 /** A date on show. `near` is the date someone asked for when the clearest image near it was found. */
@@ -17,6 +18,8 @@ export interface View {
   layer: LayerId;
   /** Land cover year. */
   year?: number;
+  /** Of the custom map: the formula as it was typed, the two ends of its colours, and the value of "hectares above". */
+  formula?: string; range?: [number, number]; above?: number;
   /** The report box. */
   box?: Aoi;
 }
@@ -29,13 +32,17 @@ export const isDay = (v: string | null | undefined): v is string =>
 
 const place = (lat: number, lon: number) => `${lat.toFixed(5)},${lon.toFixed(5)}`;
 
-export function toHash({ lat, lon, zoom, now, then, layer, year, box }: View): string {
+export function toHash({ lat, lon, zoom, now, then, layer, year, formula, range, above, box }: View): string {
   const parts = [`at=${place(lat, lon)}`, `zoom=${+zoom.toFixed(2)}`];
   const add = (key: string, value?: string | number) => { if (value) parts.push(`${key}=${value}`); };
   add('date', now.day); add('near', now.near);
   add('compare', then?.day); add('comparenear', then?.near);
   if (layer !== 'photo') add('layer', layer);
   if (layer === 'cover') add('year', year);
+  if (layer === 'custom' && formula) {
+    add('formula', encodeURIComponent(formula)); add('range', range?.join(','));
+    if (above !== undefined) parts.push(`above=${above}`);
+  }
   if (box) add('box', `${place(box.lat, box.lon)},${box.size / 1000}`);
   return `#${parts.join('&')}`;
 }
@@ -50,7 +57,11 @@ export function fromHash(hash: string): View | null {
   const p = new URLSearchParams(hash.replace(/^#/, '')), at = parseLatLon(p.get('at') ?? '');
   if (!at) return null;
   const day = (key: string) => { const d = p.get(key); return isDay(d) ? d : undefined; };
-  const layer = LAYER_IDS.find((l) => l === p.get('layer')) ?? 'photo', zoom = Number(p.get('zoom')), year = Number(p.get('year')) || undefined;
+  const formula = p.get('formula')?.slice(0, 2 * LONGEST) ?? '', asked = LAYER_IDS.find((l) => l === p.get('layer')) ?? 'photo';
+  const layer = asked === 'custom' && !formula ? 'photo' : asked, zoom = Number(p.get('zoom')), year = Number(p.get('year')) || undefined;
+  const number = (text?: string | null) => (text?.trim() && Number.isFinite(Number(text)) ? Number(text) : undefined);
+  const [lo, hi] = (p.get('range') ?? '').split(',').map(number), above = number(p.get('above'));
+  const own = layer === 'custom' ? { formula, ...(lo !== undefined && hi !== undefined && lo < hi ? { range: [lo, hi] as [number, number] } : {}), ...(above !== undefined ? { above } : {}) } : {};
   if (p.has('km')) {
     const box = { ...at, size: boxSize(p.get('km')) || 2000 };
     // The address held the date asked for, and the image that was found. The image is what was on show.
@@ -61,6 +72,6 @@ export function fromHash(hash: string): View | null {
   return {
     ...at, zoom: zoom >= 1 && zoom <= 18 ? zoom : 12, now: { day: day('date'), near: day('near') },
     ...(day('compare') || day('comparenear') ? { then: { day: day('compare'), near: day('comparenear') } } : {}),
-    layer, ...(year ? { year } : {}), ...(spot && size ? { box: { ...spot, size } } : {}),
+    layer, ...own, ...(year ? { year } : {}), ...(spot && size ? { box: { ...spot, size } } : {}),
   };
 }

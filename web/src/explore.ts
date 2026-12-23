@@ -15,7 +15,7 @@ import { FIRST_DAY, fromHash, isDay, toHash, today, type Dated } from './link';
 import { addStreets, BLANK } from './map';
 import type { Area } from './area';
 import { bindCustom } from './custom';
-import { detailOf, readFormula, READY, type Formula } from './lib/formula';
+import { detailOf, readFormula, titleOf, type Formula } from './lib/formula';
 import { Engine, MIN_ZOOM, Satellite } from './satellite';
 import { bindSearch } from './search';
 import type { MapLayer } from './tiles.worker';
@@ -26,6 +26,8 @@ interface Place {
   date?: string; near?: string;
   compare?: string; compareNear?: string;
   layer?: MapLayer; year?: number;
+  /** Of a custom map. */
+  formula?: string; range?: [number, number]; above?: number;
   /** The report box to open with. */
   box?: Aoi;
   /** Middle latitude of the ready-made pictures. The view itself depends on the height of the screen. */
@@ -75,6 +77,9 @@ let years: number[] = [], year = 0;
 let heights: [number, number] | null = null;
 /** The map of your own formula. Its colour ends are set by the first view, and stay while dragging. */
 let formula: Formula | null = null, range: [number, number] | null = null, ownRange = false;
+/** Hectares are counted above this value in a report. Null is the middle of the colours. */
+let above: number | null = null;
+let offerFormula = (_: string) => {};
 let drawn = false, drawing: AbortController | undefined;
 
 /** The second map, only there while comparing. It lies over the first and is cut off at the slider. */
@@ -155,6 +160,8 @@ async function draw() {
     if (sliding()) { follow(); over!.photo.show(l, mine); }
     settle();
     legend();
+    // The first view has set the colours, which the report and the link use too.
+    if (l === 'custom') { area?.sync(); remember(); }
     if (map.getZoom() >= MIN_ZOOM) say('Loading…', true);
   } catch (e) { if (!stop.signal.aborted) { console.warn(e); legend('This map could not be loaded. Try again.'); } }
 }
@@ -197,7 +204,7 @@ function legend(text = '') {
 
 /** Name, colours and formula of a custom map. The two ends of the colours can be typed. */
 function customKey(): Node[] {
-  const known = READY.find((r) => r.formula === formula!.text), bar = el('i'), wrong = el('p', { className: 'warn', hidden: true });
+  const { name, what: means } = titleOf(formula!), bar = el('i'), wrong = el('p', { className: 'warn', hidden: true });
   bar.style.background = cssRamp(RAMPS.custom);
   const ends = range!.map((v, i) => {
     const e = el('input', { type: 'text', value: String(v) });
@@ -215,8 +222,8 @@ function customKey(): Node[] {
   const hazy = [now, then].some((s) => s?.hazy);
   return [
     el('div', { className: 'scale own' }, bar, ends[0], el('button', { type: 'button', textContent: 'Fit to view', onclick: () => { range = null; ownRange = false; begin('New colours'); void draw(); } }), ends[1]),
-    el('div', { className: 'about' }, el('b', { textContent: known?.name ?? 'Your formula' }), el('code', { textContent: formula!.text }),
-      el('p', { textContent: [known?.what, detailOf(formula!.bands), 'Grey is cloud, shadow or thick smoke. Thinner smoke and haze can make values wrong.'].filter(Boolean).join(' ') })),
+    el('div', { className: 'about' }, el('b', { textContent: name }), el('code', { textContent: formula!.text }),
+      el('p', { textContent: [means, detailOf(formula!.bands), 'Grey is cloud, shadow or thick smoke. Thinner smoke and haze can make values wrong.'].filter(Boolean).join(' ') })),
     wrong, ...(hazy ? [el('p', { className: 'warn', textContent: 'This image is hazy, so these values may be off.' })] : []),
   ];
 }
@@ -234,7 +241,7 @@ function showFormula(text: string, ends?: [number, number]): string {
   if (typeof f === 'string') return f;
   toggleCustom(false);
   if (layer === 'custom' && formula?.text === f.text && !ends) return '';
-  formula = f; range = ends ?? null; ownRange = !!ends;
+  formula = f; range = ends ?? null; ownRange = !!ends; above = null;
   if (layer === 'custom') { begin('New map'); void draw(); } else choose('custom');
   return '';
 }
@@ -290,7 +297,8 @@ async function report(at?: Aoi, make = false) {
   if (!area) {
     const { Area: Made } = await import('./area');
     area ??= new Made(map, {
-      showing: () => ({ day: now.day, asked: now.asked, then: then?.day || undefined, layer: plain(), year }),
+      showing: () => ({ day: now.day, asked: now.asked, then: then?.day || undefined, layer, year, own: formula && { formula, ends: range, above } }),
+      above: (v) => { above = v; remember(); },
       found: (d, clear, hazy) => { const { lon, lat } = middle(); now = { ...now, day: d, clear, hazy }; base.place(d, lon, lat); drawDate(); },
       moved: () => { remember(); if (!area?.aoi) checkSoon(); },
       link: linkNow,
@@ -302,13 +310,10 @@ async function report(at?: Aoi, make = false) {
 
 const hideIntro = () => { $('intro-line').hidden = true; remember(); };
 
-/** Reports and links do not know custom maps yet. */
-const plain = () => (layer === 'custom' ? 'photo' : layer);
-
 /** The address of exactly this view. */
 function hashNow(): string {
   const dated = (d: Shown): Dated => ({ day: d.day || undefined, near: d.mode === 'clearest' || !d.day ? d.asked || undefined : undefined });
-  return toHash({ ...middle(), zoom: map.getZoom(), now: dated(now), then: then ? dated(then) : undefined, layer: plain(), year, box: area?.aoi ?? undefined });
+  return toHash({ ...middle(), zoom: map.getZoom(), now: dated(now), then: then ? dated(then) : undefined, layer, year, formula: formula?.text, range: range ?? undefined, above: above ?? undefined, box: area?.aoi ?? undefined });
 }
 const linkNow = () => new URL(`./${hashNow()}`, location.href).href;
 
@@ -428,10 +433,14 @@ async function openHere(p: Place) {
   search?.abort(); searching = false; say(); notice(); togglePanel(false);
   area?.close();
   heights = null; closed.clear(); toggleCustom(false);
-  if (!ownRange) range = null;
   if (p.layer) layer = p.layer;
   if (p.year) year = p.year;
   if (layer === 'change' && !p.compare) layer = 'photo';
+  let broken = '';
+  if (p.layer === 'custom') {
+    const f = readFormula(p.formula ?? '');
+    if (typeof f === 'string') { layer = 'photo'; broken = p.formula ?? ''; } else { formula = f; range = p.range ?? null; ownRange = !!p.range; above = p.above ?? null; }
+  } else if (!ownRange) range = null;
   if (!p.compare) { then = null; closeOver(); }
   editing = 'now';
   if (p.date) {
@@ -458,6 +467,8 @@ async function openHere(p: Place) {
     await findClearest(p.compareNear, undefined, p.box?.size);
     if (me === opening && p.layer === 'change' && then?.day) choose('change');
   }
+  // The link's formula does not work. Its box says why, and lets it be mended.
+  if (me === opening && broken) { toggleCustom(true); offerFormula(broken); }
   if (me === opening && p.box) void report(p.box, true);
 }
 
@@ -545,7 +556,7 @@ function bind() {
   own.dataset.id = 'custom';
   own.setAttribute('aria-controls', 'custom');
   $('maps').append(own);
-  bindCustom(showFormula);
+  offerFormula = bindCustom(showFormula);
   $('custom-close').onclick = () => toggleCustom(false);
   legend();
   base.onSeen = () => { if (layer === 'cover' && drawn) legend(); };

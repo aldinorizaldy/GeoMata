@@ -77,6 +77,10 @@ dd { font-weight: 580; text-align: right; font-variant-numeric: tabular-nums; }
 #save-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 0 8px; }
 #mapfiles { margin-bottom: 8px; padding: 12px 14px; border-radius: 12px; background: var(--wash); }
 #mapfiles > .main { width: 100%; margin-top: 10px; }
+.above { display: flex; align-items: center; gap: 8px; }
+tr:has(.above) > * { vertical-align: middle; }
+.above input { width: 84px; height: 40px; padding: 0 8px; font-size: 16px; }
+#report code { overflow-wrap: anywhere; }
 .choice { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
 .choice input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
 #print { display: none; }
@@ -116,6 +120,7 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
   #print .warn { font-size: 9.5pt; margin: 0 0 8px; padding: 6px 10px; }
   #print .figures { display: flex; flex-wrap: wrap; gap: 14px; }
   #print figure, #print .figures section { margin: 0; width: calc(50% - 7px); break-inside: avoid; }
+  #print .above input { width: 52px; height: auto; padding: 0; border: 0; font: inherit; }
   #print figure.wide, #print figure:only-child { width: 100%; }
   #print figure:only-child:not(.wide) { width: 68%; margin-inline: auto; }
   #print img { display: block; width: 100%; }

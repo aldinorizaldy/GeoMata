@@ -12,8 +12,7 @@ import { openWater } from './lib/surface';
 import { heightWindow, slopeAndShade } from './lib/terrain';
 import type { LayerId } from './link';
 
-/** `custom` is a map of the visitor's own formula. */
-export type MapLayer = LayerId | 'custom';
+export type MapLayer = LayerId;
 export type Ask =
   | { type: 'start'; memory: number }
   | { type: 'place'; key: string; date: string; lon: number; lat: number; /** Metres per pixel of the coarse photo, which also sets the brightness. */ res: number; /** The satellite to prefer, when known. */ first?: string }

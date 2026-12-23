@@ -1,6 +1,6 @@
 /** "Report this area": a box to move and resize, and the numbers, trend and downloads for it alone. */
 import type { Map as GlMap } from 'maplibre-gl';
-import { readPhoto, SiteData } from './data';
+import { readPhoto, SiteData, type Own } from './data';
 import { $, el, note } from './dom';
 import { hectares, longDate, percent } from './format';
 import { boxGrid, boxRes, edges, fitSize, placeAt, pullCorner } from './lib/box';
@@ -12,7 +12,7 @@ import { Save } from './save';
 import { TrendPanel } from './trend-panel';
 
 /** What the map shows now. */
-export interface Showing { day: string; /** The date to search near when no photo was chosen yet. */ asked: string; then?: string; layer: LayerId; year: number }
+export interface Showing { day: string; /** The date to search near when no photo was chosen yet. */ asked: string; then?: string; layer: LayerId; year: number; own: Own | null }
 
 interface Hooks {
   showing(): Showing;
@@ -21,6 +21,8 @@ interface Hooks {
   /** The box opened, moved or closed. */
   moved(): void;
   link(): string;
+  /** Another value to count hectares above on the custom map. */
+  above(v: number): void;
 }
 
 const km = (m: number) => `${m / 1000} × ${m / 1000} km`;
@@ -41,6 +43,7 @@ export class Area {
 
   constructor(private map: GlMap, private hooks: Hooks) {
     this.save = new Save(this.data, this.trend, () => this.measured(), () => hooks.link());
+    this.data.onAbove = (v) => { hooks.above(v); this.sync(); };
     map.on('move', () => this.draw());
     map.on('resize', () => this.draw());
     for (const h of document.querySelectorAll<HTMLElement>('#box button')) this.bindHandle(h);
@@ -93,7 +96,12 @@ export class Area {
     const s = this.hooks.showing();
     if (this.made && this.key !== `${s.day} ${s.then ?? ''}`) this.reset();
     if (!this.made) return;
-    if (this.data.id !== s.layer) this.data.select(s.layer);
+    const other = this.data.id !== s.layer;
+    if (other) this.data.select(s.layer);
+    this.data.setOwn(s.own);
+    if (s.layer === 'custom') this.data.askOwn();
+    // The numbers of a custom map are only there while it is on show.
+    if (other) this.data.changedMap();
     if (s.layer === 'cover' && s.year && this.data.years.includes(s.year)) this.data.chooseYear(s.year);
     // Asking for the picture starts the one band that only the built-up map needs.
     if (s.layer === 'ndbi') this.data.shown();

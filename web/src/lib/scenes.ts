@@ -3,6 +3,7 @@
  *
  * The bucket allows cross-origin listing and range reads, so no search API or server is needed.
  */
+import type { FormulaBand } from './formula';
 import { WHITE } from './blocks';
 import { candidateTiles, tileKey, withRes, type Aoi, type Grid, type MgrsTile } from './grid';
 import { hazeOf, HAZY, isHazy } from './indices';
@@ -15,7 +16,7 @@ const DAY = 86_400_000;
 export interface Scene { id: string; date: string; platform: string; seq: number; url: string }
 export interface SceneMeta extends Scene { baseline: string; offsetApplied: boolean; /** Share of the tile this file covers. A pass can end inside a tile. */ covers: number; /** Outlines of the part with data, in degrees. */ outline?: Ring[] }
 export type Ring = [number, number][];
-export type Band = 'B02' | 'B03' | 'B04' | 'B08' | 'B11';
+export type Band = FormulaBand;
 
 export const isoDay = (t: number) => new Date(t).toISOString().slice(0, 10);
 export const daysBetween = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / DAY;
