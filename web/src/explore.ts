@@ -258,7 +258,7 @@ function drawDate() {
     $(id).hidden = !s;
     if (!s) return;
     $(id).querySelector('b')!.textContent = s.day ? (then ? shortDate : longDate)(s.day) : empty;
-    $(id).querySelector('span')!.textContent = then ? '' : onGround() ? 'Photo date. This map does not use it' : !s.day ? '' : s.mode === 'exact' ? 'Exact date' : `Clearest near ${longDate(s.asked)}${s.clear === null ? '' : `, ${percent(s.clear)} clear`}`;
+    $(id).querySelector('span')!.textContent = then ? '' : onGround() ? 'Not used by this map' : !s.day ? '' : s.mode === 'exact' ? 'Exact date' : `${phone ? `Near ${shortDate(s.asked)}` : `Clearest near ${longDate(s.asked)}`}${s.clear === null ? '' : `, ${percent(s.clear)} clear`}`;
     $(id).setAttribute('aria-expanded', String(!$('dates').hidden && (id === 'day-then') === (editing === 'then')));
   };
   pill('day', now, 'Choose a date');

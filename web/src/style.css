@@ -7,7 +7,9 @@
 }
 * { box-sizing: border-box; min-width: 0; }
 [hidden] { display: none !important; }
-body { margin: 0; height: 100dvh; overflow: hidden; }
+/* Phones let a finger slide the whole page when anything is wider than the screen, unless it is fixed and cut off. */
+html { overflow: hidden; overscroll-behavior: none; }
+body { position: fixed; inset: 0; margin: 0; height: 100dvh; overflow: clip; }
 #map { position: absolute; inset: 0; background: #eef0f3; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
@@ -99,7 +101,8 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
 
 @page { margin: 14mm; }
 @media print {
-  body:has(#print > *) { height: auto; overflow: visible; font-size: 10pt; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  html:has(#print > *) { overflow: visible; }
+  body:has(#print > *) { position: static; height: auto; overflow: visible; font-size: 10pt; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   body:has(#print > *) > :not(#print) { display: none; }
   #print { display: block; }
   #print h1 { font-size: 20pt; }
@@ -133,14 +136,15 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
 #results li:last-child button { border-bottom: 0; }
 #places { flex: none; display: flex; gap: 6px; max-width: 100%; padding: 2px 2px 6px; margin: -2px -2px -6px; overflow-x: auto; scrollbar-width: none; }
 #places button { flex: none; min-height: 40px; padding: 0 14px; border: 0; border-radius: 20px; font-size: 15px; }
-#dates-bar { display: flex; gap: 6px; }
+#dates-bar { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }
 #dates-bar > * { margin: 0; border: 0; border-radius: 10px; min-height: 44px; }
+#dates-bar > * { flex: none; max-width: 100%; }
 #to-report { padding: 0 11px; }
 #compare { padding: 0 12px; }
 #uncompare { flex: none; width: 40px; padding: 0; font-size: 22px; font-weight: 400; order: 2; }
 #to-report { order: 3; }
-.day { padding: 7px 12px; text-align: left; white-space: nowrap; line-height: 1.3; }
-.day b { font-weight: 650; }
+.day { padding: 7px 12px; text-align: left; line-height: 1.3; }
+.day b { font-weight: 650; white-space: nowrap; }
 .day b::after { content: ''; display: inline-block; width: 7px; height: 7px; margin: 0 2px 3px 7px; border: solid var(--accent); border-width: 0 2px 2px 0; rotate: 45deg; }
 .day[aria-expanded='true'] b::after { rotate: 225deg; margin-bottom: 0; }
 .day span { display: block; font-size: 13px; font-weight: 400; color: var(--soft); }
@@ -194,7 +198,7 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
 }
 @media (max-width: 760px) {
   #dates-bar { gap: 4px; }
-  #dates-bar > .day, #dates-bar > #to-report { padding-inline: 8px; font-size: 15px; }
+  #dates-bar > .day, #dates-bar > #to-report, #dates-bar > #compare { padding-inline: 8px; font-size: 15px; }
   #uncompare { width: 40px; }
   body:has(#notice:not([hidden])) #speed, body:has(#dates:not([hidden])) #speed { display: none; }
   #key { flex-wrap: wrap; }

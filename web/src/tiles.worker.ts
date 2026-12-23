@@ -1,11 +1,12 @@
 /** Makes the pieces of the draggable satellite photo, away from the page so that dragging stays smooth. */
-import { keepUpTo, openCog, readWindow } from './lib/blocks';
+import { keepUpTo, openCog, readWindow, WHITE } from './lib/blocks';
+import { findImages } from './lib/catalogue';
 import { ndviChange } from './lib/change';
-import { isSouth, makeGrid, tileAt } from './lib/grid';
+import { isSouth, makeGrid, tileAt, type Aoi, type MgrsTile } from './lib/grid';
 import { paintRamp, RAMPS, stretchFor, type Stretch } from './lib/indices';
 import { paintClasses, yearsFor } from './lib/landcover';
 import { boxAround, boxOf, inside, latOf, levelFor, lonOf, mesh, metresPerPixel, needed, squaresFor, xOf, yOf, type Box, type Ring } from './lib/mosaic';
-import { daysBetween, findClear, findClearer, hints, isHidden, listScenes, maskFrom, pixelShift, resolveTile, sceneMeta, shareOf, SNOW, spanAround, WATER, type SceneMeta } from './lib/scenes';
+import { daysBetween, FAR, findClear, findClearer, hints, isHidden, listScenes, maskFrom, pixelShift, quickHaze, resolveTile, sceneMeta, shareOf, SNOW, spanAround, WATER, type Helper, type Hint, type SceneMeta } from './lib/scenes';
 import { openWater } from './lib/surface';
 import { heightWindow, slopeAndShade } from './lib/terrain';
 import type { LayerId } from './link';
@@ -56,7 +57,7 @@ self.fetch = async (...a: Parameters<typeof fetch>) => {
 };
 
 /** One date, with the brightness and the satellite that stay the same while dragging. */
-interface Look { date: string; /** Both are worked out only when a map needs them. */ first: () => Promise<string>; stretch: () => Promise<Stretch>; /** Stops the brightness step. It starts again if a map asks. */ stop: () => void; /** Whether ESA maps snow on at least 5% of the ground around the place. */ snowy: () => Promise<boolean> }
+interface Look { date: string; /** Both are worked out only when a map needs them. */ first: () => Promise<string>; stretch: () => Promise<Stretch>; /** The small colour file, or the full bands where it would be too bright to show. Known once `stretch` is. */ from: string[]; /** Stops the brightness step. It starts again if a map asks. */ stop: () => void; /** Whether ESA maps snow on at least 5% of the ground around the place. */ snowy: () => Promise<boolean> }
 const looks = new Map<string, Look>();
 
 interface File { scene: SceneMeta; zone: number; south: boolean; outline?: Ring[] }
@@ -64,14 +65,17 @@ interface File { scene: SceneMeta; zone: number; south: boolean; outline?: Ring[
 interface Source { zone: number; south: boolean; outline?: Ring[]; url: (band: string) => string; shift: () => Promise<number | null> }
 /** Classes must not be blended. */
 const CLASSES = new Set(['SCL', 'cover']);
-const sourcesOf = (files: File[]): Source[] => files.map((f) => ({ ...f, url: (b) => `${f.scene.url}${b}.tif`, shift: () => pixelShift(f.scene) }));
+const sourcesOf = (files: File[]): Source[] => files.map((f) => ({ ...f, url: (b) => `${f.scene.url}${fileOf(b)}.tif`, shift: () => pixelShift(f.scene) }));
 const BANDS = ['B04', 'B03', 'B02'];
+/** The same three from ESA's colour file, which is less than half the size. */
+const COLOUR = ['TCI:0', 'TCI:1', 'TCI:2'];
+const fileOf = (band: string) => band.split(':')[0];
 const at = (b: Box, x: number, y: number): [number, number] => [lonOf(b.x0 + (b.x1 - b.x0) * x), latOf(b.y0 + (b.y1 - b.y0) * y)];
 /** 17 by 17 points over a box, to see which files it needs. */
 const spotsIn = (b: Box) => Array.from({ length: 289 }, (_, i) => at(b, (i % 17) / 16, Math.floor(i / 17) / 16));
 
 /** Files of that day over a box, best first. One satellite goes first everywhere, so the photo does not switch between two at each square. */
-async function filesFor(box: Box, date: string, first = '', early = BANDS): Promise<File[]> {
+async function filesFor(box: Box, date: string, first = '', early = COLOUR): Promise<File[]> {
   const squares = squaresFor(box), lists = squares.map((t) => listScenes(t, date, date));
   for (const l of lists) l.catch(() => {});
   const own = squares[0]?.zone, out: File[] = [];
@@ -81,7 +85,7 @@ async function filesFor(box: Box, date: string, first = '', early = BANDS): Prom
       if ((t.zone === own) !== same) return [];
       const metas = await Promise.all((await lists[i]).map((s) => {
         // The start of each file is needed next, so it need not wait for the details.
-        for (const b of early) void openCog(`${s.url}${b}.tif`).catch(() => {});
+        for (const b of new Set(early.map(fileOf))) void openCog(`${s.url}${b}.tif`).catch(() => {});
         return sceneMeta(s);
       }));
       return metas.filter((m): m is SceneMeta => !!m).sort((a, b) => b.covers - a.covers || b.seq - a.seq).map((scene) => ({ scene, zone: t.zone, south: isSouth(t.band), outline: scene.outline }));
@@ -102,12 +106,12 @@ async function read(box: Box, n: number, bands: string[], files: Source[], signa
   const open = async (f: Source) => {
     const m = mesh(box, f.zone, f.south);
     const west = Math.min(...m.x), east = Math.max(...m.x), low = Math.min(...m.y), high = Math.max(...m.y);
-    const [shift, ...parts] = await Promise.all([f.shift(), ...bands.map(async (b) => {
+    const [shift, ...parts] = await Promise.all([bands.some((b) => /^B/.test(b)) ? f.shift() : 0, ...bands.map(async (b) => {
       const c = await openCog(f.url(b)), i = levelFor(c.levels.map((l) => l.res), wanted), l = c.levels[i];
       const x = Math.floor((west - c.x0) / l.res) - 1, y = Math.floor((c.y1 - high) / l.res) - 1;
       const w = Math.ceil((east - west) / l.res) + 4, h = Math.ceil((high - low) / l.res) + 4;
       if (x >= l.w || y >= l.h || x + w <= 0 || y + h <= 0) return null;
-      return { c, res: l.res, win: await readWindow(c, i, x, y, w, h, signal) };
+      return { c, res: l.res, win: await readWindow(c, i, x, y, w, h, signal, Number(b.split(':')[1] ?? 0)) };
     })]);
     return { m, shift: shift ?? 0, parts };
   };
@@ -133,7 +137,7 @@ async function read(box: Box, n: number, bands: string[], files: Source[], signa
             const sx = px - 0.5, sy = py - 0.5, ix = Math.floor(sx), iy = Math.floor(sy), fx = sx - ix, fy = sy - iy, q = iy * win.w + ix;
             const p0 = win.data[q], p1 = win.data[q + 1], p2 = win.data[q + win.w], p3 = win.data[q + win.w + 1];
             if (p0 && p1 && p2 && p3) value = (p0 * (1 - fx) + p1 * fx) * (1 - fy) + (p2 * (1 - fx) + p3 * fx) * fy;
-            value = Math.max(1, value - shift);
+            if (bands[b][0] === 'B') value = Math.max(1, value - shift);
           }
           out[b][i] = value;
         }
@@ -156,19 +160,34 @@ async function read(box: Box, n: number, bands: string[], files: Source[], signa
 /** Sets the brightness by the middle 10 km, once for a place and date. */
 function lookFor(date: string, lon: number, lat: number, res: number, wish = ''): Look {
   // The square under the place comes first, and there the satellite that covers most of it.
-  const first = lazy(() => filesFor(boxAround(lon, lat, 100), date, '', [...BANDS, 'SCL']).then((f) => (f.some((x) => x.scene.platform === wish) ? wish : f[0]?.scene.platform ?? '')));
+  const wide = boxAround(lon, lat, 10_000);
+  const first = lazy(() => {
+    // The squares around are needed next, so their lists need not wait.
+    for (const t of squaresFor(wide)) void listScenes(t, date, date).catch(() => {});
+    return filesFor(boxAround(lon, lat, 100), date, '', [...COLOUR, 'SCL']).then((f) => (f.some((x) => x.scene.platform === wish) ? wish : f[0]?.scene.platform ?? ''));
+  });
   let going = new AbortController();
   const stretch = lazy(async () => {
     going = new AbortController();
-    const { data } = await ofDay(boxAround(lon, lat, 10_000), Math.round(10_000 / res), date, [...BANDS, 'SCL'], await first(), going.signal);
-    const [r, g, b] = data.map((d) => Float32Array.from(d, (v) => (v ? v / 10_000 : NaN)));
-    return stretchFor([r, g, b], maskFrom(data[3]));
+    const by = async (bands: string[]) => {
+      const { data } = await ofDay(wide, Math.round(10_000 / res), date, [...bands, 'SCL'], await first(), going.signal);
+      const [r, g, b] = data.map((d) => Float32Array.from(d, (v) => (v ? v / 10_000 : NaN)));
+      return stretchFor([r, g, b], maskFrom(data[3]));
+    };
+    try {
+      const s = await by(COLOUR);
+      // Anything the colour file cannot tell apart would be plain white here anyway.
+      if (s.hi < WHITE / 10_000) { look.from = COLOUR; return s; }
+    } catch (e) { if (going.signal.aborted) throw e; }
+    look.from = BANDS;
+    return by(BANDS);
   });
   const snowy = lazy(async () => {
     const { data: [scl] } = await ofDay(boxAround(lon, lat, 10_000), Math.round(10_000 / res), date, ['SCL'], await first(), new AbortController().signal);
     return scl.filter((v) => v === SNOW).length >= scl.length * 0.05;
   });
-  return { date, first, stretch, snowy, stop: () => going.abort() };
+  const look: Look = { date, first, stretch, from: BANDS, snowy, stop: () => going.abort() };
+  return look;
 }
 
 function lazy<T>(make: () => Promise<T>): () => Promise<T> {
@@ -196,12 +215,18 @@ async function paint(look: Look, layer: MapLayer, extra: string, z: number, x: n
     const { data: [v] } = await read(box, size, ['cover'], await coverFor(box, Number(extra)), signal, true);
     return { px: paintClasses(v), w: size, seen: [...new Set(v)] };
   }
-  const bands = NEEDS[layer]!, coloured = layer === 'photo' || layer === 'infrared';
-  const [{ data }, s] = await Promise.all([look.first().then((f) => ofDay(box, size, look.date, bands, f, signal)), coloured ? look.stretch() : null]);
+  const coloured = layer === 'photo' || layer === 'infrared', bands = NEEDS[layer]!;
+  const first = look.first(), s = coloured ? look.stretch() : null;
+  s?.catch(() => {});
+  // Which files a photo is made of is only known with its brightness. Until then the colour file is likely.
+  if (layer === 'photo') await s;
+  const get = async (b: string[]) => ofDay(box, size, look.date, b, await first, signal);
+  const { data } = await (layer === 'photo' && look.from === COLOUR ? get(COLOUR).catch((e) => { signal.throwIfAborted(); console.warn(e); return get(BANDS); }) : get(bands));
   const [a, b, c] = data;
   if (s) {
+    const { lo, hi } = await s;
     const px = new Uint8ClampedArray(size * size * 4), out = new Uint32Array(px.buffer);
-    const tone = (v: number) => Math.round(255 * Math.min(1, Math.max(0, (v / 10_000 - s.lo) / (s.hi - s.lo))) ** 0.75);
+    const tone = (v: number) => Math.round(255 * Math.min(1, Math.max(0, (v / 10_000 - lo) / (hi - lo))) ** 0.75);
     // Plants reflect far more infrared than visible light, so it is toned down to match.
     const red = layer === 'infrared' ? 0.45 : 1;
     for (let i = 0; i < out.length; i++) if (a[i]) out[i] = 0xff000000 | (tone(c[i]) << 16) | (tone(b[i]) << 8) | tone(a[i] * red);
@@ -279,10 +304,27 @@ async function heightsIn(q: { west: number; south: number; east: number; north: 
 /** Days with ground in the image at a point. Reads only the start of each scene file. */
 async function daysAt(lon: number, lat: number, from: string, to: string): Promise<string[]> {
   if (from > to) return [];
+  const known = await findImages(lon, lat, from, to);
+  if (known) return known.days;
   const lists = await Promise.all(squaresFor(boxAround(lon, lat, 100)).map((t) => listScenes(t, from, to)));
   const found = await Promise.all((await hints(lists.flat())).map(async (h) => (inside(h.outline ?? (await sceneMeta(h.scene))?.outline, lon, lat) ? h.scene.date : '')));
   return [...new Set(found.filter(Boolean))].sort();
 }
+
+/** Looks at images through the same downloads as the photo, so the one that is chosen shows at once. */
+const helper = ({ lon, lat, size }: Aoi, tile: MgrsTile, images: Hint[] | null): Helper => ({
+  images,
+  expect: (s) => { for (const b of ['TCI', 'B08']) void openCog(`${s.url}${b}.tif`).catch(() => {}); },
+  hazy: async (scene, signal = new AbortController().signal) => {
+    // This image will probably be shown, so what the photo needs first can load meanwhile.
+    void filesFor(boxAround(lon, lat, 10_000), scene.date, '', [...COLOUR, 'SCL']).catch(() => {});
+    const file = sourcesOf([{ scene, zone: tile.zone, south: isSouth(tile.band), outline: scene.outline }]);
+    const { data } = await read(boxAround(lon, lat, size), Math.round(size / (size > 8000 ? COARSE_HAZE : FINE_HAZE)), [...COLOUR, 'B08', 'SCL'], file, signal, true);
+    return quickHaze(data);
+  },
+});
+/** Metres per pixel for judging haze. Large areas use the same coarse copy as the first photo. */
+const COARSE_HAZE = 130, FINE_HAZE = 80;
 
 async function answer(q: Question, signal: AbortSignal, cloudy: () => void): Promise<Replies[keyof Replies]> {
   if (q.what === 'heights') return heightsIn(q);
@@ -303,10 +345,12 @@ async function answer(q: Question, signal: AbortSignal, cloudy: () => void): Pro
     const known = scl.filter((v) => v > 0);
     return { covered: true, clear: known.length ? shareOf(maskFrom(known)) : 0 };
   }
-  const aoi = { lon, lat, size: q.size ?? 10_000 }, tile = await resolveTile(aoi);
+  const aoi = { lon, lat, size: q.size ?? 10_000 }, stale = () => signal.aborted;
+  // The catalogue knows the images of half a year around the date in one answer.
+  const [tile, images] = await Promise.all([resolveTile(aoi), findImages(lon, lat, ...spanAround(q.date, FAR, q.today))]);
   if (!tile) return 'no images';
-  const grid = makeGrid(aoi, tile, 20), stale = () => signal.aborted;
-  const look = q.above === undefined ? await findClear(tile, grid, q.date, q.today, stale, cloudy) : await findClearer(tile, grid, q.date, q.today, q.above, stale);
+  const grid = makeGrid(aoi, tile, 20), known = images?.in(tile), help = helper(aoi, tile, known?.length ? known : null);
+  const look = q.above === undefined ? await findClear(tile, grid, q.date, q.today, stale, cloudy, help) : await findClearer(tile, grid, q.date, q.today, q.above, stale, help);
   return look && look.clear >= 0.05 ? { date: look.scene.date, platform: look.scene.platform, clear: look.clear, hazy: look.hazy } : null;
 }
 

@@ -21,6 +21,7 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 |---|---|
 | Street map | OpenFreeMap, OpenMapTiles, OpenStreetMap contributors |
 | Satellite images | Copernicus Sentinel-2 L2A, 10 m, `sentinel-cogs` bucket on AWS (Element 84) |
+| List of images | Earth Search by Element 84, free and without a key |
 | Land cover | Impact Observatory, Microsoft and Esri, 10 m, yearly from 2017, CC BY 4.0, `io-10m-annual-lulc` bucket on AWS |
 | Elevation, slope | Terrain Tiles on AWS (SRTM and others), about 30 m |
 | Place search | OpenStreetMap Nominatim, one request per search |
@@ -70,6 +71,13 @@ still open, with the same box, images and numbers. `site.html` and `explore.html
 - **Speed:** the class map is small, so it is read first, for 6 images and then 12 at a time. The haze check
   reads colour bands of several MB, so it runs only on images clear enough to win. The same pixels then make
   the first, coarse picture while the sharp one loads.
+- **Which images exist** comes from Element 84's open catalogue (Earth Search) in one request, instead of a
+  hundred small files. If it does not answer within 2.5 s, the archive folders are read as before.
+- **The photo** is made from ESA's colour file (TCI), under half the size of the three bands. It is pure white
+  above a reflectance of 0.25, so where the brightness range goes higher, as in thick smoke, desert or snow,
+  the full bands are used. All index maps, reports and trends always use the full bands.
+- **Quick haze check:** the search reads haze from the same colour file. Close calls and places with snow
+  get the full check, so the chosen date stays the same.
 
 - **Brightness between squares:** ESA corrects haze for each 110 km square on its own. In some older images two
   neighbours differ a little, which shows as a straight edge in the photo (Nusantara 2019, about 0.07 NDVI).

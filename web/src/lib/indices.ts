@@ -65,12 +65,16 @@ export function paintRamp(a: Float32Array, r: Ramp, shade?: Float32Array): Uint8
  * Haze that the cloud mask misses. Plants are dark in blue light, so plant pixels that all look
  * bright in blue mean haze. Needs some plants: on desert or ice this cannot tell, and says no.
  */
-export function isHazy(blue: Float32Array, red: Float32Array, nir: Float32Array, mask: Uint8Array): boolean {
+export const isHazy = (blue: Float32Array, red: Float32Array, nir: Float32Array, mask: Uint8Array): boolean => hazeOf(blue, red, nir, mask) > HAZY;
+export const HAZY = 0.05;
+
+/** How bright the darkest plants are in blue light. 0 without enough plants to tell. */
+export function hazeOf(blue: Float32Array, red: Float32Array, nir: Float32Array, mask: Uint8Array): number {
   const v = normDiff(nir, red), b: number[] = [];
   let seen = 0;
   for (let i = 0; i < v.length; i++) if (mask[i] && Number.isFinite(v[i])) { seen++; if (v[i] > 0.3) b.push(blue[i]); }
-  if (!seen || b.length < seen * 0.1) return false;
-  return b.sort((x, y) => x - y)[Math.floor(b.length * 0.1)] > 0.05;
+  if (!seen || b.length < seen * 0.1) return 0;
+  return b.sort((x, y) => x - y)[Math.floor(b.length * 0.1)];
 }
 
 export interface Stretch { lo: number; hi: number }

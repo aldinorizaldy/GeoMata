@@ -5,7 +5,7 @@
 import { getDecoder } from 'geotiff';
 import { spread, tiff } from './raster';
 
-interface Level { /** Metres per pixel. */ res: number; w: number; h: number; block: number; across: number; /** Where a block starts and its size in the file. */ find: (i: number) => Promise<[number, number]>; bits: number; packing: number; steps: boolean }
+interface Level { /** Metres per pixel. */ res: number; w: number; h: number; block: number; across: number; /** Where a block starts and its size in the file. */ find: (i: number) => Promise<[number, number]>; bits: number; /** Numbers per pixel: 3 in the colour file, 1 in all others. */ per: number; packing: number; steps: boolean }
 export interface Cog { url: string; /** Top-left corner in metres. */ x0: number; y1: number; levels: Level[] }
 
 const DEFLATE = new Set([8, 32946]), LZW = 5;
@@ -18,9 +18,11 @@ export function openCog(url: string): Promise<Cog> {
       const t = await tiff(url), n = await t.getImageCount(), box = (await t.getImage(0)).getBoundingBox();
       const levels = await Promise.all(Array.from({ length: n }, async (_, i) => {
         const img = await t.getImage(i), d = img.fileDirectory;
-        const [bits, packing, predictor] = await Promise.all((['BitsPerSample', 'Compression', 'Predictor'] as const).map((k) => (d.hasTag(k) ? d.loadValue(k) : 1)));
+        const [bits, packing, predictor, planes] = await Promise.all((['BitsPerSample', 'Compression', 'Predictor', 'PlanarConfiguration'] as const).map((k) => (d.hasTag(k) ? d.loadValue(k) : 1)));
         if (!DEFLATE.has(packing as number) && packing !== LZW) throw new Error('This image is packed in an unknown way.');
         if (predictor !== 1 && predictor !== 2) throw new Error('This image is stored in an unknown way.');
+        const per = img.getSamplesPerPixel();
+        if (per > 1 && planes !== 1) throw new Error('This image is stored in an unknown way.');
         const w = img.getWidth(), h = img.getHeight(), block = img.getTileWidth(), across = Math.ceil(w / block);
         // Land cover files have an index of 90,000 blocks, so only the entries needed are read.
         const long = across * Math.ceil(h / block) > 2000;
@@ -30,7 +32,7 @@ export function openCog(url: string): Promise<Cog> {
           const pair = all ? (await all).map((v) => v[n]) : await Promise.all([d.loadValueIndexed('TileOffsets', n), d.loadValueIndexed('TileByteCounts', n)]);
           return [Number(pair[0] ?? 0), Number(pair[1] ?? 0)];
         };
-        return { res: (box[2] - box[0]) / w, w, h, block, across, find, bits: (bits as ArrayLike<number>)[0] ?? (bits as unknown as number), packing: packing as number, steps: predictor === 2 };
+        return { res: (box[2] - box[0]) / w, w, h, block, across, find, bits: (bits as ArrayLike<number>)[0] ?? (bits as unknown as number), per, packing: packing as number, steps: predictor === 2 };
       }));
       return { url, x0: box[0], y1: box[3], levels };
     })();
@@ -41,9 +43,9 @@ export function openCog(url: string): Promise<Cog> {
   return c;
 }
 
-/** Undoes the storage trick where each number holds the step from its left neighbour. */
-export function undoSteps(v: Uint16Array | Uint8Array, width: number) {
-  for (let r = 0; r < v.length; r += width) for (let i = r + 1; i < r + width; i++) v[i] += v[i - 1];
+/** Undoes the storage trick where each number holds the step from its left neighbour. `per` is how many numbers a pixel has. */
+export function undoSteps(v: Uint16Array | Uint8Array, width: number, per = 1) {
+  for (let r = 0; r < v.length; r += width * per) for (let i = r + per; i < r + width * per; i++) v[i] += v[i - per];
   return v;
 }
 
@@ -79,7 +81,7 @@ const inLine = (rank: number, signal: AbortSignal, work: () => Promise<ArrayBuff
 async function download(c: Cog, level: number, i: number, signal: AbortSignal): Promise<Pixels> {
   const l = c.levels[level], [from, size] = await l.find(i);
   signal.throwIfAborted();
-  const make = (b?: ArrayBuffer): Pixels => (l.bits === 8 ? (b ? new Uint8Array(b) : new Uint8Array(l.block ** 2)) : b ? new Uint16Array(b) : new Uint16Array(l.block ** 2));
+  const long = l.block ** 2 * l.per, make = (b?: ArrayBuffer): Pixels => (l.bits === 8 ? (b ? new Uint8Array(b) : new Uint8Array(long)) : b ? new Uint16Array(b) : new Uint16Array(long));
   // Blocks without any data may be left out of the file.
   if (!size) return make();
   const packed = await inLine(level, signal, async () => {
@@ -94,7 +96,7 @@ async function download(c: Cog, level: number, i: number, signal: AbortSignal): 
   const plain = l.packing === LZW
     ? await (await getDecoder(LZW, { tileWidth: l.block, tileHeight: l.block, predictor: 1, bitsPerSample: l.bits, planarConfiguration: 1 } as never)).decodeBlock(packed) as ArrayBuffer
     : await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();
-  return l.steps ? undoSteps(make(plain), l.block) : make(plain);
+  return l.steps ? undoSteps(make(plain), l.block, l.per) : make(plain);
 }
 
 function readBlock(c: Cog, level: number, i: number, signal: AbortSignal): Promise<Pixels> {
@@ -124,14 +126,23 @@ function readBlock(c: Cog, level: number, i: number, signal: AbortSignal): Promi
 
 export interface Window { data: Pixels; x: number; y: number; w: number; h: number }
 
-/** Pixels `x` to `x + w` and `y` to `y + h` of one level. Outside the file they are 0, which means no data. */
-export async function readWindow(c: Cog, level: number, x: number, y: number, w: number, h: number, signal: AbortSignal): Promise<Window> {
-  const l = c.levels[level], B = l.block, data = l.bits === 8 ? new Uint8Array(w * h) : new Uint16Array(w * h);
+/**
+ * The colour file holds red, green and blue as 1 to 255 in equal steps, the same for all years. This
+ * gives the stored number of the band itself. 0 is no data, and 255 is anything brighter than `WHITE`.
+ */
+export const fromColour = (v: number) => (v ? Math.max(1, Math.round(v * 9.833 - 4.8)) : 0);
+export const WHITE = 2500;
+const COLOUR = Uint16Array.from({ length: 256 }, (_, v) => fromColour(v));
+
+/** Pixels `x` to `x + w` and `y` to `y + h` of one level. Outside the file they are 0, which means no data. In the colour file, `part` is 0 for red, 1 for green and 2 for blue. */
+export async function readWindow(c: Cog, level: number, x: number, y: number, w: number, h: number, signal: AbortSignal, part = 0): Promise<Window> {
+  const l = c.levels[level], B = l.block, data = l.bits === 8 && l.per === 1 ? new Uint8Array(w * h) : new Uint16Array(w * h);
   const jobs: Promise<void>[] = [];
   for (let by = Math.max(0, Math.floor(y / B)); by * B < Math.min(y + h, l.h); by++) for (let bx = Math.max(0, Math.floor(x / B)); bx * B < Math.min(x + w, l.w); bx++) {
     jobs.push(readBlock(c, level, by * l.across + bx, signal).then((v) => {
       const a = Math.max(x, bx * B), b = Math.min(x + w, (bx + 1) * B, l.w), end = Math.min(y + h, (by + 1) * B, l.h);
-      for (let r = Math.max(y, by * B); r < end; r++) data.set(v.subarray((r - by * B) * B + a - bx * B, (r - by * B) * B + b - bx * B), (r - y) * w + a - x);
+      if (l.per > 1) for (let r = Math.max(y, by * B); r < end; r++) for (let c = a, from = ((r - by * B) * B + a - bx * B) * l.per + part, to = (r - y) * w + a - x; c < b; c++, from += l.per) data[to++] = COLOUR[v[from]];
+      else for (let r = Math.max(y, by * B); r < end; r++) data.set(v.subarray((r - by * B) * B + a - bx * B, (r - by * B) * B + b - bx * B), (r - y) * w + a - x);
     }));
   }
   await Promise.all(jobs);

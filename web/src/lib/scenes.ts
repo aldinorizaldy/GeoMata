@@ -3,8 +3,9 @@
  *
  * The bucket allows cross-origin listing and range reads, so no search API or server is needed.
  */
+import { WHITE } from './blocks';
 import { candidateTiles, tileKey, withRes, type Aoi, type Grid, type MgrsTile } from './grid';
-import { isHazy } from './indices';
+import { hazeOf, HAZY, isHazy } from './indices';
 import { darkest, prepare, readGrid, spread } from './raster';
 
 const BUCKET = 'https://sentinel-cogs.s3.us-west-2.amazonaws.com/';
@@ -20,7 +21,7 @@ export const isoDay = (t: number) => new Date(t).toISOString().slice(0, 10);
 export const daysBetween = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / DAY;
 
 const memo = new Map<string, Promise<unknown>>();
-function once<T>(key: string, make: () => Promise<T>): Promise<T> {
+export function once<T>(key: string, make: () => Promise<T>): Promise<T> {
   if (!memo.has(key)) {
     const p = make();
     p.catch(() => memo.delete(key));
@@ -85,14 +86,17 @@ export const sceneMeta = (s: Scene): Promise<SceneMeta | null> =>
   once(s.id, async () => {
     const r = await fetch(spread(`${s.url}${s.id}.json`));
     if (!r.ok) return null;
-    const { properties: p, geometry: g } = await r.json();
-    return {
-      ...s, baseline: p['s2:processing_baseline'] ?? '',
-      offsetApplied: p['earthsearch:boa_offset_applied'] === true,
-      covers: 1 - (p['s2:nodata_pixel_percentage'] ?? 0) / 100,
-      outline: outlines(g),
-    };
+    return metaFrom(s, await r.json());
   });
+
+/** What is used of a scene file. */
+export interface SceneFile { geometry?: { type: string; coordinates: unknown }; properties: { 'eo:cloud_cover'?: number; 's2:processing_baseline'?: string; 's2:nodata_pixel_percentage'?: number; 'earthsearch:boa_offset_applied'?: boolean } }
+export const metaFrom = (s: Scene, { properties: p, geometry: g }: SceneFile): SceneMeta => ({
+  ...s, baseline: p['s2:processing_baseline'] ?? '',
+  offsetApplied: p['earthsearch:boa_offset_applied'] === true,
+  covers: 1 - (p['s2:nodata_pixel_percentage'] ?? 0) / 100,
+  outline: outlines(g),
+});
 
 export const WATER = 6;
 export const SNOW = 11;
@@ -117,6 +121,21 @@ export function withSnow(classes: Uint16Array, blue: Float32Array, red: Float32A
 
 /** 1 where the ground is visible, 0 where it is hidden. */
 export const maskFrom = (classes: ArrayLike<number>, hidden = isHidden) => Uint8Array.from(classes, (v) => (hidden(v) ? 0 : 1));
+
+/**
+ * Haze from the small colour file, with infrared and ESA's classes, as stored numbers. This reads up to
+ * 0.006 higher than the full bands, and cannot be trusted on snow. Null when too close to call.
+ */
+export function quickHaze([r, , b, n, scl]: ArrayLike<number>[]): boolean | null {
+  let snow = 0;
+  for (let i = 0; i < scl.length; i++) if (scl[i] === SNOW) snow++;
+  if (snow > scl.length * 0.02) return null;
+  const share = (a: ArrayLike<number>) => Float32Array.from(a, (v) => (v ? v / 10_000 : NaN)), red = share(r), nir = share(n);
+  // Red this bright is sand or cloud. Its true value is lost, so it must not look like plants.
+  for (let i = 0; i < red.length; i++) if (r[i] >= WHITE) nir[i] = red[i];
+  const haze = hazeOf(share(b), red, nir, maskFrom(scl));
+  return haze > HAZY - 0.002 && haze < HAZY + 0.008 ? null : haze > HAZY;
+}
 
 export const shareOf = (mask: Uint8Array) => mask.reduce((n, v) => n + v, 0) / mask.length;
 
@@ -165,6 +184,9 @@ const onSite = (g: Grid) => `${g.zone}:${g.x0}:${g.y1}:${g.w * g.res}`;
 export const clearShare = (scene: Scene, grid: Grid, signal?: AbortSignal): Promise<number> =>
   once(`clear:${scene.id}:${onSite(grid)}`, async () => shareOf(maskFrom(await readClasses(scene, withRes(grid, lookRes(grid)), signal))));
 
+/** Lighter ways to look at images, for a search that shows the photo afterwards. */
+export interface Helper { /** All images around the date that hold the place, if known. */ images: Hint[] | null; /** Judges haze from data that the photo needs too. Null when it cannot tell. */ hazy: (m: SceneMeta, signal?: AbortSignal) => Promise<boolean | null>; /** Starts on the files of an image that will probably be shown. */ expect: (s: Scene) => void }
+
 /** Starts on the files of an image that will probably be shown. */
 export function expect(scene: Scene) {
   void sceneMeta(scene).catch(() => {});
@@ -172,12 +194,16 @@ export function expect(scene: Scene) {
 }
 
 /** Rates an image over the square. The haze check reads three bands, a few MB, so ask only when it matters. */
-export const lookAt = (scene: Scene, grid: Grid, signal?: AbortSignal): Promise<Look | null> =>
+export const lookAt = (scene: Scene, grid: Grid, signal?: AbortSignal, help?: Helper): Promise<Look | null> =>
   once(`look:${scene.id}:${onSite(grid)}`, async () => {
     const g = withRes(grid, lookRes(grid));
     const [meta, clear] = await Promise.all([sceneMeta(scene), clearShare(scene, grid, signal)]);
     if (!meta) return null;
     if (clear < WORTH_READING) return { scene: meta, clear, hazy: false, sure: true };
+    if (help) {
+      const [hazy, shift] = await Promise.all([help.hazy(meta, signal), pixelShift(meta)]);
+      if (hazy !== null) return { scene: meta, clear, hazy, sure: shift !== null };
+    }
     // Not needed for the check, but the first picture is made of it.
     void readBand(meta, 'B03', g, signal).catch(() => {});
     const [blue, red, nir, seen, shift] = await Promise.all([readBand(meta, 'B02', g, signal), readBand(meta, 'B04', g, signal), readBand(meta, 'B08', g, signal), readClasses(meta, g, signal), pixelShift(meta)]);
@@ -192,14 +218,16 @@ export const rate = (l: Look, date: string) =>
 
 /** A clear place needs only a few images, so the first group is small. */
 const FIRST = 6, NEXT = 12;
+/** Milliseconds a nearer image is ahead in the haze check. */
+const LEAD = 600;
 
 /**
  * The best image near a date. Takes the nearest good one, so a clear place loads fast. The longer
  * the search, the more cloud it accepts, because very cloudy places may have nothing better.
  */
-export async function pickScene(list: Scene[], grid: Grid, date: string, cancelled = () => false, onCloudy = () => {}, settle = true): Promise<Look | null> {
+export async function pickScene(list: Scene[], grid: Grid, date: string, cancelled = () => false, onCloudy = () => {}, settle = true, help?: Helper): Promise<Look | null> {
   const near = [...list].sort((a, b) => daysBetween(a.date, date) - daysBetween(b.date, date) || b.seq - a.seq);
-  return firstGood(near, grid, date, cancelled, onCloudy, settle);
+  return firstGood(near, grid, date, cancelled, onCloudy, settle, help);
 }
 
 export interface Hint { scene: Scene; /** Cloud over the whole 110 km scene, in percent. */ cloud: number; outline?: Ring[] }
@@ -232,10 +260,13 @@ export const hints = async (list: Scene[]): Promise<Hint[]> =>
  * The same over a long period, for cloudy places. The scene files say how cloudy the whole scene is,
  * which is a fair hint of where to look first. The square itself still decides.
  */
-export async function pickFar(list: Scene[], grid: Grid, date: string, cancelled = () => false): Promise<Look | null> {
-  const cost = (h: Hint) => h.cloud + daysBetween(h.scene.date, date) * 0.35;
-  return firstGood((await hints(list)).sort((a, b) => cost(a) - cost(b)).slice(0, 48).map((h) => h.scene), grid, date, cancelled);
+export async function pickFar(list: Hint[], grid: Grid, date: string, cancelled = () => false, help?: Helper): Promise<Look | null> {
+  return firstGood(likely(list, date), grid, date, cancelled, undefined, true, help);
 }
+const likely = (list: Hint[], date: string) => {
+  const cost = (h: Hint) => h.cloud + daysBetween(h.scene.date, date) * 0.35;
+  return [...list].sort((a, b) => cost(a) - cost(b)).slice(0, 48).map((h) => h.scene);
+};
 
 /** Days searched either side of a date: first near it, then wider for cloudy places. */
 export const NEAR = 45, FAR = 180;
@@ -247,21 +278,24 @@ export function spanAround(date: string, days: number, today: string): [string, 
 }
 
 /** The best image near a date, or further away when all near it are cloudy. */
-export async function findClear(tile: MgrsTile, grid: Grid, date: string, today: string, stale = () => false, onCloudy = () => {}): Promise<Look | null> {
-  const wide = () => listScenes(tile, ...spanAround(date, FAR, today));
+export async function findClear(tile: MgrsTile, grid: Grid, date: string, today: string, stale = () => false, onCloudy = () => {}, help?: Helper): Promise<Look | null> {
+  const wide = async () => help?.images ?? hints(await listScenes(tile, ...spanAround(date, FAR, today)));
   // A first group without a good image often means a wider search, so get that ready.
-  const early = () => { onCloudy(); void wide().then(hints).catch(() => {}); };
-  const list = await listScenes(tile, ...spanAround(date, NEAR, today));
-  const good = await pickScene(list, grid, date, stale, early, false);
+  const early = () => {
+    onCloudy();
+    void wide().then((l) => { if (help?.images) for (const s of likely(l, date).slice(0, FIRST)) void clearShare(s, grid).catch(() => {}); }).catch(() => {});
+  };
+  const list = help?.images?.map((h) => h.scene).filter((s) => daysBetween(s.date, date) <= NEAR) ?? await listScenes(tile, ...spanAround(date, NEAR, today));
+  const good = await pickScene(list, grid, date, stale, early, false, help);
   if (good || stale()) return good;
   // None near is good. The haze check costs MBs, so it runs only on images that could still win.
   const most = (s: { scene: Scene; clear: number }) => s.clear - daysBetween(s.scene.date, date) * 0.003;
   const near = (await Promise.all(list.map(async (scene) => ({ scene, clear: await clearShare(scene, grid).catch(() => -1) }))))
     .filter((s) => s.clear >= 0).sort((a, b) => most(b) - most(a)).slice(0, 4);
-  const looks = async (some: typeof near) => (await Promise.all(some.map((s) => lookAt(s.scene, grid).catch(() => null)))).filter((l): l is Look => !!l).sort((a, b) => rate(b, date) - rate(a, date));
+  const looks = async (some: typeof near) => (await Promise.all(some.map((s) => lookAt(s.scene, grid, undefined, help).catch(() => null)))).filter((l): l is Look => !!l).sort((a, b) => rate(b, date) - rate(a, date));
   const fair = (await looks(near.filter((s) => s.clear >= 0.8)))[0];
   if (stale() || (fair && isGood(fair, 0.8))) return fair ?? null;
-  const far = await pickFar(await wide(), grid, date, stale);
+  const far = await pickFar(await wide(), grid, date, stale, help);
   if (stale()) return null;
   const best = (await looks(near.filter((s) => !far || most(s) > rate(far, date))))[0];
   return far && best && rate(best, date) <= rate(far, date) ? far : best ?? far;
@@ -271,37 +305,48 @@ export async function findClear(tile: MgrsTile, grid: Grid, date: string, today:
  * A clearly better image than the one on show, within six months. Being clear counts for more here than
  * being near. Null when nothing beats `above`, the share in sight now, by at least a tenth.
  */
-export async function findClearer(tile: MgrsTile, grid: Grid, date: string, today: string, above: number, stale = () => false): Promise<Look | null> {
+export async function findClearer(tile: MgrsTile, grid: Grid, date: string, today: string, above: number, stale = () => false, help?: Helper): Promise<Look | null> {
   const cost = (h: Hint) => h.cloud + daysBetween(h.scene.date, date) * 0.1;
-  const list = (await hints((await listScenes(tile, ...spanAround(date, FAR, today))).filter((s) => s.date !== date))).sort((a, b) => cost(a) - cost(b)).map((h) => h.scene);
+  const list = (help?.images ?? await hints(await listScenes(tile, ...spanAround(date, FAR, today)))).filter((h) => h.scene.date !== date).sort((a, b) => cost(a) - cost(b)).map((h) => h.scene);
   const score = (l: Look) => l.clear - (l.hazy ? 0.4 : 0) - (l.sure ? 0 : 0.3) - daysBetween(l.scene.date, date) * 0.0005;
   const looks: Look[] = [];
   for (let i = 0; i < Math.min(list.length, 48) && !stale(); i += NEXT) {
     const seen = await Promise.all(list.slice(i, i + NEXT).map(async (scene) => ({ scene, clear: await clearShare(scene, grid).catch(() => 0) })));
     const best = seen.filter((s) => s.clear > above + 0.1).sort((a, b) => b.clear - a.clear).slice(0, 4);
-    for (const l of await Promise.all(best.map((s) => lookAt(s.scene, grid).catch(() => null)))) if (l) looks.push(l);
+    for (const l of await Promise.all(best.map((s) => lookAt(s.scene, grid, undefined, help).catch(() => null)))) if (l) looks.push(l);
     looks.sort((a, b) => score(b) - score(a));
     if (looks[0] && isGood(looks[0], 0.9)) return looks[0];
   }
   return looks[0] && score(looks[0]) > above ? looks[0] : null;
 }
 
-async function firstGood(near: Scene[], grid: Grid, date: string, cancelled: () => boolean, onCloudy = () => {}, settle = true): Promise<Look | null> {
+async function firstGood(near: Scene[], grid: Grid, date: string, cancelled: () => boolean, onCloudy = () => {}, settle = true, help?: Helper): Promise<Look | null> {
   const seen: { scene: Scene; clear: number }[] = [], looks = new Map<string, Look>();
   const look = async (s: Scene, signal?: AbortSignal) => {
-    const l = await lookAt(s, grid, signal).catch(() => null);
+    const l = await lookAt(s, grid, signal, help).catch(() => null);
     if (l) looks.set(s.id, l);
     return l;
   };
-  if (near.length) expect(near[0]);
+  if (near.length) (help?.expect ?? expect)(near[0]);
   for (let i = 0; i < near.length && !cancelled(); i += i ? NEXT : FIRST) {
     if (i === FIRST) onCloudy();
     const enough = Math.max(0.8, 0.95 - (i / FIRST) * 0.04);
     // Started together, but judged nearest first, so a good near image need not wait for the others.
     const stop = new AbortController();
-    const group = near.slice(i, i ? i + NEXT : FIRST).map(async (scene) => {
-      const clear = await clearShare(scene, grid, stop.signal).catch(() => -1);
-      return { scene, clear, look: clear >= enough ? look(scene, stop.signal) : null };
+    let before: Promise<unknown> = Promise.resolve();
+    const group = near.slice(i, i ? i + NEXT : FIRST).map((scene) => {
+      const ahead = before;
+      const judged = (async () => {
+        const clear = await clearShare(scene, grid, stop.signal).catch(() => -1);
+        // The haze check is the large part. A nearer image gets a short lead, as it often settles the search.
+        const check = async () => {
+          if (help) await Promise.race([ahead, new Promise((ok) => setTimeout(ok, LEAD))]);
+          return stop.signal.aborted ? null : look(scene, stop.signal);
+        };
+        return { scene, clear, look: clear >= enough ? check() : null };
+      })();
+      before = Promise.all([ahead, judged.then((j) => j.look)]);
+      return judged;
     });
     for (const g of group) {
       const { scene, clear, look: l } = await g, r = await l;
