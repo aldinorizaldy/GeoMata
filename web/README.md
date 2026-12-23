@@ -200,6 +200,13 @@ there, and the whole tab used about 0.7 GB at most. This was not measured on a r
 **Fire view** shows B12, B8A and B04 as red, green and blue, from 0 to 0.5, 0.5 and 0.25, on every date the same. Cloud
 and smoke are not removed.
 
+As long as a visitor has not chosen a place or date, Fire view opens near Palangka Raya on 1 October 2026, with 285 possible
+fires. The Palangka Raya button followed by Fire view does the same. That list was made beforehand by the site's own search
+and is stored in `public/opening/2026-10-01-fires.json` (30 KB), so it costs no search. Make it again when a rule in
+`lib/fire.ts` changes; the bounds are in `examples.ts`. The table below says 283 for the same area, because that study
+compared with other earlier dates. In Fire view, the date box shows the very day that is picked, as the clearest image
+would skip smoke.
+
 **Possible active fire** (`src/lib/fire.ts`), on 20 m pixels with reflectance from 0 to 1:
 
 - B12 is at least 1.4 x B11, at least 1.4 x B8A and at least 0.15. Or B11 is at least 2 x B8A, and B11 and B12 are both

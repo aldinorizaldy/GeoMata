@@ -3,7 +3,7 @@ import '@fontsource-variable/instrument-sans';
 import './style.css';
 import { AttributionControl, Map as GlMap, NavigationControl, ScaleControl } from 'maplibre-gl';
 import { $, el } from './dom';
-import { EXAMPLES } from './examples';
+import { EXAMPLES, FIRES } from './examples';
 import { longDate, percent, shortDate } from './format';
 import { swatch, LAYERS } from './data';
 import { differentSeasons, yearsBefore } from './lib/change';
@@ -16,6 +16,7 @@ import { addStreets, BLANK } from './map';
 import type { Plots } from './plots';
 import type { Area } from './area';
 import type { Finder } from './finder';
+import { roomBeside } from './room';
 import { bindCustom } from './custom';
 import { detailOf, readFormula, titleOf, type Formula } from './lib/formula';
 import { Engine, MIN_ZOOM, Satellite } from './satellite';
@@ -255,12 +256,15 @@ function showFormula(text: string, ends?: [number, number]): string {
 function choose(l: MapLayer) {
   toggleCustom(false);
   if (l === layer) return;
+  if (l === 'fire' && undecided && !area?.aoi && !plots?.any) { void showFires(); return; }
   const was = onGround();
   layer = l;
   begin('New map');
   // While the ground is on show no photo is looked for, so that may still be to do.
   if (!onGround() && !now.day && !searching) { legend(); editing = 'now'; void findClearest(now.asked); } else void draw();
-  if (onGround() !== was) { if (onGround()) notice(); else checkSoon(); }
+  if (onGround() !== was) { if (onGround()) notice(); }
+  // Fire view does not ask for a clearer date, and the other maps do.
+  if (l === 'fire') notice(); else if (!onGround()) checkSoon();
   drawDate();
 }
 
@@ -322,6 +326,24 @@ async function findFires(day: string) {
   if (!finder) { const { Finder: Made } = await import('./finder'); finder ??= new Made(map); }
   hideIntro(); notice(); togglePanel(false); toggleCustom(false); area?.close(); plots?.close();
   finder.open(day);
+}
+
+/** True while the visitor has not chosen a place or date of their own. Then Fire view opens where there were many fires. */
+let undecided = !linked, home = { lat: start.lat, lon: start.lon };
+/** Many fires at once, near Palangka Raya. They were found beforehand, so the list costs no search. */
+async function showFires() {
+  undecided = false;
+  const [west, south, east, north] = FIRES.bounds, me = opening + 1;
+  // The date to compare with belongs to the place that was on show.
+  openPlace({ lat: (south + north) / 2, lon: (west + east) / 2, zoom: MIN_ZOOM + 0.5, date: FIRES.date, layer: 'fire', name: 'Palangka Raya' });
+  const [{ Finder: Made }, ready] = await Promise.all([import('./finder'), fetch(FIRES.file).then((r) => (r.ok ? r.json() : null)).catch(() => null)]);
+  // Another place or map was chosen in the meantime.
+  if (me !== opening || layer !== 'fire' || now.day !== FIRES.date) return;
+  finder ??= new Made(map);
+  finder.open(FIRES.date, ready);
+  // Further out than MIN_ZOOM there are no images.
+  const room = roomBeside($('fires')), zoom = Math.max(MIN_ZOOM, map.cameraForBounds([[west, south], [east, north]], { padding: room })?.zoom ?? 0);
+  map.easeTo({ center: [(west + east) / 2, (south + north) / 2], zoom, offset: [(room.left - room.right) / 2, (room.top - room.bottom) / 2], duration: 0 });
 }
 
 /** Opens the choice of a second date. */
@@ -540,7 +562,8 @@ async function check() {
       const date = which === 'now' ? now.day : then?.day;
       if (!date) continue;
       const here = await engine.question({ what: 'here', date, ...at, size: Math.min(10_000, Math.max(1000, width)) }, stop.signal);
-      if (here.covered && (here.clear >= 0.8 || closed.has(date) || !$('intro-line').hidden)) continue;
+      // Fires are often under smoke, and Fire view says itself that smoke hides the ground.
+      if (here.covered && (layer === 'fire' || here.clear >= 0.8 || closed.has(date) || !$('intro-line').hidden)) continue;
       if (here.covered) {
         notice(`Cloud or smoke hides ${percent(1 - here.clear)} of this area${then?.day ? ` on ${longDate(date)}` : ''}.`, 'Find a clearer date here', () => { editing = which; begin('New date'); void findClearest(date, here.clear); });
         $('notice-close').onclick = () => { closed.add(date); notice(); checkSoon(); };
@@ -580,6 +603,7 @@ async function drawMonth(m = month) {
 function pickDay(d: string) {
   if (d === (editing === 'then' ? now.day : then?.day)) return notice('That date is already on show. Pick another one.');
   if (editing === 'now') keepExact = true;
+  undecided = false;
   hideIntro();
   begin('New date');
   showDay(exactly(d));
@@ -591,6 +615,8 @@ function togglePanel(open: boolean, which = editing) {
   if (open) toggleCustom(false);
   drawDate();
   const s = side();
+  // The clearest image skips smoke, and so the fires. In Fire view the day that is picked is the day on show.
+  if (open && layer === 'fire' && !searching && s.mode === 'clearest' && s.day) { s.mode = 'exact'; s.asked = s.day; s.clear = null; drawDate(); }
   if (open) void drawMonth((s.day || s.asked || yearsBefore(now.day || today(), 1)).slice(0, 7));
 }
 
@@ -611,7 +637,7 @@ function bindDrop() {
 }
 
 function bind() {
-  $('places').append(...PLACES.map((p) => el('button', { type: 'button', textContent: p.name, onclick: () => openPlace(p) })));
+  $('places').append(...PLACES.map((p) => el('button', { type: 'button', textContent: p.name, onclick: () => { openPlace(p); undecided = p.name === 'Palangka Raya'; home = p; } })));
   $('maps').append(...LAYERS.map((l) => { const b = el('button', { type: 'button', textContent: l.name, onclick: () => choose(l.id) }); b.dataset.id = l.id; return b; }));
   const own = el('button', { type: 'button', textContent: 'Custom', onclick: () => toggleCustom(!!$('custom').hidden) });
   own.dataset.id = 'custom';
@@ -621,7 +647,7 @@ function bind() {
   $('custom-close').onclick = () => toggleCustom(false);
   legend();
   base.onSeen = () => { if (layer === 'cover' && drawn) legend(); };
-  bindSearch((lat, lon) => openPlace({ lat, lon, zoom: CLOSE }));
+  bindSearch((lat, lon) => { undecided = false; openPlace({ lat, lon, zoom: CLOSE }); });
   bindSlider();
   for (const [id, which] of [['day', 'now'], ['day-then', 'then']] as const) $(id).onclick = () => togglePanel(!!$('dates').hidden || editing !== which, which);
   $('compare').onclick = askSecond;
@@ -652,7 +678,8 @@ function bind() {
   Object.assign(input, { min: FIRST_DAY, max: today() });
   input.onchange = () => {
     if (!isDay(input.value)) return;
-    if (side().mode === 'exact') { pickDay(input.value); return; }
+    if (side().mode === 'exact' || layer === 'fire') { pickDay(input.value); return; }
+    undecided = false;
     hideIntro(); begin('New date'); void findClearest(input.value);
   };
   // The same day of an earlier year keeps the season equal, so real change stands out.
@@ -679,13 +706,14 @@ map.once('style.load', () => {
     else if (/^Zoom/.test($('status').textContent!)) say();
     placeSlider(); drawDate();
     if (layer === 'slope' && drawn) legend();
+    if (far || Math.hypot(middle().lon - home.lon, middle().lat - home.lat) > 0.3) undecided = false;
     if ((e as { originalEvent?: Event }).originalEvent) { begin('Moving'); if (!far) void drawMonth(); }
   });
   // Close in, a tap could change the date by accident, so it only opens places from far out.
-  map.on('click', (e) => { if (finder?.tapped(e.point) || plots?.tapped(e)) return; if (map.getZoom() < MIN_ZOOM) { const p = e.lngLat.wrap(); openPlace({ lat: p.lat, lon: p.lng, zoom: CLOSE }); } });
+  map.on('click', (e) => { if (finder?.tapped(e.point) || plots?.tapped(e)) return; if (map.getZoom() < MIN_ZOOM) { const p = e.lngLat.wrap(); undecided = false; openPlace({ lat: p.lat, lon: p.lng, zoom: CLOSE }); } });
   map.on('render', measure);
   // Where the credits would cover the buttons, they stay one tap away.
   const fold = () => document.querySelector('#map .maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
   if (innerWidth <= 1200) { fold(); map.once('sourcedata', () => setTimeout(fold)); map.once('idle', fold); }
 });
-addEventListener('hashchange', () => { const p = linkedPlace(); if (p) openPlace(p); });
+addEventListener('hashchange', () => { const p = linkedPlace(); if (p) { undecided = false; openPlace(p); } });

@@ -6,6 +6,12 @@ interface Example {
   top?: number;
 }
 
+/**
+ * What Fire view opens with when no place was chosen yet. The fires were found beforehand by the site's own search
+ * (`series.worker.ts`), over exactly these bounds. Make the file again when a rule in `lib/fire.ts` changes.
+ */
+export const FIRES = { date: '2026-10-01', bounds: [114.04, -2.601, 114.4001, -2.2388] as [number, number, number, number], file: './opening/2026-10-01-fires.json' };
+
 /** Places to start from. */
 export const EXAMPLES: Example[] = [
   // North of -0.9226 the 2019 image comes from another archive square, which is paler and shows a straight edge.
