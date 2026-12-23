@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { hectares, percent } from '../src/format';
-import type { Grid } from '../src/lib/grid';
+import { toLonLat, toUtm, type Grid } from '../src/lib/grid';
 import { colorAt, masked, RAMPS } from '../src/lib/indices';
-import { classShares } from '../src/lib/landcover';
+import { classShares, placesIn } from '../src/lib/landcover';
 import { area, openWater, sampleOn, SLOPES } from '../src/lib/surface';
 import { decode, slopeAndShade } from '../src/lib/terrain';
 
@@ -43,5 +43,17 @@ describe('wording', () => {
   it('never rounds to none or all', () => {
     expect([0, 0.004, 0.5, 0.996, 1, NaN].map(percent)).toEqual(['0%', 'under 1%', '50%', '99%', '100%', 'no data']);
     expect([0, 0.04, 3.14, 1234.5].map(hectares)).toEqual(['0 ha', '0.1 ha', '3.1 ha', '1,235 ha']);
+  });
+});
+
+describe('land cover from the next zone', () => {
+  it('finds the same places as the exact way', () => {
+    for (const [res, n] of [[10, 1000], [20, 500]]) {
+      const g = { zone: 47, south: false, x0: 834_000, y1: 92_400, res, w: n, h: n }, at = placesIn(g, { zone: 48, south: false });
+      for (let i = 0; i < 400; i++) {
+        const c = (i * 37) % n, r = (i * 101) % n, [x, y] = toUtm(48, false, ...toLonLat(47, false, g.x0 + (c + 0.5) * res, g.y1 - (r + 0.5) * res)), [a, b] = at(c, r);
+        expect(Math.hypot(a - x, b - y)).toBeLessThan(0.01);
+      }
+    }
   });
 });

@@ -1,11 +1,11 @@
 /** "Report this area": a box to move and resize, and the numbers, trend and downloads for it alone. */
 import type { Map as GlMap } from 'maplibre-gl';
-import { SiteData, type Photo } from './data';
+import { readPhoto, SiteData } from './data';
 import { $, el, note } from './dom';
 import { hectares, longDate, percent } from './format';
 import { boxGrid, boxRes, edges, fitSize, placeAt, pullCorner } from './lib/box';
 import { candidateTiles, corners, isSouth, makeGrid, tileAt, toUtm, type Aoi, type Grid, type MgrsTile } from './lib/grid';
-import { bestPerDay, findClear, isGood, listScenes, lookAt, maskFrom, readBand, readClasses, resolveTile, type Look } from './lib/scenes';
+import { bestPerDay, findClear, isGood, listScenes, lookAt, resolveTile, type Look } from './lib/scenes';
 import { today, type LayerId } from './link';
 import { renderReport } from './report';
 import { Save } from './save';
@@ -228,7 +228,7 @@ export class Area {
       data.comparing = looks.length > 1;
       this.facts(aoi, tileAt(aoi.lon, aoi.lat));
       this.trend.reset(`${aoi.lat} ${aoi.lon} ${aoi.size}`, looks[0].scene.date);
-      const [now, then] = await Promise.all(looks.map((l) => read(l, at.grid)));
+      const [now, then] = await Promise.all(looks.map((l) => readPhoto(l.scene, l.hazy, at.grid)));
       if (stale()) return;
       data.setPhoto(now);
       if (then) data.setThen(then);
@@ -253,7 +253,8 @@ export class Area {
       const looks = await Promise.all(days.map(async (d) => {
         // A day can hold several files. As in the image search, the newest good one wins, and else the best.
         const all = (await Promise.all((await listScenes(tile, d, d)).sort((a, b) => b.seq - a.seq).map((s) => lookAt(s, grid)))).filter((l): l is Look => !!l);
-        return all.find((l) => isGood(l)) ?? bestPerDay(all)[0];
+        // Under thick smoke all are equally hidden. The one that covers more is still worth seeing.
+        return all.find((l) => isGood(l)) ?? bestPerDay(all.sort((a, b) => b.scene.covers - a.scene.covers))[0];
       }));
       if (looks.some((l) => !l)) continue;
       const least = Math.min(...looks.map((l) => l.clear));
@@ -283,9 +284,4 @@ export class Area {
       ['Area', hectares(a.size ** 2 / 10_000)],
     ].map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))));
   }
-}
-
-async function read({ scene, hazy }: Look, grid: Grid): Promise<Photo> {
-  const [classes, ...rgb] = await Promise.all([readClasses(scene, grid), readBand(scene, 'B04', grid), readBand(scene, 'B03', grid), readBand(scene, 'B02', grid)]);
-  return { scene, grid, rgb, classes, mask: maskFrom(classes), hazy, sharp: true };
 }

@@ -4,6 +4,7 @@ import { crop, figure, font, wrap } from './figure';
 import { longDate } from './format';
 import { fileName, toCsv, type Row } from './lib/csv';
 import { LAYERS, type SiteData } from './data';
+import { MapFiles } from './mapfiles';
 import { rows } from './report';
 import type { Aoi } from './lib/grid';
 import { today } from './link';
@@ -17,11 +18,13 @@ const km = (v: Aoi) => `${v.size / 1000} × ${v.size / 1000} km, ${(v.size ** 2 
 
 export class Save {
   private built = false;
+  private files: MapFiles;
 
   constructor(private layers: SiteData, private trend: TrendPanel, private site: () => Aoi | null, private link: () => string) {
     $('save-image').onclick = () => void this.run(() => this.image());
     $('save-csv').onclick = () => void this.run(() => this.csv());
     $('save-pdf').onclick = () => void this.run(() => this.pdf());
+    this.files = new MapFiles(layers, { open: () => !!this.site(), name: () => this.name, link, download: (b, n) => this.download(b, n) });
     // The browser's own print command gives the same report.
     addEventListener('beforeprint', () => { if (!this.built) this.build(); });
     addEventListener('afterprint', () => { this.built = false; document.title = this.title; });
@@ -35,8 +38,10 @@ export class Save {
   /** The buttons wait until every number on the page is final. */
   update() {
     const ready = this.layers.ready();
-    for (const id of ['save-image', 'save-pdf', 'save-csv']) $<HTMLButtonElement>(id).disabled = !ready;
+    for (const id of ['save-image', 'save-pdf', 'save-csv', 'save-tiff']) $<HTMLButtonElement>(id).disabled = !ready;
     $('save-note').textContent = ready ? '' : 'Ready to save once the image and numbers have loaded.';
+    if (!ready) this.files.toggle(false);
+    this.files.update();
   }
 
   private async run(job: () => Promise<void> | void) {

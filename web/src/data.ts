@@ -4,7 +4,7 @@ import type { Grid } from './lib/grid';
 import * as ix from './lib/indices';
 import { classShares, CLASSES, landcoverYears, paintClasses, readLandcover, type LcClass } from './lib/landcover';
 import { ndviChange } from './lib/change';
-import { readBand, withSnow, type SceneMeta } from './lib/scenes';
+import { maskFrom, readBand, readClasses, withSnow, type SceneMeta } from './lib/scenes';
 import { openWater, sampleOn } from './lib/surface';
 import { readTerrain, type Terrain } from './lib/terrain';
 import type { LayerId } from './link';
@@ -24,6 +24,11 @@ export const LAYERS: { id: LayerId; name: string; help: string }[] = [
 
 /** One image over the site, at full detail once `sharp`. */
 export interface Photo { scene: SceneMeta; grid: Grid; rgb: Float32Array[]; classes: Uint16Array; mask: Uint8Array; hazy: boolean; sharp: boolean }
+
+export async function readPhoto(scene: SceneMeta, hazy: boolean, grid: Grid): Promise<Photo> {
+  const [classes, ...rgb] = await Promise.all([readClasses(scene, grid), readBand(scene, 'B04', grid), readBand(scene, 'B03', grid), readBand(scene, 'B02', grid)]);
+  return { scene, grid, rgb, classes, mask: maskFrom(classes), hazy, sharp: true };
+}
 
 /** A photo with the bands that load after it. */
 export interface Shot { photo: Photo; nir?: Float32Array; swir?: Float32Array; swirAsked?: boolean; failed: Set<'nir' | 'swir'> }
@@ -51,13 +56,14 @@ export class SiteData {
   select(id: LayerId) { this.id = id; }
 
   /** Forgets the image, and the ground data too when the site moved. */
-  begin(grid?: Grid) {
+  begin(grid?: Grid, load = { terrain: true, cover: true }) {
     this.now = undefined;
     if (!grid || !same(this.grid, grid)) {
       this.grid = grid;
       this.then = undefined;
       this.terrain = undefined; this.years = []; this.year = 0; this.cover.clear(); this.failed.clear();
-      if (grid) { void this.loadTerrain(grid); void this.loadCover(grid); }
+      if (grid && load.terrain) void this.loadTerrain(grid);
+      if (grid && load.cover) void this.loadCover(grid);
     }
     this.onData();
   }
@@ -153,11 +159,17 @@ export class SiteData {
     this.onData();
   }
 
+  /** The land cover year on show. */
+  get shownYear() { return this.year; }
+
+  /** Loads the band that only the built-up map needs. */
+  askSwir() { for (const s of [this.now, this.then]) if (s && !s.swirAsked) { s.swirAsked = true; void this.loadBand(s, 'swir'); } }
+
   chooseYear(year: number) {
     const { grid } = this;
     this.year = year;
     if (this.cover.has(year) || !grid) return;
-    void this.loadYear(grid, year).catch(() => { if (this.grid === grid) { this.failed.add('cover'); } });
+    void this.loadYear(grid, year).catch(() => { if (this.grid === grid) { this.failed.add('cover'); this.onData(); } });
   }
 
   private heights(): ix.Ramp {

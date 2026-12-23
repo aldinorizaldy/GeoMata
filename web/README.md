@@ -100,6 +100,7 @@ still open, with the same box, images and numbers. `site.html` and `explore.html
 - Only ground visible on both dates counts. Snow on either date is left out, and so is ground that is open
   water on both. Land that became water stays in.
 - The site warns when either image is hazy, or when the dates are more than 60 days apart in the year.
+- When a day has two images and neither shows clear ground, the one that covers more is used.
 - An image picked by hand opens however cloudy it is. Thick smoke is classed as cloud, and it can be the
   thing someone wants to see.
 
@@ -122,4 +123,15 @@ still open, with the same box, images and numbers. `site.html` and `explore.html
 - **Image:** the current layer as PNG, with name, dates, scale bar, legend and credits. Two pictures while comparing.
 - **CSV:** the numbers of the report without rounding, plus the trend if it was loaded. `report.ts` collects them
   while it draws the page, so page, PDF and CSV cannot disagree.
+- **Map files (GeoTIFF):** real values for QGIS or ArcGIS, one file per map and date. `src/mapfiles.ts` is the list
+  to tick, `src/lib/geotiff.ts` writes the files, uncompressed. The `geotiff` package can also write, but no colour
+  table, band names or licence.
+  - They hold the same pixels as the report, in the UTM zone that was measured, so hectares counted from them agree.
+  - NDVI, NDWI, NDBI, change, elevation and slope have decimals, with -9999 for no data. The photo has B04, B03, B02
+    and B08 as reflectance x 10,000, with 0 for no data, and keeps its clouds. Land cover has class numbers with
+    colours, and their names in a small `.aux.xml` file that QGIS reads by itself.
+  - Boxes over 5 km can also be saved at 10 m. That loads the data once more on a finer grid, through the same code.
+    Hectares then differ a little from the report. Elevation and slope always have 30 m pixels.
+  - More than one file goes into a zip (`src/lib/zip.ts`), because phones often block several downloads at once.
+    A text file inside explains each map and holds the sources and licences, which are in each GeoTIFF too.
 - The name typed in the report stays in the browser. It is not part of the link.

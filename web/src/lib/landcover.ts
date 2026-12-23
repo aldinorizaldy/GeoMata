@@ -50,6 +50,24 @@ export async function landcoverYears(g: Grid): Promise<number[]> {
   return [...(await yearsFor(zonesOf(g)[0].gzd)).keys()].sort((a, b) => a - b);
 }
 
+/**
+ * Where the middle of each pixel is in another UTM zone. Worked out exactly every 25 pixels and in between
+ * by blending: over so short a distance the difference is under a centimetre, and it is far faster.
+ */
+export function placesIn(g: Grid, z: { zone: number; south: boolean }): (c: number, r: number) => [number, number] {
+  const step = 25, across = Math.ceil(g.w / step) + 1, down = Math.ceil(g.h / step) + 1;
+  const xs = new Float64Array(across * down), ys = new Float64Array(across * down);
+  for (let j = 0; j < down; j++) for (let i = 0; i < across; i++) {
+    const [x, y] = toUtm(z.zone, z.south, ...toLonLat(g.zone, g.south, g.x0 + (i * step + 0.5) * g.res, g.y1 - (j * step + 0.5) * g.res));
+    xs[j * across + i] = x; ys[j * across + i] = y;
+  }
+  return (c, r) => {
+    const i = Math.floor(c / step), j = Math.floor(r / step), u = c / step - i, v = r / step - j, k = j * across + i, d = k + across;
+    const mix = (a: Float64Array) => (a[k] * (1 - u) + a[k + 1] * u) * (1 - v) + (a[d] * (1 - u) + a[d + 1] * u) * v;
+    return [mix(xs), mix(ys)];
+  };
+}
+
 export async function readLandcover(g: Grid, year: number): Promise<Uint8Array> {
   const out = new Uint8Array(g.w * g.h);
   for (const z of zonesOf(g)) {
@@ -71,9 +89,9 @@ export async function readLandcover(g: Grid, year: number): Promise<Uint8Array> 
       x0: Math.round((cx - (n * g.res) / 2) / 20) * 20, y1: Math.round((cy + (n * g.res) / 2) / 20) * 20,
     };
     const v = await readGrid(url, src);
+    const at = placesIn(g, z);
     for (let r = 0; r < g.h; r++) for (let c = 0; c < g.w; c++) {
-      const [lo, la] = toLonLat(g.zone, g.south, g.x0 + (c + 0.5) * g.res, g.y1 - (r + 0.5) * g.res);
-      const [x, y] = toUtm(z.zone, z.south, lo, la);
+      const [x, y] = at(c, r);
       const sc = Math.floor((x - src.x0) / src.res), sr = Math.floor((src.y1 - y) / src.res);
       const val = sc >= 0 && sr >= 0 && sc < n && sr < n ? v[sr * n + sc] : 0;
       if (val) out[r * g.w + c] = val;
