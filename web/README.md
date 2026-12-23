@@ -38,7 +38,8 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
   until it is uncovered. Closing the comparison stops its downloads.
 - **Zoomed out** past about 150 m per pixel, one screen would need too many files, so the street map shows.
 - **Example comparisons** start with ready-made pictures in `public/opening/`, taken from this same map. Make new
-  ones when an example's date, place or zoom changes.
+  ones when an example's date, place or zoom changes, and raise the number after `.webp?` in `explore.ts`, so
+  browsers do not show the old ones.
 - Loading times show on the page when the address has `?speed`.
 
 ## Links
@@ -81,6 +82,7 @@ still open, with the same box, images and numbers. `site.html` and `explore.html
 
 - **Brightness between squares:** ESA corrects haze for each 110 km square on its own. In some older images two
   neighbours differ a little, which shows as a straight edge in the photo (Nusantara 2019, about 0.07 NDVI).
+  The opening view stays south of that edge (`top` in `examples.ts`), further on taller screens.
 
 ## How the numbers are made
 

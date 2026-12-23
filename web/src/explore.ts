@@ -26,9 +26,16 @@ interface Place {
   layer?: MapLayer; year?: number;
   /** The report box to open with. */
   box?: Aoi;
+  /** Middle latitude of the ready-made pictures. The view itself depends on the height of the screen. */
+  picture?: { wide: number; phone: number };
 }
 const CLOSE = 12;
-const PLACES: Place[] = EXAMPLES.map((x) => ({ name: x.name.split(',')[0], lat: x.lat, lon: x.lon, zoom: CLOSE, date: x.date, compare: x.compare, layer: x.layer }));
+/** The latitude for a screen this many pixels high that keeps everything from `top` northwards out of view. */
+const below = (lat: number, top: number | undefined, height: number) => (top === undefined ? lat : Math.min(lat, top - ((height / 2 + 25) * 360) / (512 * 2 ** CLOSE)));
+const PLACES: Place[] = EXAMPLES.map((x) => ({
+  name: x.name.split(',')[0], lat: below(x.lat, x.top, innerHeight), lon: x.view ?? x.lon, zoom: CLOSE, date: x.date, compare: x.compare, layer: x.layer,
+  picture: { wide: below(x.lat, x.top, 1080), phone: below(x.lat, x.top, 932) },
+}));
 const OPENING = PLACES.find((p) => p.name === 'Nusantara')!;
 
 const linkedPlace = (): Place | null => {
@@ -372,9 +379,9 @@ async function openHere(p: Place) {
     editing = 'now';
     setDay('now', dated(p.date, p.near));
     // Examples of two photos have ready-made pictures, taken from this very map, so they start at once.
-    if (p.compare && PLACES.includes(p)) for (const [m, day] of [[base, p.date], [over?.photo, p.compare]] as const) {
-      const shape = phone ? { w: 480, h: 960 } : { w: 2048, h: 1280 };
-      if (m && day) m.still = { url: `./opening/${day}-${phone ? 'phone' : 'wide'}.webp`, lon: p.lon, lat: p.lat, zoom: p.zoom, ...shape };
+    if (p.compare && p.picture) for (const [m, day] of [[base, p.date], [over?.photo, p.compare]] as const) {
+      const kind = phone ? 'phone' : 'wide', shape = phone ? { w: 480, h: 960 } : { w: 2048, h: 1280 };
+      if (m && day) m.still = { url: `./opening/${day}-${kind}.webp?2`, lon: p.lon, lat: p.picture[kind], zoom: p.zoom, ...shape };
     }
     shown();
   } else if (keepExact && !p.near) showDay(exactly(now.day || now.asked));
