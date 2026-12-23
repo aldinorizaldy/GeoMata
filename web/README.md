@@ -38,7 +38,7 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
   until it is uncovered. Closing the comparison stops its downloads.
 - **Zoomed out** past about 150 m per pixel, one screen would need too many files, so the street map shows.
 - **Example comparisons** start with ready-made pictures in `public/opening/`, taken from this same map. Make new
-  ones when an example's date, place or zoom changes, and raise the number after `.webp?` in `explore.ts`, so
+  ones when an example's date, place or zoom changes, and raise the number after `.webp?` in `explore.ts` and `index.html`, so
   browsers do not show the old ones.
 - Loading times show on the page when the address has `?speed`.
 

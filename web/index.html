@@ -10,7 +10,7 @@
   <meta property="og:description" content="See any place on Earth from space, and compare two dates with a slider." />
   <script>
     // Without a link, the opening pictures are needed first.
-    if (!location.hash) for (const day of ['2019-02-27', '2026-04-21']) document.head.append(Object.assign(document.createElement('link'), { rel: 'preload', as: 'fetch', crossOrigin: 'anonymous', href: `./opening/${day}-${innerWidth <= 760 ? 'phone' : 'wide'}.webp` }));
+    if (!location.hash) for (const day of ['2019-02-27', '2026-04-21']) document.head.append(Object.assign(document.createElement('link'), { rel: 'preload', as: 'fetch', crossOrigin: 'anonymous', href: `./opening/${day}-${innerWidth <= 760 ? 'phone' : 'wide'}.webp?2` }));
   </script>
   <link rel="preconnect" href="https://sentinel-cogs.s3.us-west-2.amazonaws.com" crossorigin />
   <link rel="preconnect" href="https://s3.us-west-2.amazonaws.com" crossorigin />
@@ -63,6 +63,10 @@
     <div id="notice" role="status" hidden><p></p><button id="notice-do" type="button" class="main"></button><button id="notice-close" type="button" aria-label="Close">×</button></div>
     <dl id="speed" aria-label="Loading times"></dl>
     <div id="key" aria-live="polite" hidden></div>
+    <section id="custom" aria-labelledby="custom-title" hidden>
+      <h2 id="custom-title">Custom map</h2>
+      <button id="custom-close" type="button" aria-label="Close">×</button>
+    </section>
     <nav id="maps" aria-label="Maps"></nav>
   </div>
   <button id="share-view" type="button">Copy link</button>

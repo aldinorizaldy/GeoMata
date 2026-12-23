@@ -2,8 +2,9 @@ export const $ = <T extends HTMLElement>(id: string) => document.getElementById(
 
 export function el<K extends keyof HTMLElementTagNameMap>(
   tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, ...kids: (Node | string)[]
-) {
-  const e = Object.assign(document.createElement(tag), props);
+): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  Object.assign(e, props);
   e.append(...kids);
   return e;
 }

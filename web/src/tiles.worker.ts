@@ -2,6 +2,7 @@
 import { keepUpTo, openCog, readWindow, WHITE } from './lib/blocks';
 import { findImages } from './lib/catalogue';
 import { ndviChange } from './lib/change';
+import { rangeOf, readFormula, runFormula, type Formula } from './lib/formula';
 import { isSouth, makeGrid, tileAt, type Aoi, type MgrsTile } from './lib/grid';
 import { paintRamp, RAMPS, stretchFor, type Stretch } from './lib/indices';
 import { paintClasses, yearsFor } from './lib/landcover';
@@ -11,11 +12,12 @@ import { openWater } from './lib/surface';
 import { heightWindow, slopeAndShade } from './lib/terrain';
 import type { LayerId } from './link';
 
-export type MapLayer = LayerId;
+/** `custom` is a map of the visitor's own formula. */
+export type MapLayer = LayerId | 'custom';
 export type Ask =
   | { type: 'start'; memory: number }
   | { type: 'place'; key: string; date: string; lon: number; lat: number; /** Metres per pixel of the coarse photo, which also sets the brightness. */ res: number; /** The satellite to prefer, when known. */ first?: string }
-  | { type: 'tile'; id: number; key: string; layer: MapLayer; /** Land cover year, the lowest and highest height as "0_500", or the place key of the date to compare with. */ extra: string; coarse: boolean; /** Pixels along one side. Fewer means coarser data. */ size: number; z: number; x: number; y: number }
+  | { type: 'tile'; id: number; key: string; layer: MapLayer; /** Land cover year, the lowest and highest height as "0_500", the colour ends and formula as "0_1_B08 / B04", or the place key of the date to compare with. */ extra: string; coarse: boolean; /** Pixels along one side. Fewer means coarser data. */ size: number; z: number; x: number; y: number }
   | { type: 'stop'; id: number }
   /** The map on show needs no photo. */
   | { type: 'quiet'; key: string }
@@ -32,10 +34,13 @@ export type Question =
   | { what: 'find'; date: string; today: string; lon: number; lat: number; above?: number; /** Metres across the area to judge, 10 km unless told. */ size?: number }
   /** Lowest and highest ground in view. */
   | { what: 'heights'; west: number; south: number; east: number; north: number }
+  /** Colour ends for a formula: nearly all of its values in view, on all dates on show. */
+  | { what: 'range'; formula: string; keys: string[]; west: number; south: number; east: number; north: number; /** Screen pixels across. */ width: number }
   /** Years with land cover here. */
   | { what: 'years'; lon: number; lat: number };
 export interface Replies {
   heights: [number, number];
+  range: [number, number] | null;
   years: number[];
   here: { covered: boolean; clear: number };
   days: string[];
@@ -215,6 +220,12 @@ async function paint(look: Look, layer: MapLayer, extra: string, z: number, x: n
     const { data: [v] } = await read(box, size, ['cover'], await coverFor(box, Number(extra)), signal, true);
     return { px: paintClasses(v), w: size, seen: [...new Set(v)] };
   }
+  if (layer === 'custom') {
+    const [min, max] = extra.split('_', 2).map(Number), { values, hidden } = await formulaOver(look, box, size, extra.split('_').slice(2).join('_'), signal);
+    const px = paintRamp(values, { ...RAMPS.custom, min, max });
+    hidden.forEach((h, i) => { if (h) px.set(CLOUD, i * 4); });
+    return { px, w: size };
+  }
   const coloured = layer === 'photo' || layer === 'infrared', bands = NEEDS[layer]!;
   const first = look.first(), s = coloured ? look.stretch() : null;
   s?.catch(() => {});
@@ -237,6 +248,15 @@ async function paint(look: Look, layer: MapLayer, extra: string, z: number, x: n
   const px = paintRamp(index, RAMPS[layer as 'ndvi']);
   for (let i = 0; i < index.length; i++) if (a[i] && isHidden(c[i])) px.set(CLOUD, i * 4);
   return { px, w: size };
+}
+
+/** A formula worked out over a box. Only its own bands load, and ESA's classes to leave cloud out as for NDVI. */
+async function formulaOver(look: Look, box: Box, size: number, text: string, signal: AbortSignal): Promise<{ values: Float32Array; hidden: boolean[] }> {
+  const f: Formula | string = readFormula(text);
+  if (typeof f === 'string') throw new Error(f);
+  const { data } = await ofDay(box, size, look.date, [...f.bands, 'SCL'], await look.first(), signal), scl = data[data.length - 1];
+  const shown = Array.from(scl, (c) => c > 0 && !isHidden(c));
+  return { values: runFormula(f, data.slice(0, -1).map((d) => Float32Array.from(d, (v, i) => (shown[i] ? v / 10_000 : NaN)))), hidden: Array.from(scl, (c) => c > 0 && isHidden(c)) };
 }
 
 /** Change in vegetation from the earlier to the later date, by the same rules as the numbers in the report. */
@@ -328,6 +348,12 @@ const COARSE_HAZE = 130, FINE_HAZE = 80;
 
 async function answer(q: Question, signal: AbortSignal, cloudy: () => void): Promise<Replies[keyof Replies]> {
   if (q.what === 'heights') return heightsIn(q);
+  if (q.what === 'range') {
+    const turn = Math.floor((q.west + q.east + 360) / 720), box = { x0: xOf(q.west) - turn, x1: xOf(q.east) - turn, y0: yOf(q.north), y1: yOf(q.south) };
+    // One value for 8 screen pixels, as in the coarse map, so both use the same downloads.
+    const all = await Promise.all(q.keys.map((k) => looks.get(k)).filter((l) => !!l).map((l) => formulaOver(l, box, Math.max(32, Math.min(256, Math.round(q.width / 8))), q.formula, signal)));
+    return rangeOf(all.flatMap(({ values }) => Array.from(values)));
+  }
   if (q.what === 'years') return [...(await yearsFor(gzd(tileAt(q.lon, q.lat)))).keys()].sort((a, b) => a - b);
   const { lon, lat } = q;
   if (q.what === 'days') return daysAt(lon, lat, q.from, q.to);

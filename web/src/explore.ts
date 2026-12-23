@@ -14,6 +14,8 @@ import { isoDay } from './lib/scenes';
 import { FIRST_DAY, fromHash, isDay, toHash, today, type Dated } from './link';
 import { addStreets, BLANK } from './map';
 import type { Area } from './area';
+import { bindCustom } from './custom';
+import { detailOf, readFormula, READY, type Formula } from './lib/formula';
 import { Engine, MIN_ZOOM, Satellite } from './satellite';
 import { bindSearch } from './search';
 import type { MapLayer } from './tiles.worker';
@@ -71,6 +73,8 @@ const onGround = (l = layer) => l === 'cover' || l === 'elevation' || l === 'slo
 let years: number[] = [], year = 0;
 /** Lowest and highest height of the colours. Set once per place, so they do not shift while dragging. */
 let heights: [number, number] | null = null;
+/** The map of your own formula. Its colour ends are set by the first view, and stay while dragging. */
+let formula: Formula | null = null, range: [number, number] | null = null, ownRange = false;
 let drawn = false, drawing: AbortController | undefined;
 
 /** The second map, only there while comparing. It lies over the first and is cut off at the slider. */
@@ -136,13 +140,19 @@ async function draw() {
       const b = map.getBounds();
       heights = await engine.question({ what: 'heights', west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() }, stop.signal);
     }
+    if (l === 'custom' && !range) {
+      const b = map.getBounds(), keys = sliding() ? [base.key, over!.photo.key] : [base.key];
+      // Nothing to see, such as a fully cloudy screen, still needs a scale.
+      range = map.getZoom() < MIN_ZOOM ? [0, 1] : await engine.question({ what: 'range', formula: formula!.text, keys, west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth(), width: map.getContainer().clientWidth }, stop.signal) ?? [0, 1];
+    }
     if (sliding()) await over!.ready;
     if (stop.signal.aborted) return;
     drawn = true;
     // The slider goes first, so that neither date loads what the other one covers.
     placeSlider();
-    base.show(l, l === 'cover' ? String(year) : l === 'elevation' ? heights!.join('_') : l === 'change' ? over!.photo.key : '0');
-    if (sliding()) { follow(); over!.photo.show(l); }
+    const mine = l === 'custom' ? [...range!, formula!.text].join('_') : '0';
+    base.show(l, l === 'cover' ? String(year) : l === 'elevation' ? heights!.join('_') : l === 'change' ? over!.photo.key : mine);
+    if (sliding()) { follow(); over!.photo.show(l, mine); }
     settle();
     legend();
     if (map.getZoom() >= MIN_ZOOM) say('Loading…', true);
@@ -151,7 +161,7 @@ async function draw() {
 
 /** Says what the colours mean. */
 function legend(text = '') {
-  const box = $('key'), info = LAYERS.find((x) => x.id === layer)!;
+  const box = $('key'), info = LAYERS.find((x) => x.id === layer);
   $('maps').querySelectorAll('button').forEach((b) => { b.setAttribute('aria-pressed', String(b.dataset.id === layer)); if (b.dataset.id === 'change') b.hidden = !(then?.day && now.day); });
   box.hidden = layer === 'photo' || (!text && !drawn);
   if (text) { box.replaceChildren(el('p', { textContent: text })); return; }
@@ -163,6 +173,7 @@ function legend(text = '') {
     box.replaceChildren(pick, el('ul', {}, ...CLASSES.filter((c) => base.seen.has(c.id)).map((c) => el('li', {}, swatch(c.color), c.name))));
     return;
   }
+  if (layer === 'custom') { if (drawn && range) box.replaceChildren(...customKey()); return; }
   const kids: Node[] = [];
   if (layer !== 'infrared' && layer !== 'photo') {
     const r = layer === 'elevation' ? { ...RAMPS.elevation, min: heights![0], max: heights![1] } : RAMPS[layer], bar = el('i');
@@ -178,13 +189,58 @@ function legend(text = '') {
     if (warn) kids.push(el('p', { className: 'warn', textContent: warn }));
   } else {
     const more = layer === 'slope' ? (map.getZoom() < 11.5 ? ' From this far out slopes look gentler than they are. Zoom in.' : '') : ['ndvi', 'ndwi', 'ndbi'].includes(layer) ? ' Grey is cloud or shadow.' : '';
-    kids.push(el('p', { textContent: info.help + more }));
+    kids.push(el('p', { textContent: info!.help + more }));
   }
   if (layer === 'elevation') kids.push(el('button', { type: 'button', textContent: 'Fit colours to this view', onclick: () => { heights = null; begin('New map'); void draw(); } }));
   box.replaceChildren(...kids);
 }
 
+/** Name, colours and formula of a custom map. The two ends of the colours can be typed. */
+function customKey(): Node[] {
+  const known = READY.find((r) => r.formula === formula!.text), bar = el('i'), wrong = el('p', { className: 'warn', hidden: true });
+  bar.style.background = cssRamp(RAMPS.custom);
+  const ends = range!.map((v, i) => {
+    const e = el('input', { type: 'text', value: String(v) });
+    e.setAttribute('autocomplete', 'off');
+    e.setAttribute('aria-label', i ? 'Highest value of the colours' : 'Lowest value of the colours');
+    e.onchange = () => {
+      const [lo, hi] = ends.map((x) => (x.value.trim() ? Number(x.value.replace(',', '.').replace('−', '-')) : NaN));
+      wrong.textContent = !Number.isFinite(lo) || !Number.isFinite(hi) ? 'Type a number, such as 0.5.' : lo >= hi ? 'The left value must be lower than the right one.' : '';
+      wrong.hidden = !wrong.textContent;
+      if (wrong.hidden && (lo !== range![0] || hi !== range![1])) { range = [lo, hi]; ownRange = true; begin('New colours'); void draw(); }
+    };
+    e.onkeydown = (k) => { if (k.key === 'Enter') e.blur(); };
+    return e;
+  });
+  const hazy = [now, then].some((s) => s?.hazy);
+  return [
+    el('div', { className: 'scale own' }, bar, ends[0], el('button', { type: 'button', textContent: 'Fit to view', onclick: () => { range = null; ownRange = false; begin('New colours'); void draw(); } }), ends[1]),
+    el('div', { className: 'about' }, el('b', { textContent: known?.name ?? 'Your formula' }), el('code', { textContent: formula!.text }),
+      el('p', { textContent: [known?.what, detailOf(formula!.bands), 'Grey is cloud, shadow or thick smoke. Thinner smoke and haze can make values wrong.'].filter(Boolean).join(' ') })),
+    wrong, ...(hazy ? [el('p', { className: 'warn', textContent: 'This image is hazy, so these values may be off.' })] : []),
+  ];
+}
+
+/** Opens or closes the list of formulas. The map on show stays until one is picked. */
+function toggleCustom(open: boolean) {
+  $('custom').hidden = !open;
+  if (open) { hideIntro(); togglePanel(false); $('custom').scrollTop = 0; }
+  $('maps').querySelector('[data-id=custom]')!.setAttribute('aria-expanded', String(open));
+}
+
+/** Shows a formula as a map, on one date or on both. Answers with what is wrong with it, or nothing. Without `ends` the view sets the colours. */
+function showFormula(text: string, ends?: [number, number]): string {
+  const f = readFormula(text);
+  if (typeof f === 'string') return f;
+  toggleCustom(false);
+  if (layer === 'custom' && formula?.text === f.text && !ends) return '';
+  formula = f; range = ends ?? null; ownRange = !!ends;
+  if (layer === 'custom') { begin('New map'); void draw(); } else choose('custom');
+  return '';
+}
+
 function choose(l: MapLayer) {
+  toggleCustom(false);
   if (l === layer) return;
   const was = onGround();
   layer = l;
@@ -234,7 +290,7 @@ async function report(at?: Aoi, make = false) {
   if (!area) {
     const { Area: Made } = await import('./area');
     area ??= new Made(map, {
-      showing: () => ({ day: now.day, asked: now.asked, then: then?.day || undefined, layer, year }),
+      showing: () => ({ day: now.day, asked: now.asked, then: then?.day || undefined, layer: plain(), year }),
       found: (d, clear, hazy) => { const { lon, lat } = middle(); now = { ...now, day: d, clear, hazy }; base.place(d, lon, lat); drawDate(); },
       moved: () => { remember(); if (!area?.aoi) checkSoon(); },
       link: linkNow,
@@ -246,10 +302,13 @@ async function report(at?: Aoi, make = false) {
 
 const hideIntro = () => { $('intro-line').hidden = true; remember(); };
 
+/** Reports and links do not know custom maps yet. */
+const plain = () => (layer === 'custom' ? 'photo' : layer);
+
 /** The address of exactly this view. */
 function hashNow(): string {
   const dated = (d: Shown): Dated => ({ day: d.day || undefined, near: d.mode === 'clearest' || !d.day ? d.asked || undefined : undefined });
-  return toHash({ ...middle(), zoom: map.getZoom(), now: dated(now), then: then ? dated(then) : undefined, layer, year, box: area?.aoi ?? undefined });
+  return toHash({ ...middle(), zoom: map.getZoom(), now: dated(now), then: then ? dated(then) : undefined, layer: plain(), year, box: area?.aoi ?? undefined });
 }
 const linkNow = () => new URL(`./${hashNow()}`, location.href).href;
 
@@ -368,7 +427,8 @@ async function openHere(p: Place) {
   $('places').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.textContent === p.name)));
   search?.abort(); searching = false; say(); notice(); togglePanel(false);
   area?.close();
-  heights = null; closed.clear();
+  heights = null; closed.clear(); toggleCustom(false);
+  if (!ownRange) range = null;
   if (p.layer) layer = p.layer;
   if (p.year) year = p.year;
   if (layer === 'change' && !p.compare) layer = 'photo';
@@ -464,6 +524,7 @@ function pickDay(d: string) {
 function togglePanel(open: boolean, which = editing) {
   editing = which;
   $('dates').hidden = !open;
+  if (open) toggleCustom(false);
   drawDate();
   const s = side();
   if (open) void drawMonth((s.day || s.asked || yearsBefore(now.day || today(), 1)).slice(0, 7));
@@ -480,6 +541,12 @@ function bindSlider() {
 function bind() {
   $('places').append(...PLACES.map((p) => el('button', { type: 'button', textContent: p.name, onclick: () => openPlace(p) })));
   $('maps').append(...LAYERS.map((l) => { const b = el('button', { type: 'button', textContent: l.name, onclick: () => choose(l.id) }); b.dataset.id = l.id; return b; }));
+  const own = el('button', { type: 'button', textContent: 'Custom', onclick: () => toggleCustom(!!$('custom').hidden) });
+  own.dataset.id = 'custom';
+  own.setAttribute('aria-controls', 'custom');
+  $('maps').append(own);
+  bindCustom(showFormula);
+  $('custom-close').onclick = () => toggleCustom(false);
   legend();
   base.onSeen = () => { if (layer === 'cover' && drawn) legend(); };
   bindSearch((lat, lon) => openPlace({ lat, lon, zoom: CLOSE }));

@@ -185,6 +185,29 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
 #key .scale { width: 240px; }
 #key ul { display: flex; flex-wrap: wrap; gap: 2px 14px; }
 #key button { flex: none; min-height: 40px; padding: 0 12px; font-size: 14px; }
+#key .own { grid-template-columns: 76px 1fr 76px; gap: 6px; align-items: center; }
+#key .own i { margin: 0; }
+#key .own input { height: 40px; padding: 0 8px; font-size: 16px; font-variant-numeric: tabular-nums; }
+#key .own input:last-child { text-align: right; }
+#key .own button { padding: 0 4px; border: 0; color: var(--accent); }
+#key .about { flex: 1 1 260px; max-width: 420px; }
+#key .about b { display: block; font-weight: 620; }
+#key code { display: block; font-size: 13px; overflow-wrap: anywhere; }
+#custom { position: relative; width: min(560px, calc(100% - 20px)); max-height: min(560px, calc(100dvh - 380px)); padding: 14px 18px; overflow-y: auto; overscroll-behavior: contain; border-radius: 14px; background: var(--paper); box-shadow: 0 2px 10px rgb(16 19 26 / 0.2); }
+#custom h2 { margin-right: 40px; }
+#custom-close { position: absolute; top: 4px; right: 4px; width: 44px; padding: 0; border: 0; background: none; font-size: 22px; font-weight: 400; color: var(--soft); }
+#custom details { margin: 4px 0 0; }
+#custom textarea { display: block; width: 100%; padding: 10px 14px; border: 1px solid #8b93a3; border-radius: 10px; font: 16px/1.4 ui-monospace, Menlo, monospace; color: inherit; resize: none; }
+#custom details .note { margin: 8px 0; }
+#custom .warn { color: var(--ink); }
+.signs { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin: 8px 0; }
+.signs button { padding: 0; font-size: 18px; }
+.bands { display: flex; flex-wrap: wrap; gap: 6px; }
+.bands button { padding: 0 11px; font-size: 14px; font-weight: 400; }
+.bands b { font-weight: 650; }
+.bands span { color: var(--soft); }
+#custom .main { width: 100%; }
+body:has(#custom:not([hidden])) :is(#key, #notice, #intro-line, #speed) { display: none; }
 #speed { padding: 2px 12px; border-radius: 10px; background: var(--paper); font-size: 13px; box-shadow: 0 1px 5px rgb(16 19 26 / 0.2); }
 #speed:empty { display: none; }
 #speed div { padding: 2px 0; border: 0; }
@@ -193,6 +216,7 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
   #bottom { bottom: 58px; }
   #places { flex-wrap: wrap; }
 }
+@media (min-width: 1360px) and (min-height: 481px) { #custom { max-height: min(560px, calc(100dvh - 150px)); } }
 @media (min-width: 761px) {
   .maplibregl-ctrl-attrib { max-width: calc(100vw - 140px); font-size: 11px; }
 }
@@ -203,6 +227,7 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
   body:has(#notice:not([hidden])) #speed, body:has(#dates:not([hidden])) #speed { display: none; }
   #key { flex-wrap: wrap; }
   #key .scale { width: 100%; }
+  #custom { max-height: calc(100dvh - 270px); }
 }
 
 /* The report box and its panel. */
@@ -239,6 +264,7 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
   #area-title { font-size: 18px; margin-bottom: 0; }
   #area-close { top: 4px; right: 4px; }
   .reporting #bottom { bottom: calc(var(--sheet, 0px) + 6px); }
+  .reporting #custom { max-height: calc(100dvh - var(--sheet, 0px) - 78px); }
   .reporting .maplibregl-ctrl-bottom-left, .reporting .maplibregl-ctrl-bottom-right { bottom: calc(var(--sheet, 0px) + 50px); }
   .reporting #swipe i { top: calc((100% - var(--sheet, 0px)) / 2); }
   .reporting #swipe span { top: calc((100% - var(--sheet, 0px)) / 2 - 13px); }
@@ -246,12 +272,15 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
 /* Where room is short, the box matters more than searching and the colour key. */
 @media (max-width: 760px), (max-height: 480px) {
   .reporting #search, .reporting #results, .reporting #places, .reporting #key, .reporting #speed { display: none; }
+  body.reporting:has(#custom:not([hidden])) #top { display: none; }
 }
+@media (max-height: 480px) { body:has(#custom:not([hidden])) #top { display: none; } }
 @media (max-width: 1000px) { :root { --side: 340px; } }
 @media (max-height: 480px) {
   :root { --side: 300px; }
   #area { padding: 14px 16px 20px; }
   #bottom { bottom: 38px; }
+  #custom { max-height: calc(100dvh - 100px); }
   #top { gap: 6px; }
   /* The dates sit beside the search. */
   #top:not(:has(#dates:not([hidden]))) { width: min(780px, 100% - 170px); flex-flow: row wrap; align-items: flex-start; }

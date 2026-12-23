@@ -41,7 +41,7 @@ export class Engine {
     addProtocol('photo', ({ url }, stop) => {
       const [key, layer, extra, size, z, x, y] = url.replace('photo://', '').split('/'), map = this.maps.get(key);
       if (!map) return Promise.reject(new DOMException('No longer needed', 'AbortError'));
-      return map.piece({ key, layer: layer as MapLayer, extra, coarse: size === String(COARSE), size: Number(size), z: Number(z), x: Number(x), y: Number(y) }, stop.signal).then((data) => ({ data }));
+      return map.piece({ key, layer: layer as MapLayer, extra: decodeURIComponent(extra), coarse: size === String(COARSE), size: Number(size), z: Number(z), x: Number(x), y: Number(y) }, stop.signal).then((data) => ({ data }));
     });
   }
 
@@ -159,7 +159,7 @@ export class Satellite {
     if (layer !== 'photo' && layer !== 'infrared') this.engine.ask({ type: 'quiet', key });
     // The coarse photo has pixels eight times larger. Its pieces stay small, so it loads nothing far off screen.
     for (const { id, on, pixels, deepest } of [{ id: 'coarse', on: 512, pixels: COARSE, deepest: DEEPEST - 1 }, { id: 'sharp', on: 256, pixels: 256, deepest: DEEPEST }]) {
-      map.addSource(id, { type: 'raster', tiles: [`photo://${key}/${layer}/${extra}/${pixels}/{z}/{x}/{y}`], tileSize: on, minzoom: WIDEST, maxzoom: deepest });
+      map.addSource(id, { type: 'raster', tiles: [`photo://${key}/${layer}/${encodeURIComponent(extra)}/${pixels}/{z}/{x}/{y}`], tileSize: on, minzoom: WIDEST, maxzoom: deepest });
       map.addLayer({ id, type: 'raster', source: id, minzoom: MIN_ZOOM, paint: { 'raster-fade-duration': id === 'sharp' ? 150 : 0, 'raster-resampling': layer === 'cover' ? 'nearest' : 'linear' } });
       if (id === 'coarse' && this.still && layer === 'photo') this.addStill(this.still);
     }
