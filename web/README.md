@@ -23,6 +23,7 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 | Satellite images | Copernicus Sentinel-2 L2A, 10 m, `sentinel-cogs` bucket on AWS (Element 84) |
 | List of images | Earth Search by Element 84, free and without a key |
 | Land cover | Impact Observatory, Microsoft and Esri, 10 m, yearly from 2017, CC BY 4.0, `io-10m-annual-lulc` bucket on AWS |
+| Tree loss, for My plots | Hansen Global Forest Change 2000-2025 v1.13, University of Maryland, about 30 m, CC BY 4.0 |
 | Elevation, slope | Terrain Tiles on AWS (SRTM and others), about 30 m |
 | Place search | OpenStreetMap Nominatim, one request per search |
 
@@ -121,6 +122,47 @@ run as code. When it does not work, the photo opens and the formula box says wha
 - Pixels are averaged to 40, 80 or 160 m depending on the site size. On 18 real images this moved the
   average by 0.03 at most.
 
+## My plots
+
+People add their own plot boundaries and see, for each plot, what is there now and what changed. Everything happens in
+the browser. The result is supporting evidence from open satellite data, not a legal or compliance decision, and the
+site must never say otherwise.
+
+- **Files:** KML, KMZ, GeoJSON and zipped Shapefile, also in UTM or another system that its `.prj` describes. Up to 200
+  plots per file, each at most 9 km wide and high. Boundaries are never moved or repaired: a boundary that crosses
+  itself, swapped coordinates or a missing coordinate system are explained instead. Points are listed as "Needs a
+  boundary". The readers load only when a file is added: `@tmcw/togeojson` (BSD-2), `but-unzip` (Apache-2.0) and
+  `parsedbf` (MIT), about 4 KB together. The `.shp` part is read by `lib/plotfile.ts` itself.
+- **Hectares** come from the boundary on the WGS 84 ellipsoid (`lib/shape.ts`), minus holes. A pixel counts when its
+  centre is inside. Under 0.5 ha the plot says that its numbers are rough.
+- **Images** are chosen by the same code as the report (`imagesFor` in `lib/scenes.ts`). Neighbours are checked together
+  in squares of up to 10 km that stay inside one block of the image files, so nothing is loaded twice. Both dates of a
+  plot come from the same Sentinel-2 square. A plot that stays unclear gets one more search of its own.
+- **A worker** (`plots.worker.ts`) does the reading: one square at a time on a phone, two on a computer. It never gets
+  the names. "Stop" ends it.
+
+| Result | Rule |
+|---|---|
+| Look closer | At least 10% of the plot and at least 0.3 ha became less green (NDVI down by more than 0.2), or lost trees from 2021 to 2025 |
+| Not enough clear data | Less than 70% of the plot is in sight on both dates, an image is hazy, or thin haze alone can explain the loss of green |
+| No clear change | Everything else. The plot may have become greener |
+
+These limits were tried on real places in 2020 and 2026. Untouched forest in Tanjung Puting, Gunung Palung, Bukit
+Tigapuluh, Kayan and Leuser lost green on 0 to 3% of its area. Cleared land at Nusantara and Merauke lost 90 to 100%, and
+an oil palm area near Dumai 43%. Forest near Kerinci seemed to lose 40%, only because the later image had thin haze, too
+little to count as hazy. So a loss of green is not trusted when the later image is more than 0.02 brighter in blue over
+plants, unless NDVI fell by 0.3 or more, which thin haze cannot do. "Greener" never leads to "Look closer", because the
+same forests seemed 4 to 74% greener where the older image had thin cloud. Rice fields change with their season, so they
+can say "Look closer" without any lasting change.
+
+**Tree loss** counts the values 21 to 25 of the Hansen map (`lib/treeloss.ts`), each pixel with its true size at that
+latitude. Tree loss can also be replanting or harvest of oil palm, rubber or timber. It ends in 2025.
+
+**Privacy:** files are read in the browser and never sent. The archives only see which parts of which public files are
+read, and the image catalogue a rounded point near the plots. Plots are gone when the page closes, unless "Remember on
+this device" is ticked, which keeps them in IndexedDB until "Forget my plots". Links never hold plots or names. Names are
+treated as untrusted text on the page and in every download. The example plots are invented and belong to nobody.
+
 ## What can be saved
 
 - **PDF report:** the browser's own print window. A separate page, `#print`, shows only on paper.
@@ -140,5 +182,6 @@ run as code. When it does not work, the photo opens and the formula box says wha
     A text file inside explains each map and holds the sources and licences, which are in each GeoTIFF too.
 - **Custom maps:** while one is on show, the report adds its average, lowest and highest value and the hectares above
   a value you can change, for each date. They go into the PDF, image, CSV and GeoTIFF too. Cloud and shadow are left
-  out, water is counted. `SiteData.custom()` in `src/data.ts` works them out with `runFormula`, as the map does.
+  out, water is counted. Only when the colours of a plant index (NDRE, NDMI, EVI, SAVI) are fitted is water left out,
+  as its values would stretch them. `SiteData.custom()` in `src/data.ts` works them out with `runFormula`, as the map does.
 - The name typed in the report stays in the browser. It is not part of the link.

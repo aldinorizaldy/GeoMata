@@ -11,13 +11,17 @@
   },
   "dependencies": {
     "@fontsource-variable/instrument-sans": "^5.2.0",
+    "@tmcw/togeojson": "^7.1.4",
+    "but-unzip": "^0.1.10",
     "geotiff": "^3.0.5",
     "maplibre-gl": "^6.23.1",
     "mgrs": "^2.2.0",
+    "parsedbf": "^2.0.0",
     "proj4": "^2.23.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@xmldom/xmldom": "^0.9.12",
     "typescript": "^7.1.2",
     "vite": "^8.4.5",
     "vitest": "^5.1.2"

@@ -4,9 +4,10 @@ import { readPhoto, SiteData, type Own } from './data';
 import { $, el, note } from './dom';
 import { hectares, longDate, percent } from './format';
 import { boxGrid, boxRes, edges, fitSize, placeAt, pullCorner } from './lib/box';
-import { candidateTiles, corners, isSouth, makeGrid, tileAt, toUtm, type Aoi, type Grid, type MgrsTile } from './lib/grid';
-import { bestPerDay, findClear, isGood, listScenes, lookAt, resolveTile, type Look } from './lib/scenes';
+import { corners, isSouth, makeGrid, tileAt, toUtm, type Aoi, type Grid, type MgrsTile } from './lib/grid';
+import { findClear, imagesFor, resolveTile, type Look } from './lib/scenes';
 import { today, type LayerId } from './link';
+import { keepSheet, roomBeside } from './room';
 import { renderReport } from './report';
 import { Save } from './save';
 import { TrendPanel } from './trend-panel';
@@ -55,7 +56,7 @@ export class Area {
       setTimeout(() => { b.textContent = 'Copy link'; }, 2500);
     };
     // The panel grows and shrinks, and on a phone the buttons above it move along.
-    new ResizeObserver(() => document.body.style.setProperty('--sheet', `${$('area').offsetHeight}px`)).observe($('area'));
+    keepSheet($('area'));
   }
 
   /** The box the saved files describe, with the map now on show. */
@@ -71,7 +72,7 @@ export class Area {
     $<HTMLInputElement>('name').value = '';
     if (aoi) this.aoi = aoi;
     else {
-      const p = this.room(), { clientWidth: w, clientHeight: h } = this.map.getContainer();
+      const p = roomBeside($('area')), { clientWidth: w, clientHeight: h } = this.map.getContainer();
       const mid = this.map.unproject([(p.left + w - p.right) / 2, (p.top + h - p.bottom) / 2]).wrap();
       const across = (40_075_016 * Math.cos((mid.lat * Math.PI) / 180)) / (512 * 2 ** this.map.getZoom()) * Math.min(w - p.left - p.right, h - p.top - p.bottom);
       this.aoi = placeAt({ lon: 0, lat: 0, size: Math.max(1000, Math.floor(fitSize(across * 0.7) / 500) * 500) }, mid.lng, mid.lat);
@@ -122,19 +123,11 @@ export class Area {
     this.draw();
   }
 
-  /** Screen space taken by the controls around the box. */
-  private room() {
-    const side = $('area').offsetWidth + 34;
-    if (innerHeight <= 480) return { top: 84, bottom: 100, left: 34, right: side };
-    if (innerWidth <= 760) return { top: 86, bottom: $('area').offsetHeight + 100, left: 34, right: 34 };
-    return { top: innerWidth > 1150 ? 70 : 200, bottom: 170, left: innerWidth > 1150 ? 430 : 40, right: side };
-  }
-
   /** Brings the box into view, unless it already is and has a good size there. */
   private fit() {
     const { map, aoi } = this;
     if (!aoi) return;
-    const [w, s, e, n] = edges(aoi), p = this.room(), c = map.getContainer(), a = map.project([w, n]), b = map.project([e, s]);
+    const [w, s, e, n] = edges(aoi), p = roomBeside($('area')), c = map.getContainer(), a = map.project([w, n]), b = map.project([e, s]);
     const wide = Math.min(c.clientWidth - p.left - p.right, c.clientHeight - p.top - p.bottom);
     if (a.x >= p.left - 14 && a.y >= p.top - 14 && b.x <= c.clientWidth - p.right + 14 && b.y <= c.clientHeight - p.bottom + 14 && b.x - a.x > wide * 0.35) return;
     map.fitBounds([[w, s], [e, n]], { padding: p, duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 500 });
@@ -216,7 +209,7 @@ export class Area {
       if (!first) return this.fail('No satellite images here. Sentinel-2 covers land and coasts, not open ocean.');
       let at = { tile: first, grid: makeGrid(aoi, first, boxRes(aoi.size)) }, looks: Look[];
       if (asked.day) {
-        const days = [asked.day, ...(asked.then ? [asked.then] : [])], best = await this.onDays(aoi, first, days);
+        const days = [asked.day, ...(asked.then ? [asked.then] : [])], best = await imagesFor(aoi, first, boxRes(aoi.size), days.map((date) => ({ date, exact: true })));
         if (stale()) return;
         if (!best) return this.fail(`No single image covers this box on ${days.map(longDate).join(' and ')}. Move the box, or choose another date.`);
         ({ at, looks } = best);
@@ -247,29 +240,6 @@ export class Area {
       console.error(e);
       this.fail('The report could not be loaded. Check your connection and try again.');
     }
-  }
-
-  /**
-   * The best image of each day over the box, all from one square of the archive, so that both dates have the
-   * same pixels. The next squares are tried only when the first has no image or shows little on a day.
-   */
-  private async onDays(aoi: Aoi, first: MgrsTile, days: string[]) {
-    let best: { at: { tile: MgrsTile; grid: Grid }; looks: Look[]; least: number } | null = null;
-    const same = (t: MgrsTile) => t.zone === first.zone && t.band === first.band && t.square === first.square;
-    for (const tile of [first, ...candidateTiles(aoi).filter((t) => !same(t))]) {
-      const grid = makeGrid(aoi, tile, boxRes(aoi.size));
-      const looks = await Promise.all(days.map(async (d) => {
-        // A day can hold several files. As in the image search, the newest good one wins, and else the best.
-        const all = (await Promise.all((await listScenes(tile, d, d)).sort((a, b) => b.seq - a.seq).map((s) => lookAt(s, grid)))).filter((l): l is Look => !!l);
-        // Under thick smoke all are equally hidden. The one that covers more is still worth seeing.
-        return all.find((l) => isGood(l)) ?? bestPerDay(all.sort((a, b) => b.scene.covers - a.scene.covers))[0];
-      }));
-      if (looks.some((l) => !l)) continue;
-      const least = Math.min(...looks.map((l) => l.clear));
-      if (!best || least > best.least + 0.05) best = { at: { tile, grid }, looks, least };
-      if (best.least >= 0.9) break;
-    }
-    return best;
   }
 
   private describe(looks: Look[], g: Grid) {

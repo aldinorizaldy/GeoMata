@@ -5,7 +5,7 @@ import * as ix from './lib/indices';
 import { classShares, CLASSES, landcoverYears, paintClasses, readLandcover, type LcClass } from './lib/landcover';
 import { rangeOf, runFormula, titleOf, type Formula, type FormulaBand } from './lib/formula';
 import { ndviChange } from './lib/change';
-import { maskFrom, readBand, readClasses, withSnow, type SceneMeta } from './lib/scenes';
+import { WATER, maskFrom, readBand, readClasses, withSnow, type SceneMeta } from './lib/scenes';
 import { openWater, sampleOn } from './lib/surface';
 import { readTerrain, type Terrain } from './lib/terrain';
 import type { LayerId } from './link';
@@ -147,7 +147,10 @@ export class SiteData {
   /** The two ends of the colours: those of the map, or else fitted to the box. */
   ownEnds(): [number, number] {
     if (this.own?.ends) return this.own.ends;
-    return rangeOf([this.now, this.then].flatMap((s) => Array.from((s && this.custom(s)) ?? []))) ?? [0, 1];
+    const all = [this.now, this.then].flatMap((s) => Array.from((s && this.custom(s)) ?? []));
+    // As on the map, water does not set the colours of plant maps.
+    const land = this.own && titleOf(this.own.formula).plants ? [this.now, this.then].flatMap((s) => Array.from((s && this.custom(s)) ?? [], (v, i) => (s!.photo.classes[i] === WATER ? NaN : v))) : all;
+    return rangeOf(land) ?? rangeOf(all) ?? [0, 1];
   }
 
   /** Hectares are counted above this value: the middle of the colours, until another is typed. */

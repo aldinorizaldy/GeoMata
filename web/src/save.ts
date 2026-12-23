@@ -27,7 +27,7 @@ export class Save {
     $('save-pdf').onclick = () => void this.run(() => this.pdf());
     this.files = new MapFiles(layers, { open: () => !!this.site(), name: () => this.name, link, download: (b, n) => this.download(b, n) });
     // The browser's own print command gives the same report.
-    addEventListener('beforeprint', () => { if (!this.built) this.build(); });
+    addEventListener('beforeprint', () => { if (!this.built && $('print').dataset.for !== 'plots') this.build(); });
     addEventListener('afterprint', () => { this.built = false; document.title = this.title; });
   }
 
@@ -113,6 +113,7 @@ export class Save {
   private build(): HTMLImageElement[] {
     const v = this.site(), box = $('print'), images: HTMLImageElement[] = [];
     box.replaceChildren();
+    delete box.dataset.for;
     if (!v || !this.layers.ready()) return images;
     const id = this.layers.id;
     const pictures = [...new Set(['photo' as const, id])].flatMap((k) => {

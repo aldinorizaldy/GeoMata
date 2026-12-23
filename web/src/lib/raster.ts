@@ -3,6 +3,9 @@ import { fromUrl, type GeoTIFF, type GeoTIFFImage } from 'geotiff';
 import type { Grid } from './grid';
 
 const open = new Map<string, Promise<GeoTIFF>>();
+let most = 200;
+/** How many files stay open, each with the parts of it that were read. */
+export const keepFiles = (n: number) => { most = n; };
 
 /**
  * Browsers allow six downloads at a time per host. The satellite bucket answers on two addresses, so
@@ -19,7 +22,7 @@ export function tiff(url: string): Promise<GeoTIFF> {
     t = fromUrl(spread(url), { blockSize: 16384, cacheSize: 200 } as object);
     t.catch(() => open.delete(url));
     open.set(url, t);
-    if (open.size > 200) open.delete(open.keys().next().value!);
+    if (open.size > most) open.delete(open.keys().next().value!);
   }
   return t;
 }

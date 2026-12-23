@@ -2,7 +2,7 @@
 import { keepUpTo, openCog, readWindow, WHITE } from './lib/blocks';
 import { findImages } from './lib/catalogue';
 import { ndviChange } from './lib/change';
-import { rangeOf, readFormula, runFormula, type Formula } from './lib/formula';
+import { rangeOf, readFormula, runFormula, titleOf, type Formula } from './lib/formula';
 import { isSouth, makeGrid, tileAt, type Aoi, type MgrsTile } from './lib/grid';
 import { paintRamp, RAMPS, stretchFor, type Stretch } from './lib/indices';
 import { paintClasses, yearsFor } from './lib/landcover';
@@ -250,12 +250,12 @@ async function paint(look: Look, layer: MapLayer, extra: string, z: number, x: n
 }
 
 /** A formula worked out over a box. Only its own bands load, and ESA's classes to leave cloud out as for NDVI. */
-async function formulaOver(look: Look, box: Box, size: number, text: string, signal: AbortSignal): Promise<{ values: Float32Array; hidden: boolean[] }> {
+async function formulaOver(look: Look, box: Box, size: number, text: string, signal: AbortSignal): Promise<{ values: Float32Array; hidden: boolean[]; water: boolean[] }> {
   const f: Formula | string = readFormula(text);
   if (typeof f === 'string') throw new Error(f);
   const { data } = await ofDay(box, size, look.date, [...f.bands, 'SCL'], await look.first(), signal), scl = data[data.length - 1];
   const shown = Array.from(scl, (c) => c > 0 && !isHidden(c));
-  return { values: runFormula(f, data.slice(0, -1).map((d) => Float32Array.from(d, (v, i) => (shown[i] ? v / 10_000 : NaN)))), hidden: Array.from(scl, (c) => c > 0 && isHidden(c)) };
+  return { values: runFormula(f, data.slice(0, -1).map((d) => Float32Array.from(d, (v, i) => (shown[i] ? v / 10_000 : NaN)))), hidden: Array.from(scl, (c) => c > 0 && isHidden(c)), water: Array.from(scl, (c) => c === WATER) };
 }
 
 /** Change in vegetation from the earlier to the later date, by the same rules as the numbers in the report. */
@@ -351,7 +351,10 @@ async function answer(q: Question, signal: AbortSignal, cloudy: () => void): Pro
     const turn = Math.floor((q.west + q.east + 360) / 720), box = { x0: xOf(q.west) - turn, x1: xOf(q.east) - turn, y0: yOf(q.north), y1: yOf(q.south) };
     // One value for 8 screen pixels, as in the coarse map, so both use the same downloads.
     const all = await Promise.all(q.keys.map((k) => looks.get(k)).filter((l) => !!l).map((l) => formulaOver(l, box, Math.max(32, Math.min(256, Math.round(q.width / 8))), q.formula, signal)));
-    return rangeOf(all.flatMap(({ values }) => Array.from(values)));
+    const f = readFormula(q.formula), values = all.flatMap(({ values }) => Array.from(values));
+    // Water has no plants, and its values would stretch the colours until all plants look alike.
+    const land = typeof f !== 'string' && titleOf(f).plants ? all.flatMap(({ values, water }) => Array.from(values, (v, i) => (water[i] ? NaN : v))) : values;
+    return rangeOf(land) ?? rangeOf(values);
   }
   if (q.what === 'years') return [...(await yearsFor(gzd(tileAt(q.lon, q.lat)))).keys()].sort((a, b) => a - b);
   const { lon, lat } = q;

@@ -5,7 +5,7 @@
  */
 import type { FormulaBand } from './formula';
 import { WHITE } from './blocks';
-import { candidateTiles, tileKey, withRes, type Aoi, type Grid, type MgrsTile } from './grid';
+import { candidateTiles, makeGrid, tileKey, withRes, type Aoi, type Grid, type MgrsTile } from './grid';
 import { hazeOf, HAZY, isHazy } from './indices';
 import { darkest, prepare, readGrid, spread } from './raster';
 
@@ -378,4 +378,40 @@ export function bestPerDay(looks: Look[], keep = ''): Look[] {
     if (!had || l.scene.id === keep || (had.scene.id !== keep && rate(l, d) > rate(had, d))) days.set(d, l);
   }
   return [...days.values()].sort((a, b) => a.scene.date.localeCompare(b.scene.date));
+}
+
+/** A date to show: that very day, or the clearest image near it. It can depend on the image found for the first date. */
+export interface Wanted { date: string | ((first: Look) => string); exact: boolean }
+
+/** The best image of one day over the square. */
+async function onDay(tile: MgrsTile, grid: Grid, day: string): Promise<Look | undefined> {
+  // A day can hold several files. As in the image search, the newest good one wins, and else the best.
+  const all = (await Promise.all((await listScenes(tile, day, day)).sort((a, b) => b.seq - a.seq).map((s) => lookAt(s, grid)))).filter((l): l is Look => !!l);
+  // Under thick smoke all are equally hidden. The one that covers more is still worth seeing.
+  return all.find((l) => isGood(l)) ?? bestPerDay(all.sort((a, b) => b.scene.covers - a.scene.covers))[0];
+}
+
+/**
+ * The images for one or two dates, all from one square of the archive, so that both dates have the same
+ * pixels. The next squares are tried only when the first has no image or shows little on a day.
+ */
+export async function imagesFor(aoi: Aoi, first: MgrsTile, res: number, wanted: Wanted[], today = '', stale = () => false, help?: (t: MgrsTile, date: string) => Promise<Helper | undefined>) {
+  let best: { at: { tile: MgrsTile; grid: Grid }; looks: Look[]; least: number } | null = null;
+  const enough = wanted.every((w) => w.exact) ? 0.9 : 0.5;
+  for (const tile of [first, ...candidateTiles(aoi).filter((t) => tileKey(t) !== tileKey(first))]) {
+    if (stale()) return null;
+    const grid = makeGrid(aoi, tile, res), found: Promise<Look | null | undefined>[] = [];
+    for (const w of wanted) found.push((async () => {
+      const one = typeof w.date === 'string' ? null : await found[0];
+      if (one === undefined || (typeof w.date !== 'string' && !one)) return null;
+      const date = typeof w.date === 'string' ? w.date : w.date(one!);
+      return w.exact ? onDay(tile, grid, date) : findClear(tile, grid, date, today, stale, undefined, await help?.(tile, date));
+    })());
+    const looks = await Promise.all(found);
+    if (!looks.every((l) => !!l)) continue;
+    const least = Math.min(...looks.map((l) => l.clear));
+    if (!best || least > best.least + 0.05) best = { at: { tile, grid }, looks, least };
+    if (best.least >= enough) break;
+  }
+  return best;
 }

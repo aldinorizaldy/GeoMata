@@ -19,6 +19,7 @@
 <body>
   <div id="map" aria-label="Satellite map"></div>
   <div id="over" aria-hidden="true" hidden></div>
+  <canvas id="plotlines" aria-hidden="true" hidden></canvas>
   <div id="swipe" role="slider" tabindex="0" aria-label="Slide between the two dates" aria-valuemin="0" aria-valuemax="100" hidden><span id="tag-a"></span><i></i><span id="tag-b"></span></div>
   <div id="box" hidden>
     <svg aria-hidden="true"><polygon class="edge"></polygon><polygon class="line"></polygon></svg>
@@ -28,6 +29,7 @@
     <button type="button" class="ne" aria-label="Resize from the bottom left corner"></button>
     <button type="button" class="grip" aria-label="Move the box"></button>
   </div>
+  <div id="plotdraw" hidden><i id="plotcross" aria-hidden="true"></i></div>
   <div id="top">
     <form id="search" role="search">
       <h1><img src="./icon.svg" alt="GeoMata" width="28" height="28" /></h1>
@@ -43,6 +45,7 @@
       <button id="compare" type="button" hidden>Compare</button>
       <button id="uncompare" type="button" aria-label="Stop comparing" hidden>×</button>
       <button id="to-report" type="button">Report</button>
+      <button id="to-plots" type="button">My plots</button>
     </div>
     <section id="dates" aria-labelledby="dates-title" hidden>
       <h2 id="dates-title"></h2>
@@ -70,7 +73,7 @@
     <nav id="maps" aria-label="Maps"></nav>
   </div>
   <button id="share-view" type="button">Copy link</button>
-  <aside id="area" aria-labelledby="area-title" hidden>
+  <aside id="area" class="panel" aria-labelledby="area-title" hidden>
     <button id="area-close" type="button" aria-label="Close the report">×</button>
     <h2 id="area-title">Report this area</h2>
     <p id="area-size" aria-live="polite"></p>
@@ -102,6 +105,12 @@
       <p class="note">Good for a first look. It does not replace a field survey or a legal boundary check.</p>
     </div>
   </aside>
+  <aside id="plots" class="panel" aria-labelledby="plots-title" hidden>
+    <button id="plots-close" class="shut" type="button" aria-label="Close my plots">×</button>
+    <h2 id="plots-title" tabindex="-1">My plots</h2>
+    <div id="plots-body"></div>
+  </aside>
+  <div id="drop" aria-hidden="true" hidden><p>Drop your plot file here</p></div>
   <p id="status" role="status" hidden></p>
   <div id="print"></div>
   <script type="module" src="./src/explore.ts"></script>

@@ -10,7 +10,7 @@ import { SNOW } from './lib/scenes';
 import { area, sampleOn, SLOPES, type Area } from './lib/surface';
 import { swatch, type SiteData } from './data';
 
-type Line = [name: string | Node, ...values: string[]];
+export type Line = [name: string | Node, ...values: string[]];
 
 /** The numbers on show, unrounded, for the CSV. Filled while the report is drawn, so the two always agree. */
 export let rows: Row[] = [];
@@ -18,13 +18,13 @@ const keep = (section: string, date?: string) => (item: string, value: number | 
 
 const both = (a: Area) => [hectares(a.ha), percent(a.share)];
 
-function table(lines: Line[], head?: string[]) {
+export function table(lines: Line[], head?: string[]) {
   return el('table', {},
     ...(head ? [el('thead', {}, el('tr', {}, ...head.map((h) => el('th', { scope: 'col', textContent: h }))))] : []),
     el('tbody', {}, ...lines.map(([name, ...values]) => el('tr', {}, el('th', { scope: 'row' }, name), ...values.map((v) => el('td', { textContent: v }))))));
 }
 
-const block = (title: string, ...kids: Node[]) => el('section', {}, el('h2', { textContent: title }), ...kids);
+export const block = (title: string, ...kids: Node[]) => el('section', {}, el('h2', { textContent: title }), ...kids);
 
 function surface(l: SiteData): Node | null {
   const p = l.now?.photo;
@@ -55,7 +55,7 @@ function surface(l: SiteData): Node | null {
     ...(snow.share > 0.005 ? [note('Snow covers plants, so there may be more vegetation than shown.')] : []));
 }
 
-const warn = (text: string) => el('p', { className: 'warn', textContent: text });
+export const warn = (text: string) => el('p', { className: 'warn', textContent: text });
 
 function change(l: SiteData): Node | null {
   const pair = l.pair();

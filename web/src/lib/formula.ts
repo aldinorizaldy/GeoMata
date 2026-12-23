@@ -134,16 +134,16 @@ export function detailOf(bands: FormulaBand[]): string {
 }
 
 /** What a map of a formula is called, also in short for file names. */
-export function titleOf(f: Formula): { name: string; short: string; what: string } {
-  const r = READY.find((x) => x.formula === f.text);
-  return r ? { name: r.name, short: /\((\w+)\)/.exec(r.name)![1], what: r.what } : { name: 'Your formula', short: 'Custom', what: '' };
+export function titleOf(f: Formula): { name: string; short: string; what: string; plants: boolean } {
+  const bare = (t: string) => t.replace(/\s/g, '').toUpperCase(), r = READY.find((x) => bare(x.formula) === bare(f.text));
+  return r ? { name: r.name, short: /\((\w+)\)/.exec(r.name)![1], what: r.what, plants: !!r.plants } : { name: 'Your formula', short: 'Custom', what: '', plants: false };
 }
 
 /** Formulas that are ready to use. */
-export const READY: { name: string; what: string; formula: string }[] = [
-  { name: 'Oil palm and crop chlorophyll (NDRE)', what: 'Higher means greener, better-fed leaves, also in dense palm where NDVI stops rising.', formula: '(B8A - B05) / (B8A + B05)' },
-  { name: 'Plant moisture (NDMI)', what: 'Higher means more water in the leaves. Low can mean dry plants or bare soil. Ignore water and snow.', formula: '(B8A - B11) / (B8A + B11)' },
+export const READY: { name: string; what: string; formula: string; /** About plants, so water is left out when the colours are fitted. */ plants?: true }[] = [
+  { name: 'Oil palm and crop chlorophyll (NDRE)', what: 'Higher means greener, better-fed leaves, also in dense palm where NDVI stops rising.', formula: '(B8A - B05) / (B8A + B05)', plants: true },
+  { name: 'Plant moisture (NDMI)', what: 'Higher means more water in the leaves. Low can mean dry plants or bare soil. Ignore water and snow.', formula: '(B8A - B11) / (B8A + B11)', plants: true },
   { name: 'Burned land (NBR)', what: 'Low values can be burned land, but also bare soil. Ignore water and snow.', formula: '(B8A - B12) / (B8A + B12)' },
-  { name: 'Dense vegetation (EVI)', what: 'Shows differences in thick forest and mature crops, where NDVI looks the same.', formula: '2.5 * (B08 - B04) / (B08 + 6 * B04 - 7.5 * B02 + 1)' },
-  { name: 'Sparse vegetation (SAVI)', what: 'For young or thin plants, with less influence of the soil between them.', formula: '1.5 * (B08 - B04) / (B08 + B04 + 0.5)' },
+  { name: 'Dense vegetation (EVI)', what: 'Shows differences in thick forest and mature crops, where NDVI looks the same.', formula: '2.5 * (B08 - B04) / (B08 + 6 * B04 - 7.5 * B02 + 1)', plants: true },
+  { name: 'Sparse vegetation (SAVI)', what: 'For young or thin plants, with less influence of the soil between them.', formula: '1.5 * (B08 - B04) / (B08 + B04 + 0.5)', plants: true },
 ];

@@ -13,6 +13,7 @@ import { CLASSES } from './lib/landcover';
 import { isoDay } from './lib/scenes';
 import { FIRST_DAY, fromHash, isDay, toHash, today, type Dated } from './link';
 import { addStreets, BLANK } from './map';
+import type { Plots } from './plots';
 import type { Area } from './area';
 import { bindCustom } from './custom';
 import { detailOf, readFormula, titleOf, type Formula } from './lib/formula';
@@ -54,7 +55,7 @@ map.touchZoomRotate.disableRotation();
 map.keyboard.disableRotation();
 if (!phone) map.addControl(new NavigationControl({ showCompass: false }), 'top-right');
 map.addControl(new ScaleControl({}), 'bottom-left');
-map.addControl(new AttributionControl({ compact: true, customAttribution: ['Contains modified Copernicus Sentinel data, hosted by Element 84', 'Land cover: Impact Observatory, Microsoft, Esri, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>', 'Elevation: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Terrain Tiles</a>, SRTM and others', 'A first look, not a survey', '<a href="https://github.com/aldinorizaldy/GeoMata" target="_blank" rel="noopener">Source code</a>'] }), 'bottom-right');
+map.addControl(new AttributionControl({ compact: true, customAttribution: ['Contains modified Copernicus Sentinel data, hosted by Element 84', 'Land cover: Impact Observatory, Microsoft, Esri, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>', 'Tree loss: <a href="https://developers.google.com/earth-engine/datasets/catalog/UMD_hansen_global_forest_change_2025_v1_13" target="_blank" rel="noopener">Hansen, University of Maryland</a>, CC BY 4.0', 'Elevation: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Terrain Tiles</a>, SRTM and others', 'A first look, not a survey', '<a href="https://github.com/aldinorizaldy/GeoMata" target="_blank" rel="noopener">Source code</a>'] }), 'bottom-right');
 
 const engine = new Engine(phone ? 96e6 : 300e6), base = new Satellite(map, engine);
 
@@ -294,6 +295,7 @@ function notice(text = '', button = '', act = () => {}) {
 let area: Area | undefined;
 async function report(at?: Aoi, make = false) {
   hideIntro(); notice(); togglePanel(false);
+  plots?.close();
   if (!area) {
     const { Area: Made } = await import('./area');
     area ??= new Made(map, {
@@ -306,6 +308,37 @@ async function report(at?: Aoi, make = false) {
   }
   area.open(at);
   if (make) void area.make();
+}
+
+/** "My plots". Its code loads when first asked for. */
+let plots: Plots | undefined;
+async function myPlots(): Promise<Plots> {
+  if (plots) return plots;
+  const { Plots: Made } = await import('./plots');
+  if (plots) return plots;
+  const made = plots = new Made(map, {
+    opening: () => { hideIntro(); notice(); togglePanel(false); toggleCustom(false); area?.close(); },
+    show: ([w, s, e, n], padding, images) => {
+      const same = !!images && now.day === images.now.date && then?.day === images.before.date;
+      const from = middle(), far = Math.hypot(((w + e) / 2 - from.lon) * Math.cos((s * Math.PI) / 180), (n + s) / 2 - from.lat) > 0.3;
+      const still = (!images && !far) || same ? !matchMedia('(prefers-reduced-motion: reduce)').matches : false;
+      map.fitBounds([[w, s], [e, n]], { padding, maxZoom: 16, duration: still ? 500 : 0 });
+      // The dates on show belong to another place, and may not have an image here.
+      if (!images && far && map.getZoom() >= MIN_ZOOM) { begin('Opening'); void openHere({ ...middle(), zoom: map.getZoom(), near: today() }); }
+      if (!images || same || images.now.date === images.before.date) return;
+      search?.abort(); searching = false;
+      begin('Opening');
+      // The slider goes to the middle of the plot, not under the panel.
+      split = (padding.left + map.getContainer().clientWidth - padding.right) / 2 / map.getContainer().clientWidth;
+      if (onGround() || layer === 'change') layer = 'photo';
+      setDay('then', exactly(images.before.date), images.before.platform);
+      editing = 'now';
+      setDay('now', { ...exactly(images.now.date), hazy: images.now.hazy }, images.now.platform);
+      then!.hazy = images.before.hazy;
+      shown();
+    },
+  });
+  return made;
 }
 
 const hideIntro = () => { $('intro-line').hidden = true; remember(); };
@@ -549,6 +582,14 @@ function bindSlider() {
   s.onkeydown = (e) => { const d = { ArrowLeft: -0.05, ArrowRight: 0.05 }[e.key]; if (d) { set(split + d); e.preventDefault(); } };
 }
 
+/** A plot file dropped anywhere on the page. */
+function bindDrop() {
+  const box = $('drop'), files = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files');
+  addEventListener('dragover', (e) => { if (files(e)) { e.preventDefault(); box.hidden = false; } });
+  addEventListener('dragleave', (e) => { if (!e.relatedTarget) box.hidden = true; });
+  addEventListener('drop', (e) => { if (!files(e)) return; e.preventDefault(); box.hidden = true; const all = [...e.dataTransfer!.files]; void myPlots().then((p) => p.add(all)); });
+}
+
 function bind() {
   $('places').append(...PLACES.map((p) => el('button', { type: 'button', textContent: p.name, onclick: () => openPlace(p) })));
   $('maps').append(...LAYERS.map((l) => { const b = el('button', { type: 'button', textContent: l.name, onclick: () => choose(l.id) }); b.dataset.id = l.id; return b; }));
@@ -566,8 +607,13 @@ function bind() {
   $('compare').onclick = () => { then = { day: '', mode: 'clearest', asked: '', clear: null, hazy: false }; togglePanel(true, 'then'); };
   $('uncompare').onclick = stopComparing;
   $('to-report').onclick = () => { if (!area?.aoi) void report(); };
+  $('to-plots').onclick = async () => (await myPlots()).open();
+  bindDrop();
+  // Only set after the visitor asked to remember plots on this device.
+  if (localStorage.getItem('geomata-plots')) void myPlots().then((p) => p.restore());
   $('share-view').onclick = async () => {
     const b = $('share-view');
+    if (plots?.any) notice('The link shows only the map position and dates. Your plots are not in it.');
     try { await navigator.clipboard.writeText(linkNow()); b.textContent = 'Link copied'; } catch { b.textContent = 'Copy it from the address bar'; }
     setTimeout(() => { b.textContent = 'Copy link'; }, 2500);
   };
@@ -616,7 +662,7 @@ map.once('style.load', () => {
     if ((e as { originalEvent?: Event }).originalEvent) { begin('Moving'); if (!far) void drawMonth(); }
   });
   // Close in, a tap could change the date by accident, so it only opens places from far out.
-  map.on('click', (e) => { if (map.getZoom() < MIN_ZOOM) { const p = e.lngLat.wrap(); openPlace({ lat: p.lat, lon: p.lng, zoom: CLOSE }); } });
+  map.on('click', (e) => { if (plots?.tapped(e)) return; if (map.getZoom() < MIN_ZOOM) { const p = e.lngLat.wrap(); openPlace({ lat: p.lat, lon: p.lng, zoom: CLOSE }); } });
   map.on('render', measure);
   // Where the credits would cover the buttons, they stay one tap away.
   const fold = () => document.querySelector('#map .maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');

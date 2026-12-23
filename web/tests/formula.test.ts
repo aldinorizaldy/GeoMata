@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detailOf, LONGEST, rangeOf, readFormula, READY, runFormula, type Formula } from '../src/lib/formula';
+import { detailOf, LONGEST, rangeOf, readFormula, READY, runFormula, titleOf, type Formula } from '../src/lib/formula';
 import { normDiff } from '../src/lib/indices';
 
 const ok = (text: string) => { const f = readFormula(text); if (typeof f === 'string') throw new Error(f); return f; };
@@ -7,6 +7,11 @@ const ok = (text: string) => { const f = readFormula(text); if (typeof f === 'st
 const at = (text: string, px: Record<string, number> = {}) => { const f: Formula = ok(text); return runFormula(f, f.bands.map((b) => [px[b] ?? 0]))[0]; };
 
 describe('formula', () => {
+  it('knows a ready formula with or without spaces, and which are about plants', () => {
+    expect(titleOf(ok('(B8A-B05)/(B8A+B05)'))).toMatchObject({ short: 'NDRE', plants: true });
+    expect(READY.filter((r) => r.plants).map((r) => titleOf(ok(r.formula)).short)).toEqual(expect.arrayContaining(['NDRE', 'NDMI', 'EVI', 'SAVI']));
+    expect(titleOf(ok('B04 / B03')).plants).toBe(false);
+  });
   it('gives the same as the Vegetation map for NDVI', () => {
     const nir = Float32Array.from([0.41, 0.3, 0.02, NaN]), red = Float32Array.from([0.03, 0.12, 0.05, 0.1]);
     const a = runFormula(ok('(B08 - B04) / (B08 + B04)'), [nir, red]), b = normDiff(nir, red);
