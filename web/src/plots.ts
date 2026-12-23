@@ -9,9 +9,10 @@ import { differentSeasons, yearsBefore } from './lib/change';
 import { fileName } from './lib/csv';
 import { tileAt, toUtm, type MgrsTile } from './lib/grid';
 import { classOf } from './lib/landcover';
+import type { Formula } from './lib/formula';
 import { cleanName, FileProblem, MOST_PLOTS, namesFrom, readPlots, type Found, type Values } from './lib/plotfile';
 import { EVIDENCE, LOSS_NOTE, PLOT_CREDITS, plotsCsv, plotsGeoJson } from './lib/plotout';
-import { blockOf, groupsOf, megabytesFor, SMALL_PLOT, VERDICTS, verdictOf, type Result, type Shown, type Verdict } from './lib/plots';
+import { blockOf, groupsOf, megabytesFor, SMALL_PLOT, squareOf, VERDICTS, verdictOf, type Result, type Shown, type Verdict } from './lib/plots';
 import { around, boundsOf, extent, hectaresOf, mistakeIn, type Bounds, type Pt, type Shape } from './lib/shape';
 import { FIRST_COUNTED, LAST_LOSS, recentLoss } from './lib/treeloss';
 import { FIRST_DAY, isDay, today } from './link';
@@ -20,6 +21,7 @@ import { forgetPlots, keepPlots, keptPlots } from './plotstore';
 import type { Dates, Pictures, Report, Task } from './plots.worker';
 import { block, table, warn, type Line } from './report';
 import { keepSheet, roomBeside } from './room';
+import { SeriesPanel } from './series';
 
 interface Plot {
   id: number; name: string; shape: Shape | null; hectares: number; problem: string; spot?: Pt; values: Values;
@@ -36,7 +38,14 @@ interface Hooks {
   show(b: Bounds, room: ReturnType<typeof roomBeside>, images?: { now: Shown; before: Shown }): void;
   /** The panel opened, so others have to make room. */
   opening(): void;
+  /** Shows one spot, such as a possible fire. */
+  spot(lon: number, lat: number, room: ReturnType<typeof roomBeside>): void;
+  formula(): Formula | null;
 }
+
+/** How many dates one plot is looked at. */
+type Ways = 'one' | 'two' | 'several';
+const WAYS: Record<Ways, string> = { one: 'One date', two: 'Two dates', several: 'Several dates' };
 
 /** Set in localStorage only after "Remember on this device", so that the page knows to look. */
 export const REMEMBER = 'geomata-plots';
@@ -61,6 +70,8 @@ export class Plots {
   private worker: Worker | null = null;
   private run = { total: 0, done: 0, bytes: 0, step: '' };
   private remember = false;
+  private ways: Ways = 'two';
+  private series: Record<'one' | 'several', SeriesPanel>;
   private pick = el('input', { type: 'file', multiple: true, accept: '.kml,.kmz,.geojson,.json,.zip,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,application/geo+json,application/zip', className: 'sr', tabIndex: -1, ariaHidden: 'true' });
 
   constructor(map: GlMap, private hooks: Hooks) {
@@ -68,6 +79,11 @@ export class Plots {
     keepSheet(panel);
     this.lines = new PlotMap(map, () => roomBeside(panel));
     this.lines.onCorners = () => this.drawSoFar();
+    const opened = () => (typeof this.view === 'number' ? this.plots.find((p) => p.id === this.view) : undefined), around = {
+      aoi: () => { const p = opened(); return p?.shape && measurable(p) ? squareOf(boundsOf(p.shape.flat())) : null; }, shape: () => opened()?.shape ?? null, name: () => opened()?.name ?? '', formula: () => hooks.formula(), hectares: () => opened()?.hectares ?? 0,
+      go: (lon: number, lat: number) => hooks.spot(lon, lat, roomBeside(panel)),
+    };
+    this.series = { one: new SeriesPanel(around, true), several: new SeriesPanel(around) };
     $('plots-close').onclick = () => this.close();
     this.pick.onchange = () => { const f = [...this.pick.files ?? []]; this.pick.value = ''; void this.add(f); };
     panel.append(this.pick);
@@ -106,6 +122,7 @@ export class Plots {
     $('plots').hidden = true;
     document.body.classList.remove('reporting', 'plotting');
     if (typeof this.view === 'number') this.view = 'list';
+    this.clearSeries();
     this.paint();
     $('to-plots').focus();
   }
@@ -126,7 +143,7 @@ export class Plots {
     if (!files.length) return;
     this.open();
     if (this.view === 'draw') this.endDrawing();
-    this.view = 'list'; this.notes = []; this.naming = null;
+    this.view = 'list'; this.clearSeries(); this.notes = []; this.naming = null;
     let added: Plot[] = [];
     for (const f of files) {
       const about = files.length > 1 ? `${cleanName(f.name)}: ` : '';
@@ -272,7 +289,7 @@ export class Plots {
   private remove(p: Plot) {
     if (!confirm(`Delete "${p.name}"?`)) return;
     this.plots = this.plots.filter((q) => q !== p);
-    this.view = 'list'; this.notes = [{ text: `${p.name} was deleted.` }];
+    this.view = 'list'; this.clearSeries(); this.notes = [{ text: `${p.name} was deleted.` }];
     this.changed();
     $('plots-title').focus();
   }
@@ -280,6 +297,7 @@ export class Plots {
   private async forget() {
     if (!confirm('Remove all plots and results from this page and from this device?')) return;
     this.worker?.terminate(); this.worker = null;
+    this.clearSeries();
     this.plots = []; this.view = 'list'; this.naming = null; this.remember = false;
     localStorage.removeItem(REMEMBER);
     this.clearPrint();
@@ -466,6 +484,7 @@ export class Plots {
     const p = this.plots.find((q) => q.id === id), b = p && this.boundsFor(p);
     if (!p) return;
     if (this.view === 'draw') this.endDrawing();
+    if (this.view !== id) this.clearSeries();
     this.view = id;
     $('plots').scrollTop = 0;
     this.render();
@@ -475,17 +494,23 @@ export class Plots {
   }
 
   private onePlot(p: Plot): Node[] {
-    const back = button('‹ All plots', () => { this.view = 'list'; this.render(); this.body.querySelector<HTMLElement>(`[data-key="plot-${p.id}"]`)?.focus(); }, 'back');
+    const back = button('‹ All plots', () => { this.view = 'list'; this.clearSeries(); this.render(); this.body.querySelector<HTMLElement>(`[data-key="plot-${p.id}"]`)?.focus(); }, 'back');
     const name = el('input', { id: 'plot-name', type: 'text', maxLength: 80, value: p.name, enterKeyHint: 'done' });
     name.setAttribute('autocomplete', 'off');
     name.onchange = () => { this.rename(p, name.value); name.value = p.name; $('plots-title').textContent = p.name; };
     name.onkeydown = (e) => { if (e.key === 'Enter') name.blur(); };
-    const out: Node[] = [back, el('p', { className: 'facts' }, ...(measurable(p) ? [el('b', { textContent: hectares(p.hectares) }), ' '] : []), this.badge(p)), ...this.about(p), ...this.numbers(p)];
+    const out: Node[] = [back, el('p', { className: 'facts' }, ...(measurable(p) ? [el('b', { textContent: hectares(p.hectares) }), ' '] : []), ...(this.ways === 'two' || !measurable(p) ? [this.badge(p)] : []))];
+    if (measurable(p)) out.push(el('div', { className: 'three', role: 'group', ariaLabel: 'How many dates' }, ...(Object.keys(WAYS) as Ways[]).map((w) => { const b = button(WAYS[w], () => { if (this.ways !== w) this.clearSeries(); this.ways = w; this.render(); }); b.setAttribute('aria-pressed', String(w === this.ways)); b.dataset.key = `ways-${w}`; return b; })));
+    if (measurable(p) && this.ways !== 'two') return [...out, this.series[this.ways].box, ...this.owning(p, name)];
+    out.push(...this.about(p), ...this.numbers(p));
     if (p.state === 'failed' || (measurable(p) && p.state === 'new' && !this.worker)) out.push(button(p.state === 'failed' ? 'Try again' : 'Check this plot', () => this.check([p]), 'main'));
     if (p.result) out.push(el('div', { className: 'buttons' }, button('PDF of this plot', () => void this.print([p]))));
-    out.push(el('label', { className: 'field', htmlFor: 'plot-name' }, 'Name', name), el('div', { className: 'buttons' }, button('Delete this plot', () => this.remove(p))), ...(p.result ? [note(EVIDENCE)] : []));
-    return out;
+    return [...out, ...this.owning(p, name), ...(p.result ? [note(EVIDENCE)] : [])];
   }
+
+  private owning = (p: Plot, name: HTMLElement): Node[] => [el('label', { className: 'field', htmlFor: 'plot-name' }, 'Name', name), el('div', { className: 'buttons' }, button('Delete this plot', () => this.remove(p)))];
+  /** Only one plot at a time holds many dates. */
+  private clearSeries() { this.series.one.reset(); this.series.several.reset(); }
 
   /** The reason for the result, and what to be careful about. */
   private about(p: Plot): Node[] {

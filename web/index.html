@@ -20,6 +20,7 @@
   <div id="map" aria-label="Satellite map"></div>
   <div id="over" aria-hidden="true" hidden></div>
   <canvas id="plotlines" aria-hidden="true" hidden></canvas>
+  <canvas id="firemarks" aria-hidden="true" hidden></canvas>
   <div id="swipe" role="slider" tabindex="0" aria-label="Slide between the two dates" aria-valuemin="0" aria-valuemax="100" hidden><span id="tag-a"></span><i></i><span id="tag-b"></span></div>
   <div id="box" hidden>
     <svg aria-hidden="true"><polygon class="edge"></polygon><polygon class="line"></polygon></svg>
@@ -78,6 +79,8 @@
     <h2 id="area-title">Report this area</h2>
     <p id="area-size" aria-live="polite"></p>
     <p id="area-help" class="note">Move the box by its top handle. Drag a corner to change its size, from 1 to 10 km.</p>
+    <div id="area-ways" class="three" role="group" aria-label="How many dates"></div>
+    <p id="area-two" class="note" hidden></p>
     <button id="area-make" type="button" class="main">Make the report</button>
     <div id="area-out" hidden>
       <div id="image"></div>
@@ -104,6 +107,12 @@
       </section>
       <p class="note">Good for a first look. It does not replace a field survey or a legal boundary check.</p>
     </div>
+    <div id="area-series" hidden></div>
+  </aside>
+  <aside id="fires" class="panel" aria-labelledby="fires-title" hidden>
+    <button id="fires-close" class="shut" type="button" aria-label="Close the possible fires">×</button>
+    <h2 id="fires-title" tabindex="-1">Possible fires</h2>
+    <div id="fires-body"></div>
   </aside>
   <aside id="plots" class="panel" aria-labelledby="plots-title" hidden>
     <button id="plots-close" class="shut" type="button" aria-label="Close my plots">×</button>

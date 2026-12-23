@@ -14,7 +14,9 @@
     "@tmcw/togeojson": "^7.1.4",
     "but-unzip": "^0.1.10",
     "geotiff": "^3.0.5",
+    "gifenc": "^1.0.3",
     "maplibre-gl": "^6.23.1",
+    "mediabunny": "^1.66.8",
     "mgrs": "^2.2.0",
     "parsedbf": "^2.0.0",
     "proj4": "^2.23.0"

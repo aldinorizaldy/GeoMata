@@ -10,6 +10,7 @@ import { today, type LayerId } from './link';
 import { keepSheet, roomBeside } from './room';
 import { renderReport } from './report';
 import { Save } from './save';
+import { SeriesPanel } from './series';
 import { TrendPanel } from './trend-panel';
 
 /** What the map shows now. */
@@ -24,7 +25,12 @@ interface Hooks {
   link(): string;
   /** Another value to count hectares above on the custom map. */
   above(v: number): void;
+  /** Asks for a second date. */
+  compare(): void;
 }
+
+type Ways = 'one' | 'two' | 'several';
+const WAYS: Record<Ways, string> = { one: 'One date', two: 'Two dates', several: 'Several dates' };
 
 const km = (m: number) => `${m / 1000} × ${m / 1000} km`;
 const degrees = (v: number, pos: string, neg: string) => `${Math.abs(v).toFixed(5)}° ${v < 0 ? neg : pos}`;
@@ -40,10 +46,19 @@ export class Area {
   private data: SiteData = new SiteData(() => { renderReport(this.data); this.save?.update(); });
   private trend = new TrendPanel(() => this.at ?? null);
   private save?: Save;
+  /** How many dates the report is about. */
+  private ways: Ways = 'one';
+  private series: SeriesPanel;
   private svg = document.querySelector<SVGSVGElement>('#box svg')!;
 
   constructor(private map: GlMap, private hooks: Hooks) {
     this.save = new Save(this.data, this.trend, () => this.measured(), () => hooks.link());
+    this.series = new SeriesPanel({
+      aoi: () => this.aoi, shape: () => null, name: () => '', formula: () => hooks.showing().own?.formula ?? null, hectares: () => (this.aoi ? this.aoi.size ** 2 / 10_000 : 0),
+      go: (lng, lat) => map.easeTo({ center: [lng, lat], zoom: Math.max(14, map.getZoom()), padding: roomBeside($('area')) }),
+    });
+    $('area-series').append(this.series.box);
+    $('area-ways').append(...(Object.keys(WAYS) as Ways[]).map((w) => { const b = el('button', { type: 'button', textContent: WAYS[w], onclick: () => this.choose(w) }); b.dataset.way = w; return b; }));
     this.data.onAbove = (v) => { hooks.above(v); this.sync(); };
     map.on('move', () => this.draw());
     map.on('resize', () => this.draw());
@@ -77,6 +92,8 @@ export class Area {
       const across = (40_075_016 * Math.cos((mid.lat * Math.PI) / 180)) / (512 * 2 ** this.map.getZoom()) * Math.min(w - p.left - p.right, h - p.top - p.bottom);
       this.aoi = placeAt({ lon: 0, lat: 0, size: Math.max(1000, Math.floor(fitSize(across * 0.7) / 500) * 500) }, mid.lng, mid.lat);
     }
+    this.compared = !!this.hooks.showing().then;
+    this.ways = this.compared ? 'two' : 'one';
     this.reset();
     this.fit();
     this.hooks.moved();
@@ -91,22 +108,48 @@ export class Area {
     this.hooks.moved();
   }
 
+  private choose(w: Ways) {
+    this.ways = w;
+    this.reset();
+    if (w === 'two' && !this.hooks.showing().then) this.hooks.compare();
+    this.fit();
+  }
+
+  /** Marks the choice of dates, and says what will be read. */
+  private showWays() {
+    const s = this.hooks.showing(), several = this.ways === 'several';
+    $('area-ways').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.way === this.ways)));
+    $('area-series').hidden = !several;
+    $('area-help').hidden = several || this.made;
+    $('area-make').hidden = several || this.made;
+    $<HTMLButtonElement>('area-make').disabled = this.ways === 'two' && !s.then;
+    $('area-two').hidden = several || this.made || (this.ways === 'one' && !s.day);
+    $('area-two').textContent = this.ways === 'one' ? `The image of ${longDate(s.day || today())}, as on the map.` : s.then ? `${longDate(s.day < s.then ? s.day : s.then)} and ${longDate(s.day < s.then ? s.then : s.day)}, as on the map.` : 'Choose the second date at the top of the map.';
+  }
+
   /** The date, comparison or map changed. Numbers of another date must not stay on show. */
   sync() {
     if (!this.aoi) return;
     const s = this.hooks.showing();
-    if (this.made && this.key !== `${s.day} ${s.then ?? ''}`) this.reset();
+    if (s.then && !this.compared && this.ways === 'one') this.ways = 'two';
+    if (!s.then && this.compared && this.ways === 'two') this.ways = 'one';
+    this.compared = !!s.then;
+    if (this.made && this.key !== this.keyOf(s)) this.reset(); else this.showWays();
     if (!this.made) return;
     const other = this.data.id !== s.layer;
     if (other) this.data.select(s.layer);
     this.data.setOwn(s.own);
     if (s.layer === 'custom') this.data.askOwn();
+    if (s.layer === 'fire') this.data.askFire();
     // The numbers of a custom map are only there while it is on show.
     if (other) this.data.changedMap();
     if (s.layer === 'cover' && s.year && this.data.years.includes(s.year)) this.data.chooseYear(s.year);
     // Asking for the picture starts the one band that only the built-up map needs.
     if (s.layer === 'ndbi') this.data.shown();
   }
+
+  private compared = false;
+  private keyOf = (s: Showing) => `${s.day} ${(this.ways === 'two' && s.then) || ''}`;
 
   /** Stops the report and clears its numbers. The box stays. */
   private reset() {
@@ -117,7 +160,9 @@ export class Area {
     this.data.setThen();
     this.data.begin();
     $('area-out').hidden = true;
-    $('area-make').hidden = $('area-help').hidden = false;
+    $('area-help').hidden = false;
+    this.series.reset();
+    this.showWays();
     $('image').replaceChildren();
     $('area').scrollTop = 0;
     this.draw();
@@ -147,7 +192,7 @@ export class Area {
 
   private set(aoi: Aoi) {
     this.aoi = aoi;
-    if (this.made) this.reset(); else this.draw();
+    if (this.made || this.ways === 'several') this.reset(); else this.draw();
   }
 
   /** The first four handles are corners. The last one moves the whole box. */
@@ -192,12 +237,13 @@ export class Area {
     const { aoi, data } = this;
     if (!aoi) return;
     this.reset();
-    const me = ++this.run, stale = () => me !== this.run, asked = this.hooks.showing();
+    const me = ++this.run, stale = () => me !== this.run, s = this.hooks.showing(), asked = { ...s, then: this.ways === 'two' ? s.then : undefined };
     this.made = true;
-    this.key = `${asked.day} ${asked.then ?? ''}`;
+    this.key = this.keyOf(s);
     const say = (text: string) => { const p = note(text); p.classList.add('busy'); p.setAttribute('role', 'status'); $('image').querySelector('.busy')?.remove(); $('image').append(p); };
     $('area-out').hidden = false;
-    $('area-make').hidden = $('area-help').hidden = true;
+    $('area-help').hidden = true;
+    this.showWays();
     say(asked.day ? 'Loading the image…' : 'Finding a clear image…');
     data.id = asked.layer;
     this.hooks.moved();

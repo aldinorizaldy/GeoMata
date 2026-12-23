@@ -4,6 +4,7 @@ import { crop, figure, font, wrap } from './figure';
 import { longDate } from './format';
 import { titleOf } from './lib/formula';
 import { fileName, toCsv, type Row } from './lib/csv';
+import { CAUTION } from './lib/mapkinds';
 import type { SiteData } from './data';
 import { MapFiles } from './mapfiles';
 import { rows } from './report';
@@ -12,7 +13,6 @@ import { today } from './link';
 import type { TrendPanel } from './trend-panel';
 
 const CREDITS = 'Contains modified Copernicus Sentinel data, processed by ESA, hosted by Element 84 on AWS. Land cover: Impact Observatory, Microsoft and Esri, CC BY 4.0. Elevation: Terrain Tiles on AWS, from SRTM and others.';
-const CAUTION = 'Good for a first look. It does not replace a field survey or a legal boundary check.';
 
 const coords = (v: Aoi) => `${Math.abs(v.lat).toFixed(5)}° ${v.lat < 0 ? 'S' : 'N'}, ${Math.abs(v.lon).toFixed(5)}° ${v.lon < 0 ? 'W' : 'E'}`;
 const km = (v: Aoi) => `${v.size / 1000} × ${v.size / 1000} km, ${(v.size ** 2 / 10_000).toLocaleString('en')} ha`;
@@ -27,7 +27,7 @@ export class Save {
     $('save-pdf').onclick = () => void this.run(() => this.pdf());
     this.files = new MapFiles(layers, { open: () => !!this.site(), name: () => this.name, link, download: (b, n) => this.download(b, n) });
     // The browser's own print command gives the same report.
-    addEventListener('beforeprint', () => { if (!this.built && $('print').dataset.for !== 'plots') this.build(); });
+    addEventListener('beforeprint', () => { if (!this.built && !$('print').dataset.for) this.build(); });
     addEventListener('afterprint', () => { this.built = false; document.title = this.title; });
   }
 

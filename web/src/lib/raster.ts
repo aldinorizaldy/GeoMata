@@ -49,23 +49,26 @@ async function level(t: GeoTIFF, res: number): Promise<{ img: GeoTIFFImage; res:
  * Band 1 of `url` on `grid`, nearest neighbour. The file must be in the grid's UTM zone.
  * Pixels outside the file are 0, which every dataset used here defines as "no data".
  */
-export async function readGrid(url: string, grid: Grid, signal?: AbortSignal): Promise<Uint16Array> {
+export const readGrid = async (url: string, grid: Grid, signal?: AbortSignal): Promise<Uint16Array> => (await readSamples(url, grid, [0], signal))[0];
+
+/** The same for several bands of one file, such as red, green and blue of the colour file. */
+export async function readSamples(url: string, grid: Grid, samples: number[], signal?: AbortSignal): Promise<Uint16Array[]> {
   const { img, res, box } = await level(await tiff(url), grid.res);
   signal?.throwIfAborted();
-  const out = new Uint16Array(grid.w * grid.h);
+  const out = samples.map(() => new Uint16Array(grid.w * grid.h));
   const x0 = Math.max(0, Math.floor((grid.x0 - box[0]) / res + 1e-6));
   const y0 = Math.max(0, Math.floor((box[3] - grid.y1) / res + 1e-6));
   const x1 = Math.min(img.getWidth(), Math.ceil((grid.x0 + grid.w * grid.res - box[0]) / res - 1e-6));
   const y1 = Math.min(img.getHeight(), Math.ceil((box[3] - grid.y1 + grid.h * grid.res) / res - 1e-6));
   if (x1 <= x0 || y1 <= y0) return out;
-  const [src] = (await img.readRasters({ window: [x0, y0, x1, y1], samples: [0], signal })) as unknown as ArrayLike<number>[];
+  const src = (await img.readRasters({ window: [x0, y0, x1, y1], samples, signal })) as unknown as ArrayLike<number>[];
   const sw = x1 - x0;
   for (let r = 0; r < grid.h; r++) {
     const sy = Math.floor((box[3] - grid.y1 + (r + 0.5) * grid.res) / res) - y0;
     if (sy < 0 || sy >= y1 - y0) continue;
     for (let c = 0; c < grid.w; c++) {
       const sx = Math.floor((grid.x0 + (c + 0.5) * grid.res - box[0]) / res) - x0;
-      if (sx >= 0 && sx < sw) out[r * grid.w + c] = src[sy * sw + sx];
+      if (sx >= 0 && sx < sw) for (let b = 0; b < out.length; b++) out[b][r * grid.w + c] = src[b][sy * sw + sx];
     }
   }
   return out;
@@ -79,3 +82,6 @@ export async function darkest(url: string): Promise<number> {
   const v = Array.from(a).filter((x) => x > 0).sort((p, q) => p - q);
   return v.length ? v[Math.floor(v.length * 0.01)] : 0;
 }
+
+/** Closes files whose address starts like this, and frees what was read of them. */
+export const letGo = (start: string) => { for (const url of open.keys()) if (url.startsWith(start)) open.delete(url); };

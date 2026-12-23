@@ -15,7 +15,9 @@ const num = (v: number) => (Math.round(v * 100) / 100 + 0).toFixed(2);
 
 const W = 340, H = 180, L = 28, R = 36, T = 12, B = 24;
 
-export function trendChart(points: TrendPoint[], from: string, to: string): HTMLElement {
+/** `unclear` are dates that count for less. They get an open grey dot and no line. */
+export function trendChart(clear: TrendPoint[], from: string, to: string, unclear: TrendPoint[] = []): HTMLElement {
+  const points = [...clear, ...unclear].sort((a, b) => a.date.localeCompare(b.date)), doubt = new Set(unclear);
   const box = document.createElement('div'), tip = document.createElement('div');
   box.className = 'chart'; tip.className = 'tip'; tip.hidden = true;
   const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', tabindex: 0, 'aria-label': 'Average NDVI over time. Use the arrow keys to read it, or open the numbers below.' });
@@ -28,7 +30,7 @@ export function trendChart(points: TrendPoint[], from: string, to: string): HTML
     if (v % 0.5 === 0) svg.append(s('text', { x: L - 6, y: y(v) + 4, class: 'tick end' }, v.toFixed(1)));
   }
   // Month labels for a year, then half years, then years.
-  const months = Math.round((t1 - t0) / 2.63e9), every = months > 30 ? 12 : months > 14 ? 6 : 3;
+  const months = Math.round((t1 - t0) / 2.63e9), every = months > 30 ? 12 : months > 14 ? 6 : months > 7 ? 3 : 1;
   for (const d = new Date(t0); d.getTime() <= t1; d.setUTCMonth(d.getUTCMonth() + 1)) {
     if (d.getUTCMonth() % every) continue;
     const text = every === 12 ? String(d.getUTCFullYear()) : d.toLocaleDateString('en-GB', { month: 'short', year: '2-digit', timeZone: 'UTC' });
@@ -36,7 +38,7 @@ export function trendChart(points: TrendPoint[], from: string, to: string): HTML
   }
   if (!points.length) return box;
   const path = (p: TrendPoint[], k: 'mean' | 'p10' | 'p90') => p.map((q) => `${x(q.date).toFixed(1)},${y(q[k]).toFixed(1)}`);
-  const parts = runs(points);
+  const parts = runs(clear);
   parts.forEach((r, i) => {
     if (r.length > 1) {
       svg.append(s('path', { class: 'band', d: `M${path(r, 'p90').join('L')}L${path(r, 'p10').reverse().join('L')}Z` }));
@@ -46,9 +48,9 @@ export function trendChart(points: TrendPoint[], from: string, to: string): HTML
     // Dashed across skipped periods, so a guess never looks like a measurement.
     if (i) svg.append(s('path', { class: 'line gap', d: `M${path([parts[i - 1].at(-1)!, r[0]], 'mean').join('L')}` }));
   });
-  for (const p of points) svg.append(s('circle', { class: 'dot small', r: 2.5, cx: x(p.date), cy: y(p.mean) }));
-  const last = points[points.length - 1];
-  svg.append(s('text', { x: x(last.date) + 8, y: y(last.mean) + 4, class: 'value' }, num(last.mean)));
+  for (const p of points) svg.append(s('circle', { class: doubt.has(p) ? 'dot small open' : 'dot small', r: doubt.has(p) ? 3 : 2.5, cx: x(p.date), cy: y(p.mean) }));
+  const last = clear.at(-1);
+  if (last) svg.append(s('text', { x: x(last.date) + 8, y: y(last.mean) + 4, class: 'value' }, num(last.mean)));
 
   const cross = s('line', { y1: T, y2: H - B, class: 'cross', visibility: 'hidden' }), dot = s('circle', { class: 'dot', r: 5, visibility: 'hidden' });
   svg.append(cross, dot);
@@ -61,7 +63,7 @@ export function trendChart(points: TrendPoint[], from: string, to: string): HTML
     dot.setAttribute('cx', String(px)); dot.setAttribute('cy', String(y(p.mean)));
     const b = document.createElement('strong');
     b.textContent = num(p.mean);
-    tip.replaceChildren(b, ` ${longDate(p.date)}`, document.createElement('br'), `Most of the land: ${num(p.p10)} to ${num(p.p90)}`);
+    tip.replaceChildren(b, ` ${longDate(p.date)}`, document.createElement('br'), `Most of the land: ${num(p.p10)} to ${num(p.p90)}`, ...(doubt.has(p) ? [document.createElement('br'), 'Not a clear date'] : []));
     tip.hidden = false;
     tip.style.left = `${(px / W) * 100}%`;
     tip.style.translate = `${px < W * 0.3 ? 0 : px > W * 0.7 ? -100 : -50}% 0`;

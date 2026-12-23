@@ -6,25 +6,13 @@ import { fileName } from './lib/csv';
 import { detailOf, titleOf } from './lib/formula';
 import { asWhole, classNames, epsgOf, NO_DATA, tiffSize, withoutGaps, writeTiff, type Tiff } from './lib/geotiff';
 import { withRes } from './lib/grid';
+import { masked, normDiff } from './lib/indices';
 import { CLASSES } from './lib/landcover';
+import { CAUTION, GAPS, KINDS, SENTINEL, type Kind } from './lib/mapkinds';
 import { TERRAIN_RES } from './lib/terrain';
 import { zip, type Packed } from './lib/zip';
 import type { LayerId } from './link';
 
-type Kind = 'photo' | 'ndvi' | 'ndwi' | 'ndbi' | 'change' | 'cover' | 'elevation' | 'slope' | 'custom';
-const KINDS: { id: Kind; name: string; /** Bytes per pixel. */ bytes: number; /** One file per date. */ dated?: true; about: string }[] = [
-  { id: 'photo', name: 'Photo and near-infrared (4 bands)', bytes: 8, dated: true, about: 'Reflectance x 10000, bands B04 red, B03 green, B02 blue, B08 near-infrared. Cloud is not removed. No data is 0.' },
-  { id: 'ndvi', name: 'Vegetation (NDVI)', bytes: 4, dated: true, about: 'NDVI, (B08 - B04) / (B08 + B04), from -1 to 1.' },
-  { id: 'ndwi', name: 'Water (NDWI)', bytes: 4, dated: true, about: 'NDWI, (B03 - B08) / (B03 + B08), from -1 to 1.' },
-  { id: 'ndbi', name: 'Built-up (NDBI)', bytes: 4, dated: true, about: 'NDBI, (B11 - B08) / (B11 + B08), from -1 to 1. B11 has 20 m detail.' },
-  { id: 'change', name: 'Change in NDVI', bytes: 4, about: 'NDVI of the later date minus the earlier one. Below -0.2 is less green, above 0.2 is greener.' },
-  { id: 'cover', name: 'Land cover', bytes: 1, about: `Class numbers: ${CLASSES.map((c) => `${c.id} ${c.name}`).sort((a, b) => parseInt(a) - parseInt(b)).join(', ')}. No data or cloud is 0.` },
-  { id: 'elevation', name: 'Elevation', bytes: 4, about: 'Metres above sea level. Offshore it can hold the depth of the sea floor.' },
-  { id: 'slope', name: 'Slope', bytes: 4, about: 'Steepness in degrees, from 30 m elevation data.' },
-  { id: 'custom', name: 'Your formula', bytes: 4, dated: true, about: '' },
-];
-const GAPS = `Cloud, shadow and missing pixels are ${NO_DATA}, no data.`;
-const SENTINEL = 'Contains modified Copernicus Sentinel data, processed by ESA, hosted by Element 84 on AWS.';
 const COVER = 'Land cover: Impact Observatory, Microsoft and Esri, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/';
 const GROUND = 'Elevation: Terrain Tiles on AWS, from SRTM and others, https://github.com/tilezen/joerd/blob/master/docs/attribution.md';
 const rightsOf = (id: Kind) => (id === 'cover' ? COVER : id === 'elevation' || id === 'slope' ? GROUND : SENTINEL);
@@ -121,14 +109,16 @@ export class MapFiles {
         say(`Making file ${about.length + 1} of ${total}…`);
         await breathe();
         const name = `${fileName(this.around.name(), when, title.short)}.tif`, t = make();
-        const words = `${title.name.replace(/ \(4 bands\)/, '')}${when ? `, ${when}` : ''}. ${k.id === 'custom' ? `Formula: ${data.own!.formula.text}, with reflectance from 0 to 1. ${detailOf(data.own!.formula.bands)}`.trim() : k.about}${k.bytes === 4 && k.id !== 'elevation' && k.id !== 'slope' ? ` ${GAPS}` : ''}${k.id === 'change' ? ' So are snow, and water on both dates.' : ''}${scene ? ` Image ${scene}.` : ''}`;
+        const words = `${title.name.replace(/ \(\d bands\)/, '')}${when ? `, ${when}` : ''}. ${k.id === 'custom' ? `Formula: ${data.own!.formula.text}, with reflectance from 0 to 1. ${detailOf(data.own!.formula.bands)}`.trim() : k.about}${k.bytes === 4 && k.id !== 'elevation' && k.id !== 'slope' ? ` ${GAPS}` : ''}${k.id === 'change' ? ' So are snow, and water on both dates.' : ''}${scene ? ` Image ${scene}.` : ''}`;
         about.push(`${name}\n  ${words}\n  EPSG:${epsgOf(t.grid)}, ${t.grid.res} m pixels, ${t.grid.w} x ${t.grid.h}, ${percent(shareOfGaps(t))} no data`);
         files.push({ name, data: writeTiff({ ...t, about: words, rights: rightsOf(k.id) }) });
         if (k.id === 'cover') files.push({ name: `${name}.aux.xml`, data: text.encode(classNames(new Map(CLASSES.map((c) => [c.id, c.name])))) });
       };
       for (const k of kinds) {
         const { id } = k;
-        if (id === 'photo') for (const s of shots) await add(k, s.photo.scene.date, () => ({ grid: s.photo.grid, bands: [...s.photo.rgb, s.nir!].map(asWhole), empty: 0, bandNames: ['B04 red', 'B03 green', 'B02 blue', 'B08 near-infrared'] }), s.photo.scene.id);
+        if (id === 'photo') for (const s of shots) await add(k, s.photo.scene.date, () => ({ grid: s.photo.grid, bands: [...s.photo.rgb, s.nir!].map(asWhole), empty: 0, bandNames: k.bands }), s.photo.scene.id);
+        else if (id === 'fire') for (const s of shots) await add(k, s.photo.scene.date, () => ({ grid: s.photo.grid, bands: data.fire(s)!.map(asWhole), empty: 0, bandNames: k.bands }), s.photo.scene.id);
+        else if (id === 'nbr') for (const s of shots) await add(k, s.photo.scene.date, () => { const [b12, b8a] = data.fire(s)!; return { grid: s.photo.grid, bands: [withoutGaps(masked(normDiff(b8a, b12), s.photo.mask))], empty: NO_DATA, bandNames: ['NBR'] }; }, s.photo.scene.id);
         else if (id === 'ndvi' || id === 'ndwi' || id === 'ndbi') for (const s of shots) await add(k, s.photo.scene.date, () => ({ grid: s.photo.grid, bands: [withoutGaps(data.index(id, s)!)], empty: NO_DATA, bandNames: [id.toUpperCase()] }), s.photo.scene.id);
         else if (id === 'custom') for (const s of shots) await add(k, s.photo.scene.date, () => ({ grid: s.photo.grid, bands: [withoutGaps(data.custom(s)!)], empty: NO_DATA, bandNames: [titleOf(data.own!.formula).short] }), s.photo.scene.id);
         else if (id === 'change') await add(k, days.join(' to '), () => ({ grid: data.grid!, bands: [withoutGaps(data.change()!)], empty: NO_DATA, bandNames: ['NDVI change'] }), shots.map((s) => s.photo.scene.id).join(' and '));
@@ -139,7 +129,7 @@ export class MapFiles {
       if (!this.packed(total, kinds)) this.around.download(new Blob([files[0].data], { type: 'image/tiff' }), files[0].name);
       else {
         const rights = [...new Set(kinds.map((k) => rightsOf(k.id)))];
-        const read = [`Map files from GeoMata${this.around.name() ? ` for ${this.around.name()}` : ''}`, this.around.link(), '', ...about, '', 'Sources and licences', ...rights, '', 'Good for a first look. It does not replace a field survey or a legal boundary check.', ''].join('\r\n');
+        const read = [`Map files from GeoMata${this.around.name() ? ` for ${this.around.name()}` : ''}`, this.around.link(), '', ...about, '', 'Sources and licences', ...rights, '', CAUTION, ''].join('\r\n');
         files.push({ name: 'about-these-files.txt', data: text.encode(`\ufeff${read}`) });
         this.around.download(new Blob(zip(files), { type: 'application/zip' }), `${fileName(this.around.name(), days.join(' to '), 'maps')}.zip`);
       }
@@ -164,6 +154,7 @@ export class MapFiles {
         if (!this.around.open()) return no(new Stopped());
         const shots = images ? [data.now, ...(from.then ? [data.then] : [])] : [], parts: [done: boolean, failed: boolean][] = shots.flatMap((s): [boolean, boolean][] => [
           [!!s, false], [!!s?.nir, !!s?.failed.has('nir')], ...(kinds.includes('ndbi') ? [[!!s?.swir, !!s?.failed.has('swir')] as [boolean, boolean]] : []),
+          ...(kinds.includes('fire') || kinds.includes('nbr') ? [[!!s && !!data.fire(s), !!s && data.fireFailed(s)] as [boolean, boolean]] : []),
           ...(kinds.includes('custom') ? [[!!s && !!data.custom(s), !!s && data.ownFailed(s)] as [boolean, boolean]] : []),
         ]);
         if (kinds.includes('cover')) parts.push([data.cover.has(year), data.failed.has('cover')]);
@@ -194,6 +185,7 @@ export class MapFiles {
     }
     if (kinds.includes('ndbi')) data.askSwir();
     if (kinds.includes('custom')) data.askOwn();
+    if (kinds.includes('fire') || kinds.includes('nbr')) data.askFire();
     this.look();
     await here;
     return data;

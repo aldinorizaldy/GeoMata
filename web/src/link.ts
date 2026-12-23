@@ -4,7 +4,7 @@ import { parseLatLon, type Aoi } from './lib/grid';
 
 export const FIRST_DAY = '2017-01-01';
 
-export const LAYER_IDS = ['photo', 'change', 'infrared', 'ndvi', 'ndwi', 'ndbi', 'cover', 'elevation', 'slope', 'custom'] as const;
+export const LAYER_IDS = ['photo', 'change', 'infrared', 'ndvi', 'ndwi', 'ndbi', 'fire', 'cover', 'elevation', 'slope', 'custom'] as const;
 export type LayerId = (typeof LAYER_IDS)[number];
 
 /** A date on show. `near` is the date someone asked for when the clearest image near it was found. */

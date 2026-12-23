@@ -1,13 +1,16 @@
 /** Makes the pieces of the draggable satellite photo, away from the page so that dragging stays smooth. */
+import { countBytes } from './lib/meter';
 import { keepUpTo, openCog, readWindow, WHITE } from './lib/blocks';
 import { findImages } from './lib/catalogue';
 import { ndviChange } from './lib/change';
+import { FIRE_VIEW, paintFire } from './lib/fire';
 import { rangeOf, readFormula, runFormula, titleOf, type Formula } from './lib/formula';
 import { isSouth, makeGrid, tileAt, type Aoi, type MgrsTile } from './lib/grid';
 import { paintRamp, RAMPS, stretchFor, type Stretch } from './lib/indices';
 import { paintClasses, yearsFor } from './lib/landcover';
-import { boxAround, boxOf, inside, latOf, levelFor, lonOf, mesh, metresPerPixel, needed, squaresFor, xOf, yOf, type Box, type Ring } from './lib/mosaic';
-import { daysBetween, FAR, findClear, findClearer, hints, isHidden, listScenes, maskFrom, pixelShift, quickHaze, resolveTile, sceneMeta, shareOf, SNOW, spanAround, WATER, type Helper, type Hint, type SceneMeta } from './lib/scenes';
+import { boxAround, boxOf, inside, levelFor, mesh, metresPerPixel, needed, squaresFor, xOf, yOf, type Box, type Ring } from './lib/mosaic';
+import { daysBetween, FAR, findClear, findClearer, hints, isHidden, listScenes, maskFrom, pixelShift, quickHaze, resolveTile, sceneMeta, shareOf, SNOW, spanAround, WATER, type Helper, type Hint } from './lib/scenes';
+import { at, filesFor as filesOf, spotsIn, type File } from './lib/files';
 import { openWater } from './lib/surface';
 import { heightWindow, slopeAndShade } from './lib/terrain';
 import type { LayerId } from './link';
@@ -51,20 +54,12 @@ export type Answer = { type: 'tile'; id: number; image?: ImageBitmap; /** Land c
 const send = (a: Answer, move: Transferable[] = []) => (self as unknown as Worker).postMessage(a, move);
 
 // Counts what is downloaded, so the page can show it.
-let bytes = 0;
-const plainFetch = self.fetch.bind(self);
-self.fetch = async (...a: Parameters<typeof fetch>) => {
-  const r = await plainFetch(...a);
-  bytes += Number(r.headers.get('content-length') ?? 0);
-  send({ type: 'bytes', bytes });
-  return r;
-};
+countBytes((bytes) => send({ type: 'bytes', bytes }));
 
 /** One date, with the brightness and the satellite that stay the same while dragging. */
 interface Look { date: string; /** Both are worked out only when a map needs them. */ first: () => Promise<string>; stretch: () => Promise<Stretch>; /** The small colour file, or the full bands where it would be too bright to show. Known once `stretch` is. */ from: string[]; /** Stops the brightness step. It starts again if a map asks. */ stop: () => void; /** Whether ESA maps snow on at least 5% of the ground around the place. */ snowy: () => Promise<boolean> }
 const looks = new Map<string, Look>();
 
-interface File { scene: SceneMeta; zone: number; south: boolean; outline?: Ring[] }
 /** Anything in UTM that can fill part of a map piece. */
 interface Source { zone: number; south: boolean; outline?: Ring[]; url: (band: string) => string; shift: () => Promise<number | null> }
 /** Classes must not be blended. */
@@ -74,32 +69,8 @@ const BANDS = ['B04', 'B03', 'B02'];
 /** The same three from ESA's colour file, which is less than half the size. */
 const COLOUR = ['TCI:0', 'TCI:1', 'TCI:2'];
 const fileOf = (band: string) => band.split(':')[0];
-const at = (b: Box, x: number, y: number): [number, number] => [lonOf(b.x0 + (b.x1 - b.x0) * x), latOf(b.y0 + (b.y1 - b.y0) * y)];
-/** 17 by 17 points over a box, to see which files it needs. */
-const spotsIn = (b: Box) => Array.from({ length: 289 }, (_, i) => at(b, (i % 17) / 16, Math.floor(i / 17) / 16));
-
-/** Files of that day over a box, best first. One satellite goes first everywhere, so the photo does not switch between two at each square. */
-async function filesFor(box: Box, date: string, first = '', early = COLOUR): Promise<File[]> {
-  const squares = squaresFor(box), lists = squares.map((t) => listScenes(t, date, date));
-  for (const l of lists) l.catch(() => {});
-  const own = squares[0]?.zone, out: File[] = [];
-  // The next zone only matters where the own zone has no image.
-  for (const same of [true, false]) {
-    const found = await Promise.all(squares.map(async (t, i) => {
-      if ((t.zone === own) !== same) return [];
-      const metas = await Promise.all((await lists[i]).map((s) => {
-        // The start of each file is needed next, so it need not wait for the details.
-        for (const b of new Set(early.map(fileOf))) void openCog(`${s.url}${b}.tif`).catch(() => {});
-        return sceneMeta(s);
-      }));
-      return metas.filter((m): m is SceneMeta => !!m).sort((a, b) => b.covers - a.covers || b.seq - a.seq).map((scene) => ({ scene, zone: t.zone, south: isSouth(t.band), outline: scene.outline }));
-    }));
-    out.push(...found.flat());
-    if (spotsIn(box).every(([lon, lat]) => out.some((f) => inside(f.outline, lon, lat)))) break;
-  }
-  return [...out.filter((f) => f.scene.platform === first), ...out.filter((f) => f.scene.platform !== first)];
-}
-
+/** The start of each file is needed next, so it need not wait for the details. */
+const filesFor = (box: Box, date: string, first = '', early = COLOUR) => filesOf(box, date, first, (s) => { for (const b of new Set(early.map(fileOf))) void openCog(`${s.url}${b}.tif`).catch(() => {}); });
 /**
  * Bands over a box, `n` by `n` pixels, as stored numbers with ESA's shift removed. 0 is no data.
  * Later files only fill what the earlier ones leave empty.
@@ -202,7 +173,7 @@ function lazy<T>(make: () => Promise<T>): () => Promise<T> {
 const ofDay = async (box: Box, n: number, date: string, bands: string[], first: string, signal: AbortSignal) => read(box, n, bands, sourcesOf(await filesFor(box, date, first, bands)), signal);
 
 /** Bands of each map made from the photo. The index maps also need ESA's classes, to leave cloud out. */
-const NEEDS: Partial<Record<MapLayer, string[]>> = { photo: BANDS, infrared: ['B08', 'B04', 'B03'], ndvi: ['B08', 'B04', 'SCL'], ndwi: ['B03', 'B08', 'SCL'], ndbi: ['B11', 'B08', 'SCL'] };
+const NEEDS: Partial<Record<MapLayer, string[]>> = { photo: BANDS, infrared: ['B08', 'B04', 'B03'], ndvi: ['B08', 'B04', 'SCL'], ndwi: ['B03', 'B08', 'SCL'], ndbi: ['B11', 'B08', 'SCL'], fire: [...FIRE_VIEW.bands] };
 const CLOUD = [222, 226, 233, 255];
 
 interface Piece { px: Uint8ClampedArray; w: number; seen?: number[] }
@@ -232,6 +203,8 @@ async function paint(look: Look, layer: MapLayer, extra: string, z: number, x: n
   if (layer === 'photo') await s;
   const get = async (b: string[]) => ofDay(box, size, look.date, b, await first, signal);
   const { data } = await (layer === 'photo' && look.from === COLOUR ? get(COLOUR).catch((e) => { signal.throwIfAborted(); console.warn(e); return get(BANDS); }) : get(bands));
+  // Fixed colours, the same on every date. Cloud and smoke are not taken out.
+  if (layer === 'fire') return { px: paintFire(data, 1e-4), w: size };
   const [a, b, c] = data;
   if (s) {
     const { lo, hi } = await s;

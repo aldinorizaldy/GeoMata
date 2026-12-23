@@ -9,6 +9,7 @@ import { toUtm, type Grid, type MgrsTile } from './lib/grid';
 import { hazeOf, paintRgb, stats, stretchFor } from './lib/indices';
 import { CLASSES } from './lib/landcover';
 import { blockOf, groupsOf, measure, squareOf, verdictOf, type Result, type Shown, type Side } from './lib/plots';
+import { countBytes } from './lib/meter';
 import { keepFiles } from './lib/raster';
 import { expect, FAR, imagesFor, resolveTile, spanAround, type Helper, type Look, type Wanted } from './lib/scenes';
 import { around, cellsIn, pick, type Bounds, type Cells, type Shape } from './lib/shape';
@@ -31,14 +32,7 @@ export type Report =
 const send = (r: Report) => (self as unknown as Worker).postMessage(r);
 class NoImage extends Error {}
 
-let bytes = 0;
-const plainFetch = self.fetch.bind(self);
-self.fetch = async (...a: Parameters<typeof fetch>) => {
-  const r = await plainFetch(...a);
-  bytes += Number(r.headers.get('content-length') ?? 0);
-  send({ type: 'bytes', bytes });
-  return r;
-};
+countBytes((bytes) => send({ type: 'bytes', bytes }));
 
 /** All files stay open only as long as their neighbours may need them. */
 keepFiles(40);

@@ -45,7 +45,7 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 
 ## Links
 
-`#at=lat,lon&zoom=&date=&near=&compare=&comparenear=&layer=&year=&box=lat,lon,km`. `near` is the date someone
+`#at=lat,lon&zoom=&date=&near=&compare=&comparenear=&layer=&year=&box=lat,lon,km`. Fire view is `layer=fire`. `near` is the date someone
 asked for when the clearest image near it was found. Links of the first version (`km=`, `image=`, `with=`)
 still open, with the same box, images and numbers. `site.html` and `explore.html` only pass old links on.
 
@@ -158,10 +158,100 @@ can say "Look closer" without any lasting change.
 **Tree loss** counts the values 21 to 25 of the Hansen map (`lib/treeloss.ts`), each pixel with its true size at that
 latitude. Tree loss can also be replanting or harvest of oil palm, rubber or timber. It ends in 2025.
 
+**Several dates** of a plot follow the same rules: the worker gets the boundary but no name. Pictures, reports and
+timelapses show the outline and name, and are only saved on the device.
+
 **Privacy:** files are read in the browser and never sent. The archives only see which parts of which public files are
 read, and the image catalogue a rounded point near the plots. Plots are gone when the page closes, unless "Remember on
 this device" is ticked, which keeps them in IndexedDB until "Forget my plots". Links never hold plots or names. Names are
 treated as untrusted text on the page and in every download. The example plots are invented and belong to nobody.
+
+## Several dates
+
+One plot, or one report box, can be looked at on one date, two dates or many. `src/series.ts` is the panel, used by both.
+`src/series.worker.ts` does the reading, and `src/lib/series.ts` holds the rules.
+
+- **Which dates:** every day with an image, one per day. When a day has two files, the one that covers more of the place
+  is used, then the clearer one. Files without data there are left out. Nothing is hidden because of cloud or smoke.
+- **One square:** all dates come from the same Sentinel-2 square, the one that shows the whole place on most days. So
+  every date has the same pixels.
+- **Clear** is the share that ESA's cloud map (SCL) calls clear. That map calls thin smoke a cloud, and sometimes calls
+  thick smoke bare ground. So a second number is used for the label: the share where blue light (B02) is at most 0.15,
+  which means that the ground can be seen. At the test fire, 9 August 2026 is 0% clear, but the ground is visible.
+- **Clearest of each month** needs 60% clear, no haze, and 60% visible ground. Other months stay empty.
+- **Reading:** oldest date first, two at a time on a phone and four on a computer. Each result is kept as small JPEG
+  pictures and numbers, and the pixels are let go. NDVI and fire use 20 m pixels here. The report of one or two dates
+  uses 10 m for boxes up to 5 km, so its NDVI can differ a little. "Stop" keeps what was read.
+- **Same colours:** one brightness for all dates, from the clearest one, with some room at the bright end for smoke.
+- **NDVI** leaves out cloud, snow and water. Dates that are not clear get an open grey dot and no line. With under 10%
+  in sight there is no number.
+- **GeoTIFFs** are made after loading, from the original bands, so the images are read again. They match the originals.
+- **Timelapse:** MP4 (H.264) made by the browser itself through WebCodecs, 10 frames a second, 960 x 1140. The library
+  `mediabunny` (MPL-2.0, 54 KB compressed) only wraps it as a file. Where a browser cannot make H.264, a GIF is made with
+  `gifenc` (MIT, 4 KB). Both load only when a timelapse is made.
+  Tested in Chrome on a Mac only. Still to test: an iPhone, an Android phone, Safari, Firefox and sending it in WhatsApp.
+
+Measured for 4 x 4 km with 44 dates (1 July to 23 December 2026), all outputs: 333 MB. It took 88 s on a computer, and
+127 s on phone size with the processor slowed four times. The page never stood still for more than a tenth of a second
+there, and the whole tab used about 0.7 GB at most. This was not measured on a real phone.
+
+## Fire view and possible fires
+
+**Fire view** shows B12, B8A and B04 as red, green and blue, from 0 to 0.5, 0.5 and 0.25, on every date the same. Cloud
+and smoke are not removed.
+
+**Possible active fire** (`src/lib/fire.ts`), on 20 m pixels with reflectance from 0 to 1:
+
+- B12 is at least 1.4 x B11, at least 1.4 x B8A and at least 0.15. Or B11 is at least 2 x B8A, and B11 and B12 are both
+  at least 0.5.
+- Touching pixels form a group, also over corners. Groups of one pixel are left out.
+- The cloud map is not used, because it calls most burning land under smoke a cloud.
+- A group is **uncertain** within 8 pixels (160 m) of built-up land, or when the same place (within 3 pixels) was hot
+  before. On the map that means the two least cloudy images from 20 to 150 days earlier. In a series it means any earlier
+  date, unless the land burned in between, since a fire leaves burned land behind and a roof does not.
+
+| Test | Groups of 2 or more | Not within 2 pixels of buildings | Listed as possible fire |
+|---|---|---|---|
+| Palangka Raya, 1 October 2026 | 288 | 288 | 283 |
+| Palangka Raya, 20 July 2026 | 11 | 4 | 3 |
+| Surabaya, 9 September 2026 | 56 | 9 | 6 |
+| Jakarta, 9 July 2026 | 100 | 1 | 0 |
+| Berlin, 13 August 2026 | 45 | 1 | 1 |
+| Alps with snow, 11 dates in February 2026 | 0 | 0 | 0 |
+
+Areas are 40 to 60 km wide. All four fires known beforehand were found, 6 to 104 m from their given position. It is not known
+which of the six near Surabaya are real.
+
+Where it is wrong: a real fire within 160 m of a building only shows under "uncertain". On 20 July 2026 one such place near
+Palangka Raya (-2.1461, 113.8226) may be a real fire. Factories, gas flares and hot roofs that the land cover map misses can
+be listed. Fires that are small, short, or under very thick smoke are missed.
+
+**Possibly burned** (`src/lib/burn.ts`), compared with the last clear date of each pixel. All of this has to be true:
+
+- NBR, (B8A - B12) / (B8A + B12), fell by 0.27 or more, and is now below 0.2.
+- The ground is dark: B8A is at most 0.25, and B12 is at least 0.65 x B11. Charcoal does that. Dry plants, straw and
+  bright bare soil do not.
+- It is not water: B11 is at least 0.08, and SCL does not say water. This keeps flooded land out.
+- At least 5 pixels (0.2 ha) touch.
+
+Blue light above 0.15 counts as cloud or thick smoke, and nothing is measured there. Cloud shadow and snow are left out.
+A date sets what later dates are compared with only where blue light is at most 0.1 and SCL is clear.
+
+| Test, every date of the period | Marked as burned at least once |
+|---|---|
+| Test fire, 4 km box, July to December 2026 | 854 of 1,600 ha, nothing before 12 August |
+| Oil palm near Siak, May to November 2026 | 5 of 3,600 ha |
+| Clearing at Nusantara, February to September 2026 | 9 of 3,600 ha |
+| Clearing near Merauke, March to September 2026 | 46 of 3,600 ha |
+| Rice near Subang, March to August 2026 | 180 of 3,600 ha |
+
+On 15 December 2026, 650 ha of the test fire box was dark water, and 8 ha was counted as newly burned. The total for the
+test fire depends on the limits: with other reasonable ones it was 700 to 930 ha. Rice is the weak spot, about 5% of the fields:
+wet, dark soil after harvest looks like charcoal. Some of it can also be burned straw. The marks can also come late, because
+smoke hides the ground for weeks.
+
+Every list, file and report says: "Shows what the satellite saw when it passed. It does not show who or what started a fire.
+Many fires are missed between passes or under thick smoke." The site never says who or what caused a fire.
 
 ## What can be saved
 
@@ -173,7 +263,8 @@ treated as untrusted text on the page and in every download. The example plots a
   to tick, `src/lib/geotiff.ts` writes the files, uncompressed. The `geotiff` package can also write, but no colour
   table, band names or licence.
   - They hold the same pixels as the report, in the UTM zone that was measured, so hectares counted from them agree.
-  - NDVI, NDWI, NDBI, change, elevation and slope have decimals, with -9999 for no data. The photo has B04, B03, B02
+  - NDVI, NDWI, NDBI, NBR, change, elevation and slope have decimals, with -9999 for no data. Fire view has B12, B8A and
+    B04 as reflectance x 10000, also under cloud. The photo has B04, B03, B02
     and B08 as reflectance x 10,000, with 0 for no data, and keeps its clouds. Land cover has class numbers with
     colours, and their names in a small `.aux.xml` file that QGIS reads by itself.
   - Boxes over 5 km can also be saved at 10 m. That loads the data once more on a finer grid, through the same code.

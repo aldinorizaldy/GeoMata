@@ -181,9 +181,13 @@ export const lookRes = (g: Grid) => (g.w * g.res >= 5000 ? 80 : 40);
 const WORTH_READING = 0.5;
 const onSite = (g: Grid) => `${g.zone}:${g.x0}:${g.y1}:${g.w * g.res}`;
 
-/** Share of the square with ground in sight. Reads only the small class map. */
-export const clearShare = (scene: Scene, grid: Grid, signal?: AbortSignal): Promise<number> =>
-  once(`clear:${scene.id}:${onSite(grid)}`, async () => shareOf(maskFrom(await readClasses(scene, withRes(grid, lookRes(grid)), signal))));
+/** Shares of the square with ground in sight, and with any data. Reads only the small class map. */
+export const shares = (scene: Scene, grid: Grid, signal?: AbortSignal): Promise<{ clear: number; held: number }> =>
+  once(`clear:${scene.id}:${onSite(grid)}`, async () => {
+    const classes = await readClasses(scene, withRes(grid, lookRes(grid)), signal);
+    return { clear: shareOf(maskFrom(classes)), held: shareOf(maskFrom(classes, (c) => c === 0)) };
+  });
+export const clearShare = (scene: Scene, grid: Grid, signal?: AbortSignal): Promise<number> => shares(scene, grid, signal).then((s) => s.clear);
 
 /** Lighter ways to look at images, for a search that shows the photo afterwards. */
 export interface Helper { /** All images around the date that hold the place, if known. */ images: Hint[] | null; /** Judges haze from data that the photo needs too. Null when it cannot tell. */ hazy: (m: SceneMeta, signal?: AbortSignal) => Promise<boolean | null>; /** Starts on the files of an image that will probably be shown. */ expect: (s: Scene) => void }

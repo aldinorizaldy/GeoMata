@@ -3,6 +3,7 @@ import { el } from './dom';
 import type { Grid } from './lib/grid';
 import * as ix from './lib/indices';
 import { classShares, CLASSES, landcoverYears, paintClasses, readLandcover, type LcClass } from './lib/landcover';
+import { FIRE_LEGEND, FIRE_VIEW, paintFire } from './lib/fire';
 import { rangeOf, runFormula, titleOf, type Formula, type FormulaBand } from './lib/formula';
 import { ndviChange } from './lib/change';
 import { WATER, maskFrom, readBand, readClasses, withSnow, type SceneMeta } from './lib/scenes';
@@ -19,6 +20,7 @@ export const LAYERS: { id: LayerId; name: string; help: string }[] = [
   { id: 'ndvi', name: 'Vegetation', help: 'NDVI. Darker green means denser, healthier plants.' },
   { id: 'ndwi', name: 'Water', help: 'NDWI. Above 0 is usually open water.' },
   { id: 'ndbi', name: 'Built-up', help: 'NDBI. High over buildings, but also over dry bare soil.' },
+  { id: 'fire', name: 'Fire view', help: FIRE_LEGEND },
   { id: 'cover', name: 'Land cover', help: '' },
   { id: 'elevation', name: 'Elevation', help: 'Height above sea level.' },
   { id: 'slope', name: 'Slope', help: 'Steepness of the ground, from 30 m data.' },
@@ -113,9 +115,12 @@ export class SiteData {
   }
 
   /** Loads what the formula needs and the report does not have yet. */
-  askOwn() {
-    if (!this.own) return;
-    const { bands } = this.own.formula;
+  askOwn() { if (this.own) this.askBands(this.own.formula.bands); }
+
+  /** Loads the bands that only Fire view needs. */
+  askFire() { this.askBands([...FIRE_VIEW.bands]); }
+
+  private askBands(bands: FormulaBand[]) {
     if (bands.includes('B11')) this.askSwir();
     for (const s of [this.now, this.then]) if (s?.photo.sharp) for (const b of bands) {
       if (HAS.has(b) || s.more.has(b)) continue;
@@ -131,6 +136,13 @@ export class SiteData {
 
   /** True when a band of the formula did not load. */
   ownFailed(s = this.now) { return !!this.own?.formula.bands.some((b) => s?.failed.has(b === 'B08' ? 'nir' : b === 'B11' ? 'swir' : b)); }
+
+  /** Red, green and blue of Fire view on one date. Null until they are here. */
+  fire(s = this.now): Float32Array[] | null {
+    const all = s?.photo.sharp ? FIRE_VIEW.bands.map((b) => this.bandOf(s, b)) : [];
+    return all.length && all.every((b) => !!b) ? all as Float32Array[] : null;
+  }
+  fireFailed(s = this.now) { return FIRE_VIEW.bands.some((b) => s?.failed.has(b)); }
 
   /** The formula on one date, without cloud and shadow. Null until its bands are here. */
   custom(s = this.now): Float32Array | null {
@@ -249,6 +261,7 @@ export class SiteData {
     if (id === 'photo') return { ...size, px: ix.paintRgb(p.rgb, ix.stretchFor(p.rgb, p.mask)) };
     // Plants reflect far more infrared than visible light, so it is toned down to match.
     if (id === 'infrared') return shot.nir ? { ...size, px: ix.paintRgb([shot.nir.map((v) => v * 0.45), p.rgb[0], p.rgb[1]], ix.stretchFor(p.rgb, p.mask)) } : null;
+    if (id === 'fire') { this.askFire(); const v = this.fire(shot); return v && { ...size, px: paintFire(v) }; }
     if (id === 'custom') {
       this.askOwn();
       const v = this.custom(shot), [min, max] = this.ownEnds();
@@ -289,7 +302,7 @@ export class SiteData {
   /** True once every number is final: all data is here or has failed. */
   ready(): boolean {
     const shots = this.comparing ? [this.now, this.then] : [this.now];
-    return shots.every((s) => s?.photo.sharp && (s.nir || s.failed.has('nir')) && (this.id !== 'custom' || !this.own || !!this.custom(s) || this.ownFailed(s)))
+    return shots.every((s) => s?.photo.sharp && (s.nir || s.failed.has('nir')) && (this.id !== 'custom' || !this.own || !!this.custom(s) || this.ownFailed(s)) && (this.id !== 'fire' || !!this.fire(s) || this.fireFailed(s)))
       && (!!this.terrain || this.failed.has('terrain'))
       && (this.failed.has('cover') || (this.years.length > 0 && [this.years[0], this.years[this.years.length - 1]].every((y) => this.cover.has(y))));
   }
@@ -304,7 +317,7 @@ export class SiteData {
     const cloudy = [this.now, this.then].some((x) => x?.photo.mask.includes(0));
     const gaps = id === 'change' ? ' Gaps: water, cloud, snow.' : ['ndvi', 'ndwi', 'ndbi'].includes(id) && cloudy ? ' Gaps are cloud or shadow.' : '';
     const help = LAYERS.find((l) => l.id === id)!.help + gaps;
-    if (id === 'photo' || id === 'infrared') return { help };
+    if (id === 'photo' || id === 'infrared' || id === 'fire') return { help };
     const ramp = id === 'elevation' ? this.heights() : ix.RAMPS[id];
     const mark = (v: number) => (id === 'elevation' ? `${Math.round(v).toLocaleString('en')} m` : id === 'slope' ? (v >= 40 ? '40°+' : `${v}°`)
       : id === 'change' ? (v < 0 ? 'Less green' : v > 0 ? 'Greener' : 'Same') : String(+v.toFixed(2)));

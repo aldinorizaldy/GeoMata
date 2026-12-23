@@ -15,6 +15,7 @@ import { FIRST_DAY, fromHash, isDay, toHash, today, type Dated } from './link';
 import { addStreets, BLANK } from './map';
 import type { Plots } from './plots';
 import type { Area } from './area';
+import type { Finder } from './finder';
 import { bindCustom } from './custom';
 import { detailOf, readFormula, titleOf, type Formula } from './lib/formula';
 import { Engine, MIN_ZOOM, Satellite } from './satellite';
@@ -183,7 +184,7 @@ function legend(text = '') {
   }
   if (layer === 'custom') { if (drawn && range) box.replaceChildren(...customKey()); return; }
   const kids: Node[] = [];
-  if (layer !== 'infrared' && layer !== 'photo') {
+  if (layer !== 'infrared' && layer !== 'photo' && layer !== 'fire') {
     const r = layer === 'elevation' ? { ...RAMPS.elevation, min: heights![0], max: heights![1] } : RAMPS[layer], bar = el('i');
     bar.style.background = cssRamp(r);
     const mark = (v: number) => (layer === 'elevation' ? `${Math.round(v).toLocaleString('en')} m` : layer === 'slope' ? (v >= 40 ? '40°+' : `${v}°`)
@@ -198,6 +199,10 @@ function legend(text = '') {
   } else {
     const more = layer === 'slope' ? (map.getZoom() < 11.5 ? ' From this far out slopes look gentler than they are. Zoom in.' : '') : ['ndvi', 'ndwi', 'ndbi'].includes(layer) ? ' Grey is cloud or shadow.' : '';
     kids.push(el('p', { textContent: info!.help + more }));
+  }
+  if (layer === 'fire') {
+    const days = then?.day ? [now.day, then.day].sort() : [now.day];
+    kids.push(el('div', { className: 'finds' }, ...days.map((d) => el('button', { type: 'button', textContent: `Find possible fires on this screen${days.length > 1 ? `, ${shortDate(d)}` : ''}`, onclick: () => void findFires(d) }))));
   }
   if (layer === 'elevation') kids.push(el('button', { type: 'button', textContent: 'Fit colours to this view', onclick: () => { heights = null; begin('New map'); void draw(); } }));
   box.replaceChildren(...kids);
@@ -295,7 +300,7 @@ function notice(text = '', button = '', act = () => {}) {
 let area: Area | undefined;
 async function report(at?: Aoi, make = false) {
   hideIntro(); notice(); togglePanel(false);
-  plots?.close();
+  plots?.close(); finder?.close();
   if (!area) {
     const { Area: Made } = await import('./area');
     area ??= new Made(map, {
@@ -304,11 +309,23 @@ async function report(at?: Aoi, make = false) {
       found: (d, clear, hazy) => { const { lon, lat } = middle(); now = { ...now, day: d, clear, hazy }; base.place(d, lon, lat); drawDate(); },
       moved: () => { remember(); if (!area?.aoi) checkSoon(); },
       link: linkNow,
+      compare: askSecond,
     });
   }
   area.open(at);
   if (make) void area.make();
 }
+
+/** Looks for possible fires on the screen. Its code loads when first asked for. */
+let finder: Finder | undefined;
+async function findFires(day: string) {
+  if (!finder) { const { Finder: Made } = await import('./finder'); finder ??= new Made(map); }
+  hideIntro(); notice(); togglePanel(false); toggleCustom(false); area?.close(); plots?.close();
+  finder.open(day);
+}
+
+/** Opens the choice of a second date. */
+function askSecond() { then ??= { day: '', mode: 'clearest', asked: '', clear: null, hazy: false }; togglePanel(true, 'then'); }
 
 /** "My plots". Its code loads when first asked for. */
 let plots: Plots | undefined;
@@ -317,7 +334,9 @@ async function myPlots(): Promise<Plots> {
   const { Plots: Made } = await import('./plots');
   if (plots) return plots;
   const made = plots = new Made(map, {
-    opening: () => { hideIntro(); notice(); togglePanel(false); toggleCustom(false); area?.close(); },
+    opening: () => { hideIntro(); notice(); togglePanel(false); toggleCustom(false); area?.close(); finder?.close(); },
+    spot: (lng, lat, padding) => { map.easeTo({ center: [lng, lat], zoom: Math.max(14, map.getZoom()), padding }); },
+    formula: () => formula,
     show: ([w, s, e, n], padding, images) => {
       const same = !!images && now.day === images.now.date && then?.day === images.before.date;
       const from = middle(), far = Math.hypot(((w + e) / 2 - from.lon) * Math.cos((s * Math.PI) / 180), (n + s) / 2 - from.lat) > 0.3;
@@ -378,6 +397,7 @@ function drawDate() {
   $<HTMLInputElement>('date').value = s.asked;
   $('month').hidden = s.mode !== 'exact';
   area?.sync();
+  finder?.sync([now.day, then?.day ?? '']);
   remember();
 }
 
@@ -464,7 +484,7 @@ async function openHere(p: Place) {
   const me = ++opening;
   $('places').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.textContent === p.name)));
   search?.abort(); searching = false; say(); notice(); togglePanel(false);
-  area?.close();
+  area?.close(); finder?.close();
   heights = null; closed.clear(); toggleCustom(false);
   if (p.layer) layer = p.layer;
   if (p.year) year = p.year;
@@ -604,7 +624,7 @@ function bind() {
   bindSearch((lat, lon) => openPlace({ lat, lon, zoom: CLOSE }));
   bindSlider();
   for (const [id, which] of [['day', 'now'], ['day-then', 'then']] as const) $(id).onclick = () => togglePanel(!!$('dates').hidden || editing !== which, which);
-  $('compare').onclick = () => { then = { day: '', mode: 'clearest', asked: '', clear: null, hazy: false }; togglePanel(true, 'then'); };
+  $('compare').onclick = askSecond;
   $('uncompare').onclick = stopComparing;
   $('to-report').onclick = () => { if (!area?.aoi) void report(); };
   $('to-plots').onclick = async () => (await myPlots()).open();
@@ -662,7 +682,7 @@ map.once('style.load', () => {
     if ((e as { originalEvent?: Event }).originalEvent) { begin('Moving'); if (!far) void drawMonth(); }
   });
   // Close in, a tap could change the date by accident, so it only opens places from far out.
-  map.on('click', (e) => { if (plots?.tapped(e)) return; if (map.getZoom() < MIN_ZOOM) { const p = e.lngLat.wrap(); openPlace({ lat: p.lat, lon: p.lng, zoom: CLOSE }); } });
+  map.on('click', (e) => { if (finder?.tapped(e.point) || plots?.tapped(e)) return; if (map.getZoom() < MIN_ZOOM) { const p = e.lngLat.wrap(); openPlace({ lat: p.lat, lon: p.lng, zoom: CLOSE }); } });
   map.on('render', measure);
   // Where the credits would cover the buttons, they stay one tap away.
   const fold = () => document.querySelector('#map .maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
