@@ -69,7 +69,7 @@ export class Engine {
 let places = 0;
 
 /** A ready-made picture of a photo: its middle, and its size in screen pixels at one zoom. */
-export interface Still { url: string; lon: number; lat: number; zoom: number; w: number; h: number }
+export interface Still { layer: MapLayer; url: string; lon: number; lat: number; zoom: number; w: number; h: number }
 
 /** One date on one map. */
 export class Satellite {
@@ -161,7 +161,7 @@ export class Satellite {
     for (const { id, on, pixels, deepest } of [{ id: 'coarse', on: 512, pixels: COARSE, deepest: DEEPEST - 1 }, { id: 'sharp', on: 256, pixels: 256, deepest: DEEPEST }]) {
       map.addSource(id, { type: 'raster', tiles: [`photo://${key}/${layer}/${encodeURIComponent(extra)}/${pixels}/{z}/{x}/{y}`], tileSize: on, minzoom: WIDEST, maxzoom: deepest });
       map.addLayer({ id, type: 'raster', source: id, minzoom: MIN_ZOOM, paint: { 'raster-fade-duration': id === 'sharp' ? 150 : 0, 'raster-resampling': layer === 'cover' ? 'nearest' : 'linear' } });
-      if (id === 'coarse' && this.still && layer === 'photo') this.addStill(this.still);
+      if (id === 'coarse' && this.still?.layer === layer) this.addStill(this.still);
     }
   }
 

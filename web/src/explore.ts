@@ -3,7 +3,7 @@ import '@fontsource-variable/instrument-sans';
 import './style.css';
 import { AttributionControl, Map as GlMap, NavigationControl, ScaleControl } from 'maplibre-gl';
 import { $, el } from './dom';
-import { EXAMPLES, FIRES } from './examples';
+import { EXAMPLES, FIRE_PLACE } from './examples';
 import { longDate, percent, shortDate } from './format';
 import { swatch, LAYERS } from './data';
 import { differentSeasons, yearsBefore } from './lib/change';
@@ -16,7 +16,6 @@ import { addStreets, BLANK } from './map';
 import type { Plots } from './plots';
 import type { Area } from './area';
 import type { Finder } from './finder';
-import { roomBeside } from './room';
 import { bindCustom } from './custom';
 import { detailOf, readFormula, titleOf, type Formula } from './lib/formula';
 import { Engine, MIN_ZOOM, Satellite } from './satellite';
@@ -43,6 +42,8 @@ const PLACES: Place[] = EXAMPLES.map((x) => ({
   name: x.name.split(',')[0], lat: below(x.lat, x.top, innerHeight), lon: x.view ?? x.lon, zoom: CLOSE, date: x.date, compare: x.compare, layer: x.layer,
   picture: { wide: below(x.lat, x.top, 1080), phone: below(x.lat, x.top, 932) },
 }));
+/** Near Palangka Raya, during the fires of October 2026. */
+const FIRES: Place = { ...FIRE_PLACE, layer: 'fire', picture: { wide: FIRE_PLACE.lat, phone: FIRE_PLACE.lat } };
 const OPENING = PLACES.find((p) => p.name === 'Nusantara')!;
 
 const linkedPlace = (): Place | null => {
@@ -256,7 +257,7 @@ function showFormula(text: string, ends?: [number, number]): string {
 function choose(l: MapLayer) {
   toggleCustom(false);
   if (l === layer) return;
-  if (l === 'fire' && undecided && !area?.aoi && !plots?.any) { void showFires(); return; }
+  if (l === 'fire' && undecided && !area?.aoi && !plots?.any) { undecided = false; openPlace(FIRES); return; }
   const was = onGround();
   layer = l;
   begin('New map');
@@ -330,21 +331,6 @@ async function findFires(day: string) {
 
 /** True while the visitor has not chosen a place or date of their own. Then Fire view opens where there were many fires. */
 let undecided = !linked, home = { lat: start.lat, lon: start.lon };
-/** Many fires at once, near Palangka Raya. They were found beforehand, so the list costs no search. */
-async function showFires() {
-  undecided = false;
-  const [west, south, east, north] = FIRES.bounds, me = opening + 1;
-  // The date to compare with belongs to the place that was on show.
-  openPlace({ lat: (south + north) / 2, lon: (west + east) / 2, zoom: MIN_ZOOM + 0.5, date: FIRES.date, layer: 'fire', name: 'Palangka Raya' });
-  const [{ Finder: Made }, ready] = await Promise.all([import('./finder'), fetch(FIRES.file).then((r) => (r.ok ? r.json() : null)).catch(() => null)]);
-  // Another place or map was chosen in the meantime.
-  if (me !== opening || layer !== 'fire' || now.day !== FIRES.date) return;
-  finder ??= new Made(map);
-  finder.open(FIRES.date, ready);
-  // Further out than MIN_ZOOM there are no images.
-  const room = roomBeside($('fires')), zoom = Math.max(MIN_ZOOM, map.cameraForBounds([[west, south], [east, north]], { padding: room })?.zoom ?? 0);
-  map.easeTo({ center: [(west + east) / 2, (south + north) / 2], zoom, offset: [(room.left - room.right) / 2, (room.top - room.bottom) / 2], duration: 0 });
-}
 
 /** Opens the choice of a second date. */
 function askSecond() { then ??= { day: '', mode: 'clearest', asked: '', clear: null, hazy: false }; togglePanel(true, 'then'); }
@@ -501,6 +487,7 @@ function openPlace(p: Place) {
   void openHere(p);
 }
 
+const stillUrl = (day: string, l?: MapLayer) => `./opening/${day}-${l === 'fire' ? 'fire-' : ''}${phone ? 'phone' : 'wide'}.webp?2`;
 let opening = 0;
 async function openHere(p: Place) {
   const me = ++opening;
@@ -522,10 +509,10 @@ async function openHere(p: Place) {
     if (p.compare) setDay('then', dated(p.compare, p.compareNear));
     editing = 'now';
     setDay('now', dated(p.date, p.near));
-    // Examples of two photos have ready-made pictures, taken from this very map, so they start at once.
-    if (p.compare && p.picture) for (const [m, day] of [[base, p.date], [over?.photo, p.compare]] as const) {
+    // Examples of two photos, and the one of Fire view, have ready-made pictures, taken from this very map, so they start at once.
+    if (p.picture && (p.compare || p.layer === 'fire')) for (const [m, day] of [[base, p.date], [over?.photo, p.compare]] as const) {
       const kind = phone ? 'phone' : 'wide', shape = phone ? { w: 480, h: 960 } : { w: 2048, h: 1280 };
-      if (m && day) m.still = { url: `./opening/${day}-${kind}.webp?2`, lon: p.lon, lat: p.picture[kind], zoom: p.zoom, ...shape };
+      if (m && day) m.still = { layer: p.layer!, url: stillUrl(day, p.layer), lon: p.lon, lat: p.picture[kind], zoom: p.zoom, ...shape };
     }
     shown();
   } else if (keepExact && !p.near) showDay(exactly(now.day || now.asked));
@@ -698,6 +685,8 @@ map.once('style.load', () => {
   // Set after opening, which would hide it. A link to a place needs no introduction.
   $('intro-line').hidden = !!linked;
   void addStreets(map);
+  // Once the first view is there, the picture of Fire view is fetched too, so that it opens at once.
+  if (undecided) map.once('idle', () => { void fetch(stillUrl(FIRE_PLACE.date, 'fire')).catch(() => {}); });
   map.on('moveend', (e) => {
     const far = map.getZoom() < MIN_ZOOM;
     map.getCanvas().style.cursor = far ? 'crosshair' : '';

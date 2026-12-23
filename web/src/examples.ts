@@ -6,11 +6,8 @@ interface Example {
   top?: number;
 }
 
-/**
- * What Fire view opens with when no place was chosen yet. The fires were found beforehand by the site's own search
- * (`series.worker.ts`), over exactly these bounds. Make the file again when a rule in `lib/fire.ts` changes.
- */
-export const FIRES = { date: '2026-10-01', bounds: [114.04, -2.601, 114.4001, -2.2388] as [number, number, number, number], file: './opening/2026-10-01-fires.json' };
+/** What Fire view opens with when no place was chosen yet: long fire fronts under smoke. It has its own ready-made pictures. */
+export const FIRE_PLACE = { name: 'Palangka Raya', date: '2026-10-01', lat: -2.32622, lon: 114.19532, zoom: 12.6 };
 
 /** Places to start from. */
 export const EXAMPLES: Example[] = [

@@ -14,7 +14,6 @@ const WIDEST = 60_000;
 /** Megabytes for a part of the map, from real searches: three bands of one date, land cover, and small parts of earlier dates. */
 export const searchMegabytes = ([w, h]: [number, number]) => 4 + ((w + 10_240) * (h + 10_240)) / 10_240 ** 2 * 1.2;
 const MOST = 100;
-interface Found { fires: Fire[]; checked: string[]; built: boolean; part: number }
 const button = (textContent: string, onclick: () => void, className = '') => el('button', { type: 'button', textContent, onclick, className });
 
 export class Finder {
@@ -22,9 +21,7 @@ export class Finder {
   private body = $('fires-body');
   private worker: Worker | null = null;
   private day = '';
-  private found: Found | null = null;
-  /** The fires on show were found beforehand. */
-  private ready = false;
+  private found: { fires: Fire[]; checked: string[]; built: boolean; part: number } | null = null;
   private unsure = false; private chosen: Fire | null = null; private bytes = 0; private problem = '';
 
   constructor(private map: GlMap) {
@@ -35,9 +32,9 @@ export class Finder {
     map.on('moveend', () => { if (!$('fires').hidden && !this.worker && !this.found) this.render(); });
   }
 
-  open(day: string, ready: Found | null = null) {
+  open(day: string) {
     this.stop();
-    this.day = day; this.found = ready; this.ready = !!ready; this.problem = ''; this.unsure = false; this.chosen = null;
+    this.day = day; this.found = null; this.problem = ''; this.unsure = false; this.chosen = null;
     $('fires').hidden = false;
     document.body.classList.add('reporting');
     this.render();
@@ -67,7 +64,7 @@ export class Finder {
 
   private search() {
     const [west, south, east, north] = this.bounds;
-    this.problem = ''; this.bytes = 0; this.ready = false;
+    this.problem = ''; this.bytes = 0;
     const w = this.worker = new Worker(new URL('./series.worker.ts', import.meta.url), { type: 'module' });
     w.onerror = (e) => { console.error(e.message); if (this.worker === w) { this.stop(); this.problem = 'This browser could not search the image.'; this.render(); } };
     w.onmessage = ({ data: m }: MessageEvent<Told>) => {
@@ -103,14 +100,14 @@ export class Finder {
       document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60_000);
     };
     const top = $('fires').scrollTop;
-    this.body.replaceChildren(day, total, note(this.ready ? 'Example near Palangka Raya, searched beforehand at 20 m detail. To search another place, move the map and press the button.' : `Searched with ${Math.max(1, Math.round(this.bytes / 1e6))} MB, at 20 m detail.`), ...(this.ready ? [button('Search another place', () => { this.found = null; this.chosen = null; this.ready = false; this.render(); }, 'main')] : []),
+    this.body.replaceChildren(day, total, note(`Searched with ${Math.max(1, Math.round(this.bytes / 1e6))} MB, at 20 m detail.`),
       ...(part < 0.98 ? [warn(`Only ${Math.round(part * 100)}% of this screen has an image on this date.`)] : []), ...(built ? [] : [warn('The map of buildings did not load, so hot roofs may be in the list.')]),
       ...(rest ? [el('label', { className: 'choice' }, more, el('span', { textContent: `Show uncertain ones (${rest})` }))] : []),
       el('ul', { className: 'firelist' }, ...list.slice(0, MOST).map((f) => { const b = button('', () => this.pick(f)); b.append(el('b', { textContent: `${hectares(f.hectares)}${f.sure ? '' : ', uncertain'}` }), el('span', { textContent: `${f.lat.toFixed(4)}, ${f.lon.toFixed(4)}, ${longDate(f.date)}` }), ...(f.doubt ? [el('span', { textContent: f.doubt })] : [])); b.setAttribute('aria-current', String(f === this.chosen)); return el('li', {}, b); })),
       ...(list.length > MOST ? [note(`And ${list.length - MOST} smaller ones, on the map and in the files.`)] : []),
       ...(list.length ? [el('div', { className: 'buttons' }, button('Table (CSV)', () => save('csv')), button('Map file (GeoJSON)', () => save('geojson')))] : []),
       note(FIRE_NOTE), note(`Uncertain ones lie within 160 m of buildings, or were already hot on an earlier date${checked.length ? ` (looked at ${checked.map(longDate).join(', ')})` : ''}. Some of the others can still be hot roofs, factories, gas flares or burning of field waste.`),
-      ...(this.ready ? [] : [again()]));
+      again());
     $('fires').scrollTop = top;
     this.draw();
   }
