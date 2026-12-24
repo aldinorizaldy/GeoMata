@@ -271,11 +271,11 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
 #area-help { margin-top: 6px; }
 #area-make { width: 100%; margin-top: 14px; }
 #area-out { margin-top: 18px; }
-#area h3 { margin: 0; font-size: 16px; font-weight: 620; }
+#area-out h3 { margin: 0; font-size: 16px; font-weight: 620; }
 #image .note + h3, #image .warn + h3 { margin-top: 12px; }
 #image button { margin-top: 12px; }
 #area .busy, #plots .busy { margin-top: 8px; }
-#area #save-buttons button { padding: 0 8px; }
+#save-buttons button { padding: 0 8px; }
 .reporting #notice, .reporting #intro-line { display: none; }
 /* Beside the map on wide or low screens, under it on an upright phone. */
 @media (min-width: 761px), (max-height: 480px) {
@@ -326,7 +326,7 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
 .drawing #swipe { display: none; }
 #plots-title { overflow-wrap: anywhere; }
 #plots-title:focus-visible { outline: none; }
-#plots-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 8px; }
+#plots-body, #plots-end { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 8px; }
 #plots-body h2 { margin: 6px 0 0; }
 #plots-body section h2 { margin-bottom: 6px; }
 #plots-body .warn { margin: 0; }
@@ -418,6 +418,15 @@ progress::-moz-progress-bar { background: var(--accent); }
 .player button { padding: 0; }
 .series .chart + .note { margin-top: 10px; }
 .series .buttons + .checker { margin-top: 10px; }
+#report-series { margin-bottom: 28px; }
+#report-series:not(:has(.series > *)) { display: none; }
+#save-more { margin-top: 8px; }
+.series section > .note { margin-top: 8px; }
+.quick { display: grid; gap: 12px; }
+/* The numbers of the check make way for the full report, which holds them all. */
+.full-ready .quick { display: none; }
+#image .checker { margin-bottom: 16px; }
+#image select { width: 100%; }
 .slide { height: 44px; padding: 0; border: 0; accent-color: var(--accent); }
 .strip { display: flex; gap: 6px; padding: 4px; margin: -4px; overflow-x: auto; position: relative; }
 .strip li { flex: none; }
@@ -457,8 +466,8 @@ progress::-moz-progress-bar { background: var(--accent); }
 #key .finds { display: grid; gap: 6px; }
 #key .finds button { background: var(--accent); border-color: var(--accent); color: #fff; }
 @media print {
-  #print .pictures { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
-  #print .pictures figure { width: auto; }
+  #print .pictures { font-size: 0; margin-right: -8px; }
+  #print .pictures figure { display: inline-block; vertical-align: top; width: calc(25% - 8px); margin: 0 8px 8px 0; }
   #print .pictures figcaption { font-size: 8pt; font-weight: 400; margin: 2px 0 0; }
   #print .dates :is(td, th) { white-space: nowrap; padding-block: 2px; }
   #print .pictures img { outline: 1px solid var(--line); }

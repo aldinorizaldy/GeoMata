@@ -1,6 +1,7 @@
 /** Draws a map layer with its dates, scale bar and legend on one canvas, for saving and printing. */
 import { longDate } from './format';
 import type { SiteData } from './data';
+import { toUtm } from './lib/grid';
 import { toCanvas } from './map';
 import type { LayerId } from './link';
 
@@ -39,6 +40,14 @@ export function figure(layers: SiteData, id: LayerId, zoom = 1): HTMLCanvasEleme
     x.fillStyle = '#eef0f3'; x.fillRect(left, 0, S, S);
     x.imageSmoothingEnabled = p.smooth; x.imageSmoothingQuality = 'high';
     x.drawImage(toCanvas(p), left, 0, S, S);
+    if (layers.shape) {
+      const k = S / (grid.w * grid.res), line = () => { for (const ring of layers.shape!.flat()) { ring.forEach(([lon, lat], j) => { const [X, Y] = toUtm(grid.zone, grid.south, lon, lat), at = [left + (X - grid.x0) * k, (grid.y1 - Y) * k] as const; if (j) x.lineTo(...at); else x.moveTo(...at); }); x.closePath(); } };
+      // Photos keep a faint view of the surroundings. Maps show the land alone, like the numbers.
+      x.beginPath(); x.rect(left, 0, S, S); line();
+      x.fillStyle = id === 'photo' || id === 'infrared' || id === 'fire' ? 'rgba(255,255,255,.45)' : '#eef0f3'; x.fill('evenodd');
+      x.beginPath(); line(); x.lineJoin = 'round';
+      for (const [w, color] of [[8, '#fff'], [4, '#1f4bff']] as const) { x.lineWidth = w; x.strokeStyle = color; x.stroke(); }
+    }
     if (!dates[i]) return;
     const text = /^\d{4}$/.test(dates[i]) ? dates[i] : dates[i].split(' to ').map(longDate).join(' to ');
     x.font = font(z(24), 600);

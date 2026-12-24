@@ -1,16 +1,16 @@
-/** Dates of one place: choosing them, reading them one by one, and what to see and save. Used by the report box and by one plot. */
+/** Pictures, fires and burned land of one place on one, two or many dates. Many dates are chosen here first. The full report shows and saves it all. */
 import { trendChart } from './chart';
 import { el, note } from './dom';
 import { hectares, longDate, percent, shortDate } from './format';
 import { boxRes } from './lib/box';
-import { fileName } from './lib/csv';
+import { fileName, type Row } from './lib/csv';
 import type { DayImage } from './lib/days';
 import { FIRE_LEGEND, FIRE_VIEW } from './lib/fire';
 import { titleOf, type Formula } from './lib/formula';
 import { epsgOf, tiffSize } from './lib/geotiff';
-import type { Aoi, Grid } from './lib/grid';
+import type { Aoi, Grid, MgrsTile } from './lib/grid';
 import { CAUTION, kindOf, SENTINEL, type Kind } from './lib/mapkinds';
-import { blocksOf, BURN_NOTE, FIRE_NOTE, firesCsv, firesGeoJson, hectaresOnFire, megabytesPerDate, monthsBack, monthsIn, MUCH_DATA, pictured, QUALITIES, seriesCsv, SPANS, sureFires, USABLE, type Day, type Fire, type Wants } from './lib/series';
+import { blocksOf, BURN_NOTE, FIRE_NOTE, firesCsv, firesGeoJson, hectaresOnFire, megabytesForReport, megabytesPerDate, monthsBack, monthsIn, MUCH_DATA, pictured, QUALITIES, seriesCsv, SPANS, sureFires, USABLE, type Day, type Fire, type Wants } from './lib/series';
 import type { Shape } from './lib/shape';
 import type { TrendPoint } from './lib/trend';
 import { zip, type Kept, type Packed } from './lib/zip';
@@ -26,6 +26,8 @@ export interface Around {
   hectares(): number;
   /** Shows a spot on the map. */
   go(lon: number, lat: number): void;
+  /** Dates are being read, are all here, or went away. */
+  changed?(p: SeriesPanel): void;
 }
 
 type Way = 'pictures' | 'monthly' | 'every';
@@ -41,7 +43,10 @@ const phone = () => innerWidth <= 760;
 
 const button = (textContent: string, onclick: () => void, className = '') => el('button', { type: 'button', textContent, onclick, className });
 const tick = (text: string | Node, checked: boolean, set: (on: boolean) => void) => { const i = el('input', { type: 'checkbox', checked }); i.onchange = () => set(i.checked); return el('label', { className: 'choice' }, i, el('span', {}, text)); };
-const mb = (v: number) => (v < 10 ? Math.max(1, Math.round(v)) : Math.round(v / 5) * 5).toLocaleString('en');
+const UNKNOWN = 'Burned land cannot be told: the ground is hidden on too many of these dates.';
+const ONE_DATE = 'Burned land is found by comparing dates. Choose "Two dates" or "Several dates" to see it.';
+
+export const mb = (v: number) => (v < 10 ? Math.max(1, Math.round(v)) : Math.round(v / 5) * 5).toLocaleString('en');
 const busy = (text: string) => { const p = note(text); p.classList.add('busy'); p.setAttribute('role', 'status'); return p; };
 const monthName = (m: string) => new Date(`${m}-01`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
@@ -50,10 +55,10 @@ export class SeriesPanel {
   private step: 'form' | 'finding' | 'choose' | 'loading' | 'done' = 'form';
   private worker: Worker | null = null;
   private from = monthsBack(today(), 6); private to = today();
-  private day = today(); private exact = false;
   private way: Way = 'every';
   private wants: Wants = { plants: true, fire: true };
-  private grid: Grid | null = null;
+  grid: Grid | null = null;
+  tile: MgrsTile | null = null;
   private days: DayImage[] = [];
   private small = new Map<string, string>();
   private picked = new Set<string>();
@@ -65,7 +70,24 @@ export class SeriesPanel {
   private live: { canvas: HTMLCanvasElement; line: HTMLElement; bar: HTMLInputElement; strip: HTMLElement; play: HTMLButtonElement; status: HTMLElement; fires: HTMLElement; chart: HTMLElement; saved: HTMLElement } | null = null;
   private saving: { stop: boolean } | null = null;
 
-  constructor(private around: Around, private single = false) { this.render(); }
+  /** What this part adds under "Save and share". */
+  readonly extras = el('div', { className: 'series' });
+
+  /** `fixed` shows the one or two dates that the report was asked for, without a choice of its own. */
+  constructor(private around: Around, private fixed = false) { if (fixed) this.wants = { plants: false, fire: true }; this.render(); }
+
+  /** Reads these dates at once. */
+  read(grid: Grid, tile: MgrsTile, days: DayImage[]) {
+    this.reset();
+    Object.assign(this, { grid, tile, days: [...days] });
+    this.picked = new Set(days.map((d) => d.scene.id));
+    this.load();
+  }
+  /** False while images are on their way. */
+  get idle() { return this.step !== 'loading' && this.step !== 'finding'; }
+  get done() { return this.step === 'done'; }
+  /** What was read, oldest first, with the image of each date. */
+  get dates(): { day: Day; image: DayImage }[] { const byId = new Map(this.days.map((d) => [d.scene.id, d])); return this.frames.map((f) => ({ day: f.day, image: byId.get(f.day.id)! })); }
 
   /** The place changed or the panel closed: downloads end and pictures go. The chosen dates stay. */
   reset() {
@@ -73,15 +95,14 @@ export class SeriesPanel {
     this.step = 'form'; this.problem = '';
     this.forget();
     this.render();
+    this.around.changed?.(this);
   }
-
-  get any() { return this.frames.length > 0; }
 
   private forget() {
     this.pause();
     if (this.saving) this.saving.stop = true;
     for (const u of this.small.values()) URL.revokeObjectURL(u);
-    this.small.clear(); this.days = []; this.picked.clear(); this.frames = []; this.grid = null; this.skipped = []; this.left.clear(); this.at = 0; this.live = null; this.failed = 0;
+    this.small.clear(); this.days = []; this.picked.clear(); this.frames = []; this.grid = null; this.tile = null; this.skipped = []; this.left.clear(); this.at = 0; this.live = null; this.failed = 0;
   }
   private end() { this.worker?.terminate(); this.worker = null; }
 
@@ -108,7 +129,7 @@ export class SeriesPanel {
     this.step = 'finding'; this.stopped = false;
     this.render();
     const res = boxRes(aoi.size), got = (m: Told) => {
-      if (m.type === 'place') this.grid = m.place.grid;
+      if (m.type === 'place') { this.grid = m.place.grid; this.tile = m.place.tile; }
       if (m.type === 'found') {
         this.days.push(m.day);
         if (m.small) this.small.set(m.day.scene.id, URL.createObjectURL(m.small));
@@ -118,26 +139,26 @@ export class SeriesPanel {
       this.failed = m.failed ?? 0;
       this.settle(m.picked);
     };
-    this.work(this.single ? { type: 'one', aoi, date: this.day, exact: this.exact, today: today(), res } : { type: 'list', aoi, from: this.from, to: this.to, res, pictures: this.way === 'pictures', monthly: this.way === 'monthly' }, got);
+    this.work({ type: 'list', aoi, from: this.from, to: this.to, res, pictures: this.way === 'pictures', monthly: this.way === 'monthly' }, got);
   }
 
   private settle(picked?: string[]) {
     this.days.sort((a, b) => a.scene.date.localeCompare(b.scene.date));
     if (!this.days.length || !this.grid) { this.step = 'form'; this.render(); return; }
-    this.picked = new Set(this.way === 'monthly' && !this.single ? picked ?? [] : this.way === 'every' || this.single ? this.days.map((d) => d.scene.id) : []);
+    this.picked = new Set(this.way === 'monthly' ? picked ?? [] : this.way === 'every' ? this.days.map((d) => d.scene.id) : []);
     this.step = 'choose';
-    if (this.single) this.load(); else this.render();
+    this.render();
   }
 
   private stop() {
     this.stopped = true;
     this.end();
-    if (this.step === 'finding') { if (this.way === 'monthly') { this.step = 'form'; this.forget(); this.render(); } else this.settle(); } else { this.step = this.frames.length ? 'done' : 'choose'; this.render(); }
+    if (this.step === 'finding') { if (this.way === 'monthly') { this.step = 'form'; this.forget(); this.render(); } else this.settle(); } else { this.step = this.frames.length ? 'done' : 'choose'; this.render(); this.around.changed?.(this); }
   }
 
   private get chosen() { return this.days.filter((d) => this.picked.has(d.scene.id)); }
   /** Months of the period without a usable image. They stay empty. */
-  private get gaps() { return this.way === 'monthly' && !this.single ? monthsIn(this.from, this.to).filter((m) => !this.chosen.some((d) => d.scene.date.startsWith(m))) : []; }
+  private get gaps() { return this.way === 'monthly' && !this.fixed ? monthsIn(this.from, this.to).filter((m) => !this.chosen.some((d) => d.scene.date.startsWith(m))) : []; }
 
   private load() {
     const some = this.chosen;
@@ -147,7 +168,8 @@ export class SeriesPanel {
     if (!this.wants.fire) this.view = 'photo';
     this.step = 'loading';
     this.render();
-    this.work({ type: 'load', grid: this.grid, days: some, wants: this.wants, shape: this.around.shape() ?? undefined, lanes: phone() ? 2 : 4, fine: this.single }, (m) => {
+    this.around.changed?.(this);
+    this.work({ type: 'load', grid: this.grid, days: some, wants: this.wants, shape: this.around.shape() ?? undefined, lanes: phone() ? 2 : 4 }, (m) => {
       if (m.type === 'skipped') { this.skipped.push(m.date); this.progress(); }
       if (m.type === 'day') {
         this.frames.push({ day: m.day, photo: m.photo, fire: m.fire, marks: m.marks });
@@ -157,7 +179,7 @@ export class SeriesPanel {
         if (last === 0 || follow) this.go(last); else this.live!.bar.max = String(last);
         this.numbers();
       }
-      if (m.type === 'end') { this.step = this.frames.length ? 'done' : 'choose'; if (!this.frames.length && !this.problem) this.problem = 'These images could not be read. Check your connection and try again.'; this.at = this.telling(); this.render(); }
+      if (m.type === 'end') { this.step = this.frames.length ? 'done' : 'choose'; if (!this.frames.length && !this.problem) this.problem = 'These images could not be read. Check your connection and try again.'; this.at = this.telling(); this.render(); this.around.changed?.(this); }
     });
   }
 
@@ -170,7 +192,6 @@ export class SeriesPanel {
   }
 
   private wrong() {
-    if (this.single) return isDay(this.day) && this.day >= FIRST_DAY ? '' : `Choose a date from ${longDate(FIRST_DAY)} to today.`;
     if (!isDay(this.from) || !isDay(this.to)) return `Choose dates from ${longDate(FIRST_DAY)} to today.`;
     if (this.from >= this.to) return 'The first day must be before the last one.';
     return monthsBack(this.to, 36) > this.from ? 'Choose at most three years at a time.' : '';
@@ -182,7 +203,7 @@ export class SeriesPanel {
     const p = this.box.querySelector('.busy');
     if (!p) return;
     const all = this.asked, done = this.frames.length + this.skipped.length, size = `${Math.round(this.bytes / 1e6)} MB`;
-    p.textContent = this.step === 'finding' ? (this.single ? `Finding the image… ${size}` : `Looking at each date… ${this.days.length} found, ${size}`) : `Read ${done} of ${all} date${all === 1 ? '' : 's'}, ${size}`;
+    p.textContent = this.step === 'finding' ? `Looking at each date… ${this.days.length} found, ${size}` : `Read ${done} of ${all} date${all === 1 ? '' : 's'}, ${size}`;
     const bar = this.box.querySelector('progress');
     if (bar && this.step === 'loading') bar.value = done;
   }
@@ -190,6 +211,8 @@ export class SeriesPanel {
   private render() {
     if (this.step !== 'loading' && this.step !== 'done') this.live = null;
     const more = this.problem ? [warn(this.problem)] : [];
+    if (this.step !== 'done') this.extras.replaceChildren();
+    if (this.fixed && this.step !== 'loading' && this.step !== 'done') { this.box.replaceChildren(...(this.step === 'choose' ? [el('h2', { textContent: 'Fire and burned land' }), ...more, button('Try again', () => this.load())] : [])); return; }
     this.box.replaceChildren(...(this.step === 'form' ? [...more, ...this.form()] : this.step === 'finding' ? this.waiting() : this.step === 'choose' ? [...more, ...this.choosing()] : this.results(more)));
     this.progress();
     if (this.live && this.frames.length) { this.frames.forEach((_, i) => void this.thumb(i)); this.go(this.at); this.numbers(); }
@@ -197,7 +220,7 @@ export class SeriesPanel {
 
   private waiting(): Node[] {
     const b = button('Stop', () => this.stop());
-    return [el('section', { className: 'checker' }, busy('Looking for dates…'), b, ...(this.way === 'pictures' && !this.single ? [note('Dates found so far stay when you stop.')] : []))];
+    return [el('section', { className: 'checker' }, busy('Looking for dates…'), b, ...(this.way === 'pictures' ? [note('Dates found so far stay when you stop.')] : []))];
   }
 
   private dateField(label: string, value: string, set: (v: string) => void) {
@@ -215,9 +238,8 @@ export class SeriesPanel {
   }
 
   private form(): Node[] {
-    const wrong = this.wrong(), go = button(this.single ? 'Load this date' : 'Find the dates', () => this.find(), 'main');
+    const wrong = this.wrong(), go = button('Find the dates', () => this.find(), 'main');
     go.disabled = !!wrong;
-    if (this.single) return [el('section', { className: 'checker' }, this.dateField('Date', this.day, (v) => { this.day = v; }), tick('Only this exact day', this.exact, (on) => { this.exact = on; }), note('Without the tick, the clearest image near the date is used.'), this.wanted(), ...(wrong ? [warn(wrong)] : []), go)];
     const spans = el('div', { className: 'three' }, ...SPANS.map((n) => {
       const b = button(`${n} months`, () => { this.to = today(); this.from = monthsBack(today(), n); this.render(); });
       b.setAttribute('aria-pressed', String(this.to === today() && this.from === monthsBack(today(), n)));
@@ -235,7 +257,7 @@ export class SeriesPanel {
   }
 
   private choosing(): Node[] {
-    const { days, chosen } = this, each = megabytesPerDate(this.grid!, this.wants), back = button('‹ Other dates', () => { this.reset(); }, 'back');
+    const { days, chosen } = this, each = megabytesPerDate(this.grid!, this.wants), report = megabytesForReport(this.grid!, 2), back = button('‹ Other dates', () => { this.reset(); }, 'back');
     const out: Node[] = [back, el('p', {}, el('b', { textContent: `${days.length} date${days.length === 1 ? '' : 's'}` }), ` with an image of this place, ${shortDate(this.from)} to ${shortDate(this.to)}.`)];
     if (this.stopped) out.push(note('You stopped the search, so some dates may be missing.'));
     if (this.failed) out.push(warn(`${this.failed} date${this.failed === 1 ? '' : 's'} could not be looked at. Find the dates again to retry.`));
@@ -253,8 +275,8 @@ export class SeriesPanel {
     }
     const size = el('p'), heavy = warn(''), go = button('', () => this.load(), 'main');
     const sum = () => {
-      const n = this.chosen.length, v = each * n;
-      size.replaceChildren(...(n ? [el('b', { textContent: `${n} date${n === 1 ? '' : 's'}, about ${mb(v)} MB` })] : [this.way === 'pictures' ? 'Tick at least one date.' : 'No usable image in any month. Try every date.']));
+      const n = this.chosen.length, v = each * n + (n ? report : 0);
+      size.replaceChildren(...(n ? [el('b', { textContent: `${n} date${n === 1 ? '' : 's'}, about ${mb(v)} MB with the full report` })] : [this.way === 'pictures' ? 'Tick at least one date.' : 'No usable image in any month. Try every date.']));
       heavy.textContent = `That is more than ${MUCH_DATA} MB. On a mobile plan it can be costly. Use Wi-Fi, or choose fewer dates.`;
       heavy.hidden = v <= MUCH_DATA; go.disabled = !n;
       go.textContent = n ? `Load ${n} date${n === 1 ? '' : 's'}` : 'Load';
@@ -271,12 +293,12 @@ export class SeriesPanel {
     const play = button('Play', () => (this.playing ? this.pause() : this.play())), strip = el('ul', { className: 'strip' }), fires = el('div'), chart = el('div'), saved = el('p', { className: 'note' }), status = el('div', { className: 'checker' });
     saved.setAttribute('role', 'status');
     this.live = { canvas, line, bar, strip, play, status, fires, chart, saved };
-    const loading = this.step === 'loading', out: Node[] = [];
+    const loading = this.step === 'loading', out: Node[] = this.fixed ? [el('h2', { textContent: 'Pictures, fire and burned land' })] : [];
     if (loading) out.push(el('section', { className: 'checker' }, el('progress', { max: this.asked, value: 0 }), busy('Reading…'), button('Stop', () => this.stop()), ...(this.asked > 1 ? [note('Dates already read stay when you stop.')] : [])));
     else {
-      out.push(button('‹ Other dates', () => { this.pause(); this.frames = []; this.step = this.single || !this.days.length ? 'form' : 'choose'; this.problem = ''; this.render(); }, 'back'));
+      if (!this.fixed) out.push(button('‹ Other dates', () => { this.pause(); this.frames = []; this.step = this.days.length ? 'choose' : 'form'; this.problem = ''; this.render(); this.around.changed?.(this); }, 'back'));
       const s = Math.max(1, Math.round((performance.now() - this.began) / 1000));
-      out.push(note(this.stopped ? `Stopped after ${this.frames.length} of ${this.asked} dates. They stay.` : `Read ${this.frames.length} date${this.frames.length === 1 ? '' : 's'} with ${Math.max(1, Math.round(this.bytes / 1e6))} MB${s < 7200 && this.finished ? '' : `, in ${s} s`}.`));
+      if (!this.fixed || this.stopped) out.push(note(this.stopped ? `Stopped after ${this.frames.length} of ${this.asked} dates. They stay.` : `Read ${this.frames.length} date${this.frames.length === 1 ? '' : 's'} with ${Math.max(1, Math.round(this.bytes / 1e6))} MB${s < 7200 && this.finished ? '' : `, in ${s} s`}.`));
       this.finished = true;
       if (this.skipped.length) out.push(warn(`Could not be read: ${this.skipped.map(shortDate).join(', ')}. Load the dates again to retry.`));
     }
@@ -285,7 +307,7 @@ export class SeriesPanel {
     const views = el('div', { className: 'three' }, ...(['photo', ...(this.wants.fire ? ['fire' as const] : [])] as View[]).map((v) => { const b = button(VIEWS[v], () => { this.view = v; views.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); this.legend(); this.frames.forEach((_, i) => void this.thumb(i)); void this.draw(); }); b.setAttribute('aria-pressed', String(v === this.view)); return b; }));
     out.push(...(this.wants.fire ? [views, tick('Mark possible fires and burned land', this.marks, (on) => { this.marks = on; this.legend(); void this.draw(); })] : []), canvas, ...(this.asked > 1 ? [el('div', { className: 'player' }, play, bar), strip] : []), line, this.key, fires, chart);
     this.legend();
-    if (!loading) out.push(this.saver(), saved, note(CAUTION), note(CREDITS));
+    if (!loading) this.extras.replaceChildren(...this.saver(), saved);
     return out;
   }
   private finished = false;
@@ -304,7 +326,7 @@ export class SeriesPanel {
     let li = live.strip.children[i] as HTMLElement | undefined;
     if (!li) {
       const b = button('', () => { this.pause(); this.go(this.frames.indexOf(f)); });
-      b.append(el('canvas', { width: 96, height: 96 }), el('span', { textContent: shortDate(f.day.date).replace(/ \d{4}$/, '') }), el('small', { textContent: `${percent(f.day.clear)} clear` }));
+      b.append(el('canvas', { width: 96, height: 96 }), el('span', { textContent: this.fixed ? shortDate(f.day.date) : shortDate(f.day.date).replace(/ \d{4}$/, '') }), el('small', { textContent: `${percent(f.day.clear)} clear` }));
       if (sureFires(f.day).length) b.append(el('i', { className: 'hot', title: 'Possible active fire' }));
       b.ariaLabel = `${longDate(f.day.date)}, ${clearWords(f.day)}, ${QUALITIES[f.day.quality]}${sureFires(f.day).length ? ', possible active fire' : ''}`;
       li = el('li', {}, b);
@@ -328,11 +350,12 @@ export class SeriesPanel {
     const li = live.strip.children[i] as HTMLElement | undefined;
     if (li) live.strip.scrollLeft = li.offsetLeft - live.strip.clientWidth / 2 + li.offsetWidth / 2;
     const d = f.day;
-    live.line.replaceChildren(el('b', { textContent: longDate(d.date) }), ` ${clearWords(d)} · ${QUALITIES[d.quality]}`, ...(d.ndvi ? [el('br'), `Average NDVI ${d.ndvi.mean.toFixed(2)}`] : []),
-      ...(d.fires ? [el('br'), sureFires(d).length ? `Possible active fire: ${sureFires(d).length} place${sureFires(d).length === 1 ? '' : 's'}, ${hectares(hectaresOnFire(d))}` : 'No possible active fire found', ...(this.single ? [] : [el('br'), this.burnWords(d)])] : []));
+    live.line.replaceChildren(el('b', { textContent: longDate(d.date) }), ` ${clearWords(d)} · ${QUALITIES[d.quality]}`, ...(d.ndvi ? [el('br'), `Average NDVI ${d.ndvi.mean.toFixed(2)}`] : []), ...(d.cover ? [el('br'), this.groundWords(d.cover)] : []),
+      ...(d.fires ? [el('br'), sureFires(d).length ? `Possible active fire: ${sureFires(d).length} place${sureFires(d).length === 1 ? '' : 's'}, ${hectares(hectaresOnFire(d))}` : 'No possible active fire found', ...(this.asked < 2 ? [] : [el('br'), this.burnWords(d)])] : []));
     live.canvas.ariaLabel = `${VIEWS[this.view]} of ${longDate(d.date)}`;
     void this.draw();
   }
+  private groundWords = (c: NonNullable<Day['cover']>) => `Green vegetation ${hectares(c.green)}, open water ${hectares(c.water)}${c.snow >= 0.1 ? `, snow ${hectares(c.snow)}` : ''}`;
   private burnWords = (d: Day) => (d.burned === null ? 'Newly burned: cannot be told, the ground is hidden or this is the first date' : d.burned > 0 ? `Possibly burned since the last clear date: ${hectares(d.burned)}` : 'No newly burned land seen');
 
   private drawing = 0;
@@ -376,19 +399,21 @@ export class SeriesPanel {
     const live = this.live;
     if (!live) return;
     const c = this.chart(), many = this.asked > 1;
-    live.chart.replaceChildren(...(c ? [el('section', {}, el('h2', { textContent: 'Vegetation over time' }), c, note(SeriesPanel.CHART))] : []));
+    live.chart.replaceChildren(...(c ? [el('section', {}, el('h2', { textContent: 'Vegetation on these dates' }), c, note(SeriesPanel.CHART))] : []));
     if (this.step !== 'done') { live.fires.replaceChildren(); return; }
     const out: Node[] = [], fires = this.fires, sure = fires.filter((f) => f.sure), rest = fires.filter((f) => !f.sure);
     if (this.wants.fire) {
-      out.push(el('h2', { textContent: 'Fire and burned land' }), ...(many ? [el('p', {}, 'Possibly burned at least once: ', el('b', { textContent: hectares(this.total) }), ` of ${hectares(this.around.hectares())}.`)] : []));
+      out.push(el('h2', { textContent: 'Fire and burned land' }), ...(many ? [el('p', {}, ...(this.compared ? ['Possibly burned at least once: ', el('b', { textContent: hectares(this.total) }), ` of ${hectares(this.around.hectares())}.`] : [UNKNOWN]))] : []));
       if (sure.length) out.push(this.fireList(sure)); else out.push(el('p', { textContent: 'No possible active fire found on these dates.' }));
       if (rest.length) out.push(el('details', {}, el('summary', { textContent: `Show uncertain ones (${rest.length})` }), this.fireList(rest)));
-      out.push(note(FIRE_NOTE), ...(many ? [note(BURN_NOTE)] : []));
+      out.push(note(FIRE_NOTE), note(many ? BURN_NOTE : ONE_DATE));
     }
-    if (many) out.push(el('details', {}, el('summary', { textContent: 'All dates in a table' }), el('div', { className: 'scroll', tabIndex: 0 }, this.table())));
+    if (many && !this.fixed) out.push(el('details', {}, el('summary', { textContent: 'All dates in a table' }), el('div', { className: 'scroll', tabIndex: 0 }, this.table())));
     live.fires.replaceChildren(el('section', {}, ...out));
   }
   private get fires(): Fire[] { return this.frames.flatMap((f) => f.day.fires ?? []); }
+  /** False when no two dates showed the same ground, so that nothing is known about burned land. */
+  private get compared() { return this.frames.some((f) => f.day.burned !== null); }
   private get total() { return this.frames.at(-1)?.day.total ?? 0; }
 
   private fireList(fires: Fire[]) {
@@ -397,8 +422,8 @@ export class SeriesPanel {
   }
 
   private table(): HTMLTableElement {
-    const { plants, fire } = this.wants, t = table(this.frames.map(({ day: d }): Line => [shortDate(d.date), percent(d.clear), QUALITIES[d.quality], ...(plants ? [d.ndvi ? d.ndvi.mean.toFixed(2) : 'hidden'] : []), ...(fire ? [sureFires(d).length ? `${sureFires(d).length} (${hectares(hectaresOnFire(d))})` : '0', d.burned === null ? 'unknown' : hectares(d.burned), hectares(d.total)] : [])]),
-      ['Date', 'Clear', 'Quality', ...(plants ? ['NDVI'] : []), ...(fire ? ['Possible fires', 'Newly burned', 'Burned at least once'] : [])]);
+    const { plants, fire } = this.wants, t = table(this.frames.map(({ day: d }): Line => [shortDate(d.date), percent(d.clear), QUALITIES[d.quality], ...(plants ? [d.ndvi ? d.ndvi.mean.toFixed(2) : 'hidden', ...(d.cover ? [hectares(d.cover.green), hectares(d.cover.water)] : ['hidden', 'hidden'])] : []), ...(fire ? [sureFires(d).length ? `${sureFires(d).length} (${hectares(hectaresOnFire(d))})` : '0', d.burned === null ? 'unknown' : hectares(d.burned), hectares(d.total)] : [])]),
+      ['Date', 'Clear', 'Quality', ...(plants ? ['NDVI', 'Green vegetation', 'Open water'] : []), ...(fire ? ['Possible fires', 'Newly burned', 'Burned at least once'] : [])]);
     t.className = 'whole dates';
     return t;
   }
@@ -415,16 +440,35 @@ export class SeriesPanel {
   private get span() { const d = this.frames.map((f) => f.day.date); return d.length > 1 ? `${d[0]} to ${d.at(-1)}` : d[0]; }
   private file(...more: string[]) { return fileName(this.around.name(), this.span, ...more); }
 
-  private saver(): Node {
-    const box = el('div', { hidden: true, className: 'checker' }), open = (make: () => Node[]) => () => { if (this.saving) return; box.hidden = false; box.replaceChildren(...make()); box.scrollIntoView({ block: 'nearest' }); }, many = this.frames.length > 1;
-    return el('section', {}, el('h2', { textContent: 'Save' }), el('div', { className: 'buttons' },
-      ...(many ? [button('Timelapse', open(() => this.filmBox()))] : []), button(many ? 'Report (PDF)' : 'PDF report', () => void this.print()), button('Numbers (CSV)', () => this.csv()), button('Map files (GeoTIFF)', open(() => this.fileBox())),
-      ...(this.fires.length ? [button('Fires (CSV)', () => this.download(new Blob([firesCsv(this.fires, [FIRE_NOTE])], { type: 'text/csv;charset=utf-8' }), `${this.file('possible-fires')}.csv`)), button('Fires (GeoJSON)', () => this.download(new Blob([firesGeoJson(this.fires, [FIRE_NOTE])], { type: 'application/geo+json' }), `${this.file('possible-fires')}.geojson`))] : [])), box);
+  private saver(): Node[] {
+    const box = el('div', { hidden: true, className: 'checker' }), open = (make: () => Node[]) => () => { if (this.saving) return; box.hidden = false; box.replaceChildren(...make()); box.scrollIntoView({ block: 'nearest' }); }, many = this.frames.length > 1, all = [
+      ...(many ? [button('Timelapse', open(() => this.filmBox()))] : []),
+      ...(this.fixed ? [] : [button('Every date (CSV)', () => this.csv()), button('Map files of every date', open(() => this.fileBox()))]),
+      ...(this.fires.length ? [button('Fires (CSV)', () => this.download(new Blob([firesCsv(this.fires, [FIRE_NOTE])], { type: 'text/csv;charset=utf-8' }), `${this.file('possible-fires')}.csv`)), button('Fires (GeoJSON)', () => this.download(new Blob([firesGeoJson(this.fires, [FIRE_NOTE])], { type: 'application/geo+json' }), `${this.file('possible-fires')}.geojson`))] : []),
+    ];
+    return all.length ? [el('div', { className: 'buttons' }, ...all), box] : [];
+  }
+
+  /** What was measured, for the CSV of the whole report. */
+  rows(): Row[] {
+    const out: Row[] = [];
+    for (const { day: d } of this.frames) {
+      const add = (item: string, value: number | null | undefined, unit = '') => { if (value !== null && value !== undefined) out.push({ section: 'Each date', item, date: d.date, value, unit }); };
+      if (!this.fixed) {
+        out.push({ section: 'Each date', item: 'Quality', date: d.date, value: QUALITIES[d.quality] });
+        add('Average NDVI on land', d.ndvi?.mean); add('Green vegetation (NDVI over 0.4)', d.cover?.green, 'ha'); add('Open water', d.cover?.water, 'ha'); add('Snow', d.cover?.snow, 'ha');
+      }
+      if (!d.fires) continue;
+      add('Possible active fire, places', sureFires(d).length); add('Possible active fire', hectaresOnFire(d), 'ha'); add('Uncertain hot places', d.fires.length - sureFires(d).length);
+      add('Possibly burned since the last clear date', d.burned, 'ha'); if (this.compared) add('Possibly burned at least once', d.total, 'ha');
+    }
+    if (this.wants.fire && this.frames.length) out.push({ section: 'About', item: 'Possible active fire', value: FIRE_NOTE }, { section: 'About', item: 'Possibly burned', value: this.asked > 1 ? BURN_NOTE : ONE_DATE });
+    return out;
   }
 
   private about(): [string, string][] {
     const a = this.around.aoi()!;
-    return [['Place', this.title], ['Centre latitude', a.lat.toFixed(6)], ['Centre longitude', a.lon.toFixed(6)], ['Hectares', this.around.hectares().toFixed(2)], ['Dates', this.single ? 'One date' : `${WAYS[this.way].name}, ${this.from} to ${this.to}`],
+    return [['Place', this.title], ['Centre latitude', a.lat.toFixed(6)], ['Centre longitude', a.lon.toFixed(6)], ['Hectares', this.around.hectares().toFixed(2)], ['Dates', `${WAYS[this.way].name}, ${this.from} to ${this.to}`],
       ...(this.gaps.length ? [['Months without a usable image', this.gaps.join(' ')] as [string, string]] : []), ...(this.skipped.length ? [['Dates that could not be read', this.skipped.join(' ')] as [string, string]] : []), ...(this.stopped ? [['Stopped early', `${this.frames.length} of ${this.asked} dates`] as [string, string]] : []),
       ...(this.wants.fire ? [['Possible active fire', FIRE_NOTE], ['Possibly burned', BURN_NOTE]] as [string, string][] : []), ['Sources', CREDITS], ['Note', CAUTION]];
   }
@@ -483,7 +527,7 @@ export class SeriesPanel {
     const byId = new Map(this.days.map((d) => [d.scene.id, d])), some = this.frames.map((x) => byId.get(x.day.id)!);
     return this.job('Reading the images again…', (say, stopped) => new Promise<void>((ok, no) => {
       const out: (Kept | Packed)[] = [], about: string[] = [], lost: string[] = [], text = new TextEncoder(), total = some.length * kinds.length;
-      this.work({ type: 'files', grid: this.grid!, days: some, kinds, formula: f?.text }, (m) => {
+      this.work({ type: 'files', grid: this.grid!, days: some, kinds, formula: f?.text, shape: this.around.shape() ?? undefined }, (m) => {
         if (stopped()) return ok();
         if (m.type === 'skipped') lost.push(m.date);
         if (m.type === 'file') {
@@ -504,44 +548,38 @@ export class SeriesPanel {
     }));
   }
 
-  /** The report on paper. The browser's own print window saves it as PDF. */
-  private print() {
-    return this.job('Making the report…', async (_, stopped): Promise<void> => {
-      await document.fonts.ready;
-      const days = this.frames.map((f) => f.day), some = pictured(days), byId = new Map(this.frames.map((f) => [f.day.id, f])), views: View[] = this.wants.fire ? ['photo', 'fire'] : ['photo'], chart = this.chart(), box = document.getElementById('print')!, rows: HTMLElement[] = [];
-      const draw = async (d: Day, view: View) => {
+  /** Pictures for paper, with marks. At most one page of them for each view. */
+  async pictures(): Promise<HTMLElement[]> {
+    const days = this.frames.map((f) => f.day), some = pictured(days), byId = new Map(this.frames.map((f) => [f.day.id, f])), rows: HTMLElement[] = [];
+    // The report itself holds the photos of one or two dates.
+    for (const view of [...(this.fixed ? [] : ['photo']), ...(this.wants.fire ? ['fire'] : [])] as View[]) {
+      const pics: HTMLElement[] = [];
+      for (const d of some) {
         const c = document.createElement('canvas'), look = { ...this.look(), view };
         if (some.length > 2) { c.width = c.height = 480; await paintPlace(c.getContext('2d')!, 480, byId.get(d.id)!, look); } else await paintFrame(c, byId.get(d.id)!, look);
-        return el<'figure'>('figure', {}, el('img', { src: c.toDataURL('image/jpeg', 0.88), alt: '' }), el('figcaption', {}, el('b', { textContent: shortDate(d.date) }), ` ${clearWords(d)}`));
-      };
-      for (const v of views) {
-        const pics: HTMLElement[] = [];
-        for (const d of some) { pics.push(await draw(d, v)); if (stopped()) return; }
-        rows.push(el('section', { className: 'loose' }, el('h2', { textContent: VIEWS[v] }), el('div', { className: some.length > 2 ? 'pictures' : 'figures' }, ...pics), ...(v === 'fire' ? [note(FIRE_LEGEND)] : []), ...(v === 'photo' && some.length < days.length ? [note(`${some.length} of ${days.length} dates are pictured. ${days.length - some.length} pictures were left out. The table lists all dates.`)] : [])));
+        pics.push(el<'figure'>('figure', {}, el('img', { src: c.toDataURL('image/jpeg', 0.88), alt: '' }), el('figcaption', {}, el('b', { textContent: shortDate(d.date) }), ` ${clearWords(d)}`)));
       }
-      chart?.querySelectorAll('.tip, .cross, .dot:not(.small)').forEach((n) => n.remove());
-      const sure = this.fires.filter((f) => f.sure), rest = this.fires.length - sure.length, size = (a: Fire[]) => a.reduce((s, f) => s + f.hectares, 0), a = this.around.aoi()!, big = [...sure].sort((p, q) => q.hectares - p.hectares).slice(0, 12);
-      const fire = this.wants.fire ? [el('section', {}, el('h2', { textContent: 'Fire and burned land' }), table([
-        ['Dates with possible active fire', `${days.filter((d) => sureFires(d).length).length} of ${days.length}`], ['Possible active fire, all dates added', `${sure.length} places, ${hectares(size(sure))}`], ['Uncertain hot places, not counted', String(rest)],
-        ...(days.length > 1 ? [['Possibly burned at least once', `${hectares(this.total)} of ${hectares(this.around.hectares())}`] as Line] : []),
-      ])), ...(big.length ? [el('section', {}, el('h2', { textContent: sure.length > big.length ? `The ${big.length} largest possible fires` : 'Possible active fires' }), table(big.map((f): Line => [shortDate(f.date), `${f.lat.toFixed(4)}, ${f.lon.toFixed(4)}`, hectares(f.hectares)]), ['Date', 'Position', 'Size']))] : [])] : [];
-      const warnings = [...(this.gaps.length ? [`No usable image in ${this.gaps.map(monthName).join(', ')}.`] : []), ...(this.way === 'monthly' && !this.single ? [WAYS.monthly.about.split('. ')[0] + '.'] : []), ...(this.stopped ? [`Reading was stopped after ${days.length} of ${this.asked} dates.`] : []), ...(this.skipped.length ? [`Could not be read: ${this.skipped.map(shortDate).join(', ')}.`] : [])];
-      box.replaceChildren(el('article', { className: 'summary' },
-        el('header', {}, el('h1', { textContent: this.around.name() || 'Monitoring report' }), el('p', { textContent: `${hectares(this.around.hectares())} · ${Math.abs(a.lat).toFixed(5)}° ${a.lat < 0 ? 'S' : 'N'}, ${Math.abs(a.lon).toFixed(5)}° ${a.lon < 0 ? 'W' : 'E'} · ${days.length > 1 ? `${longDate(days[0].date)} to ${longDate(days.at(-1)!.date)}, ${days.length} dates` : longDate(days[0].date)}` })),
-        ...warnings.map(warn), ...(this.wants.fire ? [note(FIRE_NOTE)] : []), ...rows, ...(this.wants.fire && this.marks ? [note('Red ring: possible active fire. Yellow: possibly burned since the last clear date.')] : []),
-        el('div', { className: 'numbers' }, ...(chart ? [el('section', {}, el('h2', { textContent: 'Vegetation over time' }), chart, note(SeriesPanel.CHART))] : []), ...fire),
-        el('section', { className: 'loose' }, el('h2', { textContent: 'All dates' }), this.table()),
-        el('div', { className: 'credits' }, ...(this.wants.fire && days.length > 1 ? [note(BURN_NOTE)] : []), note(CAUTION), note(CREDITS), note(`Made with GeoMata on ${longDate(today())}.`))));
-      box.dataset.for = 'series';
-      await Promise.all([...box.querySelectorAll('img')].map((i) => i.decode()));
-      const was = document.title;
-      document.title = this.file('report');
-      // Left on the page until the next print, as some phones open their print window late.
-      addEventListener('afterprint', () => { document.title = was; addEventListener('beforeprint', () => { if (box.dataset.for === 'series' && !this.printing) { box.replaceChildren(); delete box.dataset.for; } }, { once: true, capture: true }); }, { once: true });
-      this.printing = true;
-      print();
-      setTimeout(() => { this.printing = false; }, 1000);
-    });
+      rows.push(el('section', { className: 'loose' }, el('h2', { textContent: this.fixed ? VIEWS[view] : `${VIEWS[view]}, ${some.length} of ${days.length} dates` }), el('div', { className: some.length > 2 ? 'pictures' : 'figures' }, ...pics),
+        ...(view === 'fire' ? [note(FIRE_LEGEND)] : []), ...(view === 'photo' && some.length < days.length ? [note(`${days.length - some.length} pictures were left out. The table lists all dates.`)] : []),
+        ...(this.wants.fire && this.marks ? [note('Red ring: possible active fire. Yellow: possibly burned since the last clear date.')] : [])));
+    }
+    return rows;
   }
-  private printing = false;
+
+  /** The words and tables for paper. */
+  paper(): { warnings: string[]; numbers: HTMLElement[]; tables: HTMLElement[] } {
+    const days = this.frames.map((f) => f.day);
+    if (!days.length) return { warnings: this.fixed ? ['Fire and burned land could not be read.'] : [], numbers: [], tables: [] };
+    const chart = this.chart(), sure = this.fires.filter((f) => f.sure), rest = this.fires.length - sure.length, size = (a: Fire[]) => a.reduce((s, f) => s + f.hectares, 0), big = [...sure].sort((p, q) => q.hectares - p.hectares).slice(0, 12), many = days.length > 1;
+    chart?.querySelectorAll('.tip, .cross, .dot:not(.small)').forEach((n) => n.remove());
+    const fire = this.wants.fire ? [el('section', {}, el('h2', { textContent: 'Fire and burned land' }), table([
+      ...(many ? [['Dates with possible active fire', `${days.filter((d) => sureFires(d).length).length} of ${days.length}`] as Line] : []), [many ? 'Possible active fire, all dates added' : 'Possible active fire', `${sure.length} place${sure.length === 1 ? '' : 's'}, ${hectares(size(sure))}`], ['Uncertain hot places, not counted', String(rest)],
+      ...(many ? [['Possibly burned at least once', this.compared ? `${hectares(this.total)} of ${hectares(this.around.hectares())}` : 'cannot be told'] as Line] : []),
+    ]), note(FIRE_NOTE), note(many ? BURN_NOTE : ONE_DATE)), ...(big.length ? [el('section', {}, el('h2', { textContent: sure.length > big.length ? `The ${big.length} largest possible fires` : 'Possible active fires' }), table(big.map((f): Line => [shortDate(f.date), `${f.lat.toFixed(4)}, ${f.lon.toFixed(4)}`, hectares(f.hectares)]), ['Date', 'Position', 'Size']))] : [])] : [];
+    return {
+      warnings: [...(this.gaps.length ? [`No usable image in ${this.gaps.map(monthName).join(', ')}.`] : []), ...(this.way === 'monthly' && !this.fixed ? [WAYS.monthly.about.split('. ')[0] + '.'] : []), ...(this.stopped ? [`Reading was stopped after ${days.length} of ${this.asked} dates.`] : []), ...(this.skipped.length ? [`Could not be read: ${this.skipped.map(shortDate).join(', ')}.`] : [])],
+      numbers: [...fire, ...(chart ? [el('section', {}, el('h2', { textContent: 'Vegetation on these dates' }), chart, note(SeriesPanel.CHART))] : [])],
+      tables: this.fixed ? [] : [el('section', { className: 'loose' }, el('h2', { textContent: 'All dates' }), this.table())],
+    };
+  }
 }

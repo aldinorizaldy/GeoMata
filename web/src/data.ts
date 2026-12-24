@@ -7,6 +7,7 @@ import { FIRE_LEGEND, FIRE_VIEW, paintFire } from './lib/fire';
 import { rangeOf, runFormula, titleOf, type Formula, type FormulaBand } from './lib/formula';
 import { ndviChange } from './lib/change';
 import { WATER, maskFrom, readBand, readClasses, withSnow, type SceneMeta } from './lib/scenes';
+import { maskOn, type Shape } from './lib/shape';
 import { openWater, sampleOn } from './lib/surface';
 import { readTerrain, type Terrain } from './lib/terrain';
 import type { LayerId } from './link';
@@ -50,6 +51,8 @@ export class SiteData {
   then?: Shot;
   /** True from the moment a comparison is asked for. */
   comparing = false;
+  /** Only what lies inside this boundary counts. Null for the whole square. */
+  shape: Shape | null = null;
   terrain?: Terrain;
   years: number[] = [];
   readonly cover = new Map<number, Uint8Array>();
@@ -69,9 +72,11 @@ export class SiteData {
   changedMap() { this.onData(); }
 
   /** Forgets the image, and the ground data too when the site moved. */
-  begin(grid?: Grid, load = { terrain: true, cover: true }) {
+  begin(grid?: Grid, load = { terrain: true, cover: true }, shape: Shape | null = null) {
     this.now = undefined;
+    if (shape !== this.shape) { this.shape = shape; this.masks.clear(); }
     if (!grid || !same(this.grid, grid)) {
+      this.masks.clear();
       this.grid = grid;
       this.then = undefined;
       this.terrain = undefined; this.years = []; this.year = 0; this.cover.clear(); this.failed.clear();
@@ -79,6 +84,18 @@ export class SiteData {
       if (grid && load.cover) void this.loadCover(grid);
     }
     this.onData();
+  }
+
+  private masks = new Map<number, Uint8Array | null>();
+  /** 1 inside the boundary, on the grid of the images or of the ground data. */
+  inside(g: Grid): Uint8Array | null {
+    if (!this.masks.has(g.res)) this.masks.set(g.res, maskOn(this.shape, g));
+    return this.masks.get(g.res)!;
+  }
+  /** The same values, unknown outside the boundary. */
+  only(values: ArrayLike<number>, g = this.grid!): ArrayLike<number> {
+    const on = this.inside(g);
+    return on ? Float32Array.from(values, (v, i) => (on[i] ? v : NaN)) : values;
   }
 
   setPhoto(photo: Photo) {
@@ -159,9 +176,9 @@ export class SiteData {
   /** The two ends of the colours: those of the map, or else fitted to the box. */
   ownEnds(): [number, number] {
     if (this.own?.ends) return this.own.ends;
-    const all = [this.now, this.then].flatMap((s) => Array.from((s && this.custom(s)) ?? []));
+    const of = (s?: Shot) => { const v = s && this.custom(s); return v ? this.only(v) : []; }, all = [this.now, this.then].flatMap((s) => Array.from(of(s)));
     // As on the map, water does not set the colours of plant maps.
-    const land = this.own && titleOf(this.own.formula).plants ? [this.now, this.then].flatMap((s) => Array.from((s && this.custom(s)) ?? [], (v, i) => (s!.photo.classes[i] === WATER ? NaN : v))) : all;
+    const land = this.own && titleOf(this.own.formula).plants ? [this.now, this.then].flatMap((s) => Array.from(of(s), (v, i) => (s!.photo.classes[i] === WATER ? NaN : v))) : all;
     return rangeOf(land) ?? rangeOf(all) ?? [0, 1];
   }
 
@@ -251,7 +268,7 @@ export class SiteData {
   }
 
   private heights(): ix.Ramp {
-    const s = ix.stats(this.terrain!.elevation), lo = s?.min ?? 0;
+    const s = ix.stats(this.only(this.terrain!.elevation, this.terrain!.grid)), lo = s?.min ?? 0;
     return { ...ix.RAMPS.elevation, min: lo, max: Math.max(s?.max ?? 1, lo + 10) };
   }
 
@@ -309,7 +326,7 @@ export class SiteData {
 
   /** What the colours of a loaded layer mean. */
   key(id: LayerId): { classes?: LcClass[]; ramp?: ix.Ramp; marks?: string[]; help: string } {
-    if (id === 'cover') { const seen = classShares(this.cover.get(this.year)!); return { classes: CLASSES.filter((c) => seen.has(c.id)), help: '' }; }
+    if (id === 'cover') { const seen = classShares(this.only(this.cover.get(this.year)!)); return { classes: CLASSES.filter((c) => seen.has(c.id)), help: '' }; }
     if (id === 'custom') {
       const [min, max] = this.ownEnds(), { formula } = this.own!, t = titleOf(formula);
       return { ramp: { ...ix.RAMPS.custom, min, max }, marks: [min, (min + max) / 2, max].map((v) => String(+v.toPrecision(3))), help: `${t.what ? `${t.what} ` : ''}Formula: ${formula.text}. Gaps are cloud, shadow or no data.` };

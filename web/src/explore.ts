@@ -21,7 +21,8 @@ import { bindCustom } from './custom';
 import { detailOf, readFormula, titleOf, type Formula } from './lib/formula';
 import { coarseRes, Engine, MIN_ZOOM, Satellite } from './satellite';
 import { bindSearch } from './search';
-import { keepSheet } from './room';
+import { keepSheet, roomBeside } from './room';
+import type { FullHooks } from './full';
 import type { MapLayer } from './tiles.worker';
 
 interface Place {
@@ -183,7 +184,7 @@ async function draw() {
     settle();
     legend();
     // The first view has set the colours, which the report and the link use too.
-    if (l === 'custom') { area?.sync(); remember(); }
+    if (l === 'custom') { syncReport(); remember(); }
     if (map.getZoom() >= MIN_ZOOM) say('Loading…', true);
   } catch (e) { if (!stop.signal.aborted) { console.warn(e); legend('This map could not be loaded. Try again.'); } }
 }
@@ -199,7 +200,7 @@ function legend(text = '') {
     const pick = document.createElement('select');
     pick.setAttribute('aria-label', 'Land cover year');
     pick.append(...[...years].reverse().map((y) => new Option(String(y), String(y), false, y === year)));
-    pick.onchange = () => { year = Number(pick.value); begin('New map'); void draw(); area?.sync(); remember(); };
+    pick.onchange = () => { year = Number(pick.value); begin('New map'); void draw(); syncReport(); remember(); };
     box.replaceChildren(pick, el('ul', {}, ...CLASSES.filter((c) => base.seen.has(c.id)).map((c) => el('li', {}, swatch(c.color), c.name))));
     return;
   }
@@ -327,6 +328,16 @@ function notice(text = '', button = '', act = () => {}) {
   b.hidden = !button; b.textContent = button; b.onclick = act;
 }
 
+/** What the report needs to know, for a box as for a plot. */
+const reportHooks: FullHooks = {
+  showing: () => ({ day: now.day, asked: now.asked, then: then?.day || undefined, layer, year, own: formula && { formula, ends: range, above } }),
+  above: (v) => { above = v; remember(); },
+  link: () => linkNow(),
+  go: (lng, lat) => { map.easeTo({ center: [lng, lat], zoom: Math.max(14, map.getZoom()), padding: roomBeside($($('plots').hidden ? 'area' : 'plots')) }); },
+};
+/** The report follows the map that is on show. */
+const syncReport = () => { area?.sync(); plots?.sync(); };
+
 /** The report box. Its code loads when first asked for. */
 let area: Area | undefined;
 async function report(at?: Aoi, make = false) {
@@ -335,11 +346,9 @@ async function report(at?: Aoi, make = false) {
   if (!area) {
     const { Area: Made } = await import('./area');
     area ??= new Made(map, {
-      showing: () => ({ day: now.day, asked: now.asked, then: then?.day || undefined, layer, year, own: formula && { formula, ends: range, above } }),
-      above: (v) => { above = v; remember(); },
+      ...reportHooks,
       found: (d, clear, hazy) => { const { lon, lat } = middle(); now = { ...now, day: d, clear, hazy }; base.place(d, lon, lat); drawDate(); },
       moved: () => { remember(); if (!area?.aoi) checkSoon(); },
-      link: linkNow,
       compare: askSecond,
     });
   }
@@ -402,25 +411,25 @@ async function myPlots(): Promise<Plots> {
   if (plots) return plots;
   const made = plots = new Made(map, {
     opening: () => { hideIntro(); notice(); menu(); toggleCustom(false); area?.close(); finder?.close(); closeHub(); },
-    spot: (lng, lat, padding) => { map.easeTo({ center: [lng, lat], zoom: Math.max(14, map.getZoom()), padding }); },
-    formula: () => formula,
+    ...reportHooks,
     show: ([w, s, e, n], padding, images) => {
-      const same = !!images && now.day === images.now.date && then?.day === images.before.date;
+      const same = !!images && now.day === images.now.date && (then?.day ?? '') === (images.before?.date ?? '');
       const from = middle(), far = Math.hypot(((w + e) / 2 - from.lon) * Math.cos((s * Math.PI) / 180), (n + s) / 2 - from.lat) > 0.3;
       const still = (!images && !far) || same ? !matchMedia('(prefers-reduced-motion: reduce)').matches : false;
       map.fitBounds([[w, s], [e, n]], { padding, maxZoom: 16, duration: still ? 500 : 0 });
       // The dates on show belong to another place, and may not have an image here.
       if (!images && far && map.getZoom() >= MIN_ZOOM) { begin('Opening'); void openHere({ ...middle(), zoom: map.getZoom(), near: today() }); }
-      if (!images || same || images.now.date === images.before.date) return;
+      if (!images || same || images.now.date === images.before?.date) return;
       search?.abort(); searching = false;
       begin('Opening');
       // The slider goes to the middle of the plot, not under the panel.
       split = (padding.left + map.getContainer().clientWidth - padding.right) / 2 / map.getContainer().clientWidth;
       if (onGround() || layer === 'change') layer = 'photo';
-      setDay('then', exactly(images.before.date), images.before.platform);
+      const { before } = images;
+      if (before) setDay('then', exactly(before.date), before.platform); else if (then) { then = null; closeOver(); placeSlider(); }
       editing = 'now';
       setDay('now', { ...exactly(images.now.date), hazy: images.now.hazy }, images.now.platform);
-      then!.hazy = images.before.hazy;
+      if (before) then!.hazy = before.hazy;
       shown();
     },
   });
@@ -461,7 +470,7 @@ function drawDate() {
   $('date-label').textContent = s.mode === 'exact' ? 'Day' : 'Closest to';
   $<HTMLInputElement>('date').value = s.asked;
   $('month').hidden = s.mode !== 'exact';
-  area?.sync();
+  syncReport();
   finder?.sync([now.day, then?.day ?? '']);
   if (!$('hub').hidden) drawHub();
   remember();

@@ -4,12 +4,12 @@ import { swatch } from './data';
 import { $, el, note } from './dom';
 import { EXAMPLE_PLOTS } from './exampleplots';
 import { font, scaleBar } from './figure';
+import { fullReport, type Full, type FullHooks, type Land } from './full';
 import { hectares, longDate, percent, shortDate } from './format';
 import { differentSeasons, yearsBefore } from './lib/change';
 import { fileName } from './lib/csv';
 import { tileAt, toUtm, type MgrsTile } from './lib/grid';
 import { classOf } from './lib/landcover';
-import type { Formula } from './lib/formula';
 import { cleanName, FileProblem, MOST_PLOTS, namesFrom, readPlots, type Found, type Values } from './lib/plotfile';
 import { EVIDENCE, LOSS_NOTE, PLOT_CREDITS, plotsCsv, plotsGeoJson } from './lib/plotout';
 import { blockOf, groupsOf, megabytesFor, SMALL_PLOT, squareOf, VERDICTS, verdictOf, type Result, type Shown, type Verdict } from './lib/plots';
@@ -20,7 +20,7 @@ import { MARKS, PlotMap, type Mark } from './plotmap';
 import { clearSaved } from './lib/saved';
 import { forgetPlots, keepPlots, keptPlots } from './plotstore';
 import type { Dates, Pictures, Report, Task } from './plots.worker';
-import { block, table, warn, type Line } from './report';
+import { block, lossBlock, table, warn, type Line } from './report';
 import { keepSheet, roomBeside } from './room';
 import { SeriesPanel } from './series';
 
@@ -34,14 +34,11 @@ interface Plot {
   asked?: string;
 }
 
-interface Hooks {
+interface Hooks extends FullHooks {
   /** Brings a place into view, and with two images opens them side by side. */
-  show(b: Bounds, room: ReturnType<typeof roomBeside>, images?: { now: Shown; before: Shown }): void;
+  show(b: Bounds, room: ReturnType<typeof roomBeside>, images?: { now: Shown; before?: Shown }): void;
   /** The panel opened, so others have to make room. */
   opening(): void;
-  /** Shows one spot, such as a possible fire. */
-  spot(lon: number, lat: number, room: ReturnType<typeof roomBeside>): void;
-  formula(): Formula | null;
 }
 
 /** How many dates one plot is looked at. */
@@ -72,7 +69,12 @@ export class Plots {
   private run = { total: 0, done: 0, bytes: 0, step: '' };
   private remember = false;
   private ways: Ways = 'two';
-  private series: Record<'one' | 'several', SeriesPanel>;
+  private series: SeriesPanel;
+  private full: Full;
+  /** What the report on show is about, so that drawing the page again does not start it anew. */
+  private reported = '';
+  private single = { date: today(), exact: false };
+  private end = $('plots-end');
   private pick = el('input', { type: 'file', multiple: true, accept: '.kml,.kmz,.geojson,.json,.zip,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,application/geo+json,application/zip', className: 'sr', tabIndex: -1, ariaHidden: 'true' });
 
   constructor(map: GlMap, private hooks: Hooks) {
@@ -80,11 +82,12 @@ export class Plots {
     keepSheet(panel);
     this.lines = new PlotMap(map, () => roomBeside(panel));
     this.lines.onCorners = () => this.drawSoFar();
-    const opened = () => (typeof this.view === 'number' ? this.plots.find((p) => p.id === this.view) : undefined), around = {
-      aoi: () => { const p = opened(); return p?.shape && measurable(p) ? squareOf(boundsOf(p.shape.flat())) : null; }, shape: () => opened()?.shape ?? null, name: () => opened()?.name ?? '', formula: () => hooks.formula(), hectares: () => opened()?.hectares ?? 0,
-      go: (lon: number, lat: number) => hooks.spot(lon, lat, roomBeside(panel)),
-    };
-    this.series = { one: new SeriesPanel(around, true), several: new SeriesPanel(around) };
+    const opened = () => this.plots.find((p) => p.id === this.view);
+    this.full = fullReport(hooks);
+    this.series = new SeriesPanel({
+      aoi: () => { const p = opened(); return p?.shape && measurable(p) ? squareOf(boundsOf(p.shape.flat())) : null; }, shape: () => opened()?.shape ?? null, name: () => opened()?.name ?? '', formula: () => hooks.showing().own?.formula ?? null, hectares: () => opened()?.hectares ?? 0,
+      go: hooks.go, changed: (s) => { const p = opened(); if (p && s.done) void this.full.several(this.landOf(p), s); else if (this.ways === 'several') this.full.reset(); },
+    });
     $('plots-close').onclick = () => this.close();
     this.pick.onchange = () => { const f = [...this.pick.files ?? []]; this.pick.value = ''; void this.add(f); };
     panel.append(this.pick);
@@ -93,6 +96,11 @@ export class Plots {
   }
 
   get any() { return this.plots.length > 0; }
+
+  /** The map shows something else. */
+  sync() { if (!$('plots').hidden) this.full.follow(); }
+
+  private landOf = (p: Plot): Land => ({ aoi: squareOf(boundsOf(p.shape!.flat())), shape: p.shape, hectares: p.hectares, get name() { return p.name; } });
 
   /** Plots kept from an earlier visit. */
   async restore() {
@@ -112,6 +120,7 @@ export class Plots {
     this.hooks.opening();
     $('plots').hidden = false;
     document.body.classList.add('reporting', 'plotting');
+    this.full.into($('plots-report'));
     this.render();
     $('plots-title').focus();
   }
@@ -294,8 +303,9 @@ export class Plots {
 
   private remove(p: Plot) {
     if (!confirm(`Delete "${p.name}"?`)) return;
+    this.view = 'list'; this.clearSeries();
     this.plots = this.plots.filter((q) => q !== p);
-    this.view = 'list'; this.clearSeries(); this.notes = [{ text: `${p.name} was deleted.` }];
+    this.notes = [{ text: `${p.name} was deleted.` }];
     this.changed();
     $('plots-title').focus();
   }
@@ -366,10 +376,11 @@ export class Plots {
     const p = typeof this.view === 'number' ? this.plots.find((q) => q.id === this.view) : undefined;
     if (typeof this.view === 'number' && !p) this.view = 'list';
     // Results come in while someone may be typing or tabbing, so the place is kept.
-    const active = document.activeElement as HTMLElement | null, key = active?.dataset.key, top = $('plots').scrollTop, inside = !!active && this.body.contains(active);
-    if (active && this.body.contains(active) && active.matches('input[type=date], #plot-name, #draw-name')) { this.progress(); if (this.worker || this.view === 'draw') return; }
+    const active = document.activeElement as HTMLElement | null, key = active?.dataset.key, top = $('plots').scrollTop, inside = !!active && (this.body.contains(active) || this.end.contains(active));
+    if (active && (this.body.contains(active) || this.end.contains(active)) && active.matches('input[type=date], #plot-name, #draw-name')) { this.progress(); if (this.worker || this.view === 'draw') return; }
     $('plots-title').textContent = p ? p.name : this.view === 'draw' ? 'Draw a plot' : 'My plots';
     this.body.replaceChildren(...(p ? this.onePlot(p) : this.view === 'draw' ? this.drawing() : this.list()));
+    this.end.replaceChildren(...(p ? this.owning(p) : []));
     $('plots').scrollTop = top;
     // The button that was used may be gone, and then the keyboard would start again at the top of the page.
     if (inside) (key ? this.body.querySelector<HTMLElement>(`[data-key="${key}"]:not(:disabled)`) ?? $('plots-title') : $('plots-title')).focus({ preventScroll: true });
@@ -504,22 +515,43 @@ export class Plots {
 
   private onePlot(p: Plot): Node[] {
     const back = button('‹ All plots', () => { this.view = 'list'; this.clearSeries(); this.render(); this.body.querySelector<HTMLElement>(`[data-key="plot-${p.id}"]`)?.focus(); }, 'back');
+    const out: Node[] = [back, el('p', { className: 'facts' }, ...(measurable(p) ? [el('b', { textContent: hectares(p.hectares) }), ' '] : []), ...(this.ways === 'two' || !measurable(p) ? [this.badge(p)] : []))];
+    if (measurable(p)) out.push(el('div', { className: 'three', role: 'group', ariaLabel: 'How many dates' }, ...(Object.keys(WAYS) as Ways[]).map((w) => { const b = button(WAYS[w], () => { if (this.ways !== w) this.clearSeries(); this.ways = w; this.render(); }); b.setAttribute('aria-pressed', String(w === this.ways)); b.dataset.key = `ways-${w}`; return b; })));
+    if (measurable(p) && this.ways === 'several') return [...out, this.series.box];
+    if (measurable(p) && this.ways === 'one') return [...out, this.oneDate(p)];
+    out.push(...this.about(p), el('div', { className: 'quick' }, ...this.numbers(p)));
+    if (p.state === 'failed' || (measurable(p) && p.state === 'new' && !this.worker)) out.push(...(p.state === 'new' ? [note('Finds and compares the clearest images near the two dates of your list, then makes the full report.')] : []), button(p.state === 'failed' ? 'Try again' : 'Check this plot', () => this.check([p]), 'main'));
+    if (p.result) {
+      out.push(note(EVIDENCE));
+      const key = `${p.id} ${p.result.before.id} ${p.result.now.id}`;
+      if (this.reported !== key) { this.reported = key; const { now, before } = p.result; void this.full.images(this.landOf(p), [now, ...(before.id === now.id ? [] : [before])]); this.map(p, { now, before }); }
+    } else if (this.reported) { this.reported = ''; this.full.reset(); }
+    return out;
+  }
+
+  /** The date of a report about one date. */
+  private oneDate(p: Plot): Node {
+    const v = this.single, input = el('input', { type: 'date', value: v.date, min: FIRST_DAY, max: today() }), go = button('Make the report', () => {
+      if (!isDay(input.value)) return;
+      v.date = input.value;
+      void this.full.find(this.landOf(p), [{ date: v.date, exact: v.exact }], ([l]) => this.map(p, { now: { date: l.scene.date, id: l.scene.id, platform: l.scene.platform, hazy: l.hazy, sure: l.sure } }));
+    }, 'main'), only = el('input', { type: 'checkbox', checked: v.exact, onchange: () => { v.exact = only.checked; } });
+    input.oninput = () => { go.disabled = !isDay(input.value); };
+    return el('section', { className: 'checker' }, el('label', { className: 'field' }, 'Date', input), el('label', { className: 'choice' }, only, el('span', { textContent: 'Only this exact day' })), note('Without the tick, the clearest image near the date is used.'), go);
+  }
+
+  /** Shows the plot on the map with the images of its report. */
+  private map(p: Plot, images: { now: Shown; before?: Shown }) { const b = this.boundsFor(p); if (b) this.hooks.show(b, roomBeside($('plots')), images); }
+
+  private owning(p: Plot): Node[] {
     const name = el('input', { id: 'plot-name', type: 'text', maxLength: 80, value: p.name, enterKeyHint: 'done' });
     name.setAttribute('autocomplete', 'off');
     name.onchange = () => { this.rename(p, name.value); name.value = p.name; $('plots-title').textContent = p.name; };
     name.onkeydown = (e) => { if (e.key === 'Enter') name.blur(); };
-    const out: Node[] = [back, el('p', { className: 'facts' }, ...(measurable(p) ? [el('b', { textContent: hectares(p.hectares) }), ' '] : []), ...(this.ways === 'two' || !measurable(p) ? [this.badge(p)] : []))];
-    if (measurable(p)) out.push(el('div', { className: 'three', role: 'group', ariaLabel: 'How many dates' }, ...(Object.keys(WAYS) as Ways[]).map((w) => { const b = button(WAYS[w], () => { if (this.ways !== w) this.clearSeries(); this.ways = w; this.render(); }); b.setAttribute('aria-pressed', String(w === this.ways)); b.dataset.key = `ways-${w}`; return b; })));
-    if (measurable(p) && this.ways !== 'two') return [...out, this.series[this.ways].box, ...this.owning(p, name)];
-    out.push(...this.about(p), ...this.numbers(p));
-    if (p.state === 'failed' || (measurable(p) && p.state === 'new' && !this.worker)) out.push(button(p.state === 'failed' ? 'Try again' : 'Check this plot', () => this.check([p]), 'main'));
-    if (p.result) out.push(el('div', { className: 'buttons' }, button('PDF of this plot', () => void this.print([p]))));
-    return [...out, ...this.owning(p, name), ...(p.result ? [note(EVIDENCE)] : [])];
+    return [el('label', { className: 'field', htmlFor: 'plot-name' }, 'Name', name), el('div', { className: 'buttons' }, button('Delete this plot', () => this.remove(p)))];
   }
-
-  private owning = (p: Plot, name: HTMLElement): Node[] => [el('label', { className: 'field', htmlFor: 'plot-name' }, 'Name', name), el('div', { className: 'buttons' }, button('Delete this plot', () => this.remove(p)))];
   /** Only one plot at a time holds many dates. */
-  private clearSeries() { this.series.one.reset(); this.series.several.reset(); }
+  private clearSeries() { this.series.reset(); this.full.reset(); this.reported = ''; }
 
   /** The reason for the result, and what to be careful about. */
   private about(p: Plot): Node[] {
@@ -541,12 +573,7 @@ export class Plots {
       ['Less green (NDVI down over 0.2)', known(hectares(r.less.ha)), seen ? percent(r.less.share) : ''], ['Greener (NDVI up over 0.2)', known(hectares(r.more.ha)), seen ? percent(r.more.share) : ''],
       ['Hidden by cloud on either date', '', percent(r.hidden)], ...(r.snow > 0.005 ? [['Under snow', '', percent(r.snow)] as Line] : []),
     ])));
-    const loss = r.loss;
-    out.push(loss ? block('Tree loss', table([
-      [el('b', { textContent: `${FIRST_COUNTED} to ${LAST_LOSS}` }), hectares(recentLoss(loss))],
-      ...Array.from({ length: LAST_LOSS - FIRST_COUNTED + 1 }, (_, i): Line => [String(LAST_LOSS - i), hectares(loss[LAST_LOSS - i - 2001])]),
-      [`2001 to ${FIRST_COUNTED - 1}`, hectares(loss.slice(0, FIRST_COUNTED - 2001).reduce((s, v) => s + v, 0))],
-    ]), note(LOSS_NOTE)) : block('Tree loss', note('Tree loss could not be loaded.')));
+    out.push(lossBlock(r.loss));
     const c = r.cover;
     out.push(c ? block('Land cover', table([...c.rows].sort((a, b) => b.last - a.last).map((x): Line => { const k = classOf(x.id)!; return [el('span', {}, swatch(k.color), k.name), hectares(x.first), hectares(x.last)]; }), ['Class', String(c.years[0]), String(c.years[1])]), note('A yearly map made by a computer model. Oil palm can count as trees or crops.')) : block('Land cover', note('Land cover could not be loaded.')));
     if (r.slope) out.push(block('Slope', table([['Average', `${r.slope.mean.toFixed(1)}°`], ['Steeper than 15°', hectares(r.slope.steep)]])));

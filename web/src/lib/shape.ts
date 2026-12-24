@@ -1,4 +1,5 @@
 /** Plot boundaries: their hectares, their mistakes, and the pixels inside them. No I/O. */
+import { toUtm, type Grid } from './grid';
 
 export type Pt = [lon: number, lat: number];
 /** One or more parts. Each part is an outer ring followed by its holes, and every ring ends where it starts. */
@@ -162,3 +163,14 @@ export function pick(values: ArrayLike<number>, width: number, { x, y, w, h, on,
   for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) if (on[r * w + c]) out[n++] = values[(y + r) * width + x + c];
   return out;
 }
+
+/** 1 for every pixel of a grid whose middle is inside a shape. Null without a shape, when all of them count. */
+export function maskOn(shape: Shape | null | undefined, g: Grid): Uint8Array | null {
+  if (!shape) return null;
+  const c = cellsIn(shape, ([lon, lat]) => { const [x, y] = toUtm(g.zone, g.south, lon, lat); return [(x - g.x0) / g.res, (g.y1 - y) / g.res]; }, g.w, g.h), on = new Uint8Array(g.w * g.h);
+  for (let r = 0; r < c.h; r++) on.set(c.on.subarray(r * c.w, (r + 1) * c.w), (c.y + r) * g.w + c.x);
+  return on;
+}
+
+/** Overwrites what lies outside. */
+export const cutOff = <T extends { [i: number]: number; length: number }>(values: T, on: Uint8Array | null, empty: number): T => { if (on) for (let i = 0; i < values.length; i++) if (!on[i]) values[i] = empty; return values; };

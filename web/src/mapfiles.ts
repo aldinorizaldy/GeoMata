@@ -8,7 +8,8 @@ import { asWhole, classNames, epsgOf, NO_DATA, tiffSize, withoutGaps, writeTiff,
 import { withRes } from './lib/grid';
 import { masked, normDiff } from './lib/indices';
 import { CLASSES } from './lib/landcover';
-import { CAUTION, GAPS, KINDS, SENTINEL, type Kind } from './lib/mapkinds';
+import { cutOff } from './lib/shape';
+import { CAUTION, GAPS, KINDS, OUTSIDE, SENTINEL, type Kind } from './lib/mapkinds';
 import { TERRAIN_RES } from './lib/terrain';
 import { zip, type Packed } from './lib/zip';
 import type { LayerId } from './link';
@@ -108,8 +109,10 @@ export class MapFiles {
         const title = k.id === 'custom' ? titleOf(data.own!.formula) : { name: k.name, short: k.id, what: '' };
         say(`Making file ${about.length + 1} of ${total}…`);
         await breathe();
-        const name = `${fileName(this.around.name(), when, title.short)}.tif`, t = make();
-        const words = `${title.name.replace(/ \(\d bands\)/, '')}${when ? `, ${when}` : ''}. ${k.id === 'custom' ? `Formula: ${data.own!.formula.text}, with reflectance from 0 to 1. ${detailOf(data.own!.formula.bands)}`.trim() : k.about}${k.bytes === 4 && k.id !== 'elevation' && k.id !== 'slope' ? ` ${GAPS}` : ''}${k.id === 'change' ? ' So are snow, and water on both dates.' : ''}${scene ? ` Image ${scene}.` : ''}`;
+        const name = `${fileName(this.around.name(), when, title.short)}.tif`, t = make(), on = data.inside(t.grid);
+        // The files hold the same land as the numbers. The report keeps its own values.
+        if (on) t.bands = t.bands.map((b) => cutOff(b.slice(), on, t.empty));
+        const words = `${title.name.replace(/ \(\d bands\)/, '')}${when ? `, ${when}` : ''}. ${k.id === 'custom' ? `Formula: ${data.own!.formula.text}, with reflectance from 0 to 1. ${detailOf(data.own!.formula.bands)}`.trim() : k.about}${k.bytes === 4 && k.id !== 'elevation' && k.id !== 'slope' ? ` ${GAPS}` : ''}${k.id === 'change' ? ' So are snow, and water on both dates.' : ''}${on ? ` ${OUTSIDE}` : ''}${scene ? ` Image ${scene}.` : ''}`;
         about.push(`${name}\n  ${words}\n  EPSG:${epsgOf(t.grid)}, ${t.grid.res} m pixels, ${t.grid.w} x ${t.grid.h}, ${percent(shareOfGaps(t))} no data`);
         files.push({ name, data: writeTiff({ ...t, about: words, rights: rightsOf(k.id) }) });
         if (k.id === 'cover') files.push({ name: `${name}.aux.xml`, data: text.encode(classNames(new Map(CLASSES.map((c) => [c.id, c.name])))) });
@@ -175,7 +178,7 @@ export class MapFiles {
         this.look();
       });
       data.setOwn(from.own);
-      data.begin(grid, { terrain: true, cover: kinds.includes('cover') });
+      data.begin(grid, { terrain: true, cover: kinds.includes('cover') }, from.shape);
       if (images) {
         data.comparing = !!from.then;
         const [now, then] = await Promise.all([from.now!, ...(from.then ? [from.then] : [])].map((s) => readPhoto(s.photo.scene, s.photo.hazy, grid)));

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { blocksOf, firesCsv, firesGeoJson, megabytesPerDate, monthsBack, monthsIn, pictured, qualityOf, seriesCsv, visibleShare, type Day, type Fire } from '../src/lib/series';
 import { crc32, zip } from '../src/lib/zip';
 
-const day = (date: string, more: Partial<Day> = {}): Day => ({ id: `S2A_49MHT_${date.replaceAll('-', '')}_0_L2A`, date, clear: 1, visible: 1, haze: 0, hazy: false, sure: true, quality: 'clear', ndvi: null, fires: null, burned: null, total: 0, ...more });
+const day = (date: string, more: Partial<Day> = {}): Day => ({ id: `S2A_49MHT_${date.replaceAll('-', '')}_0_L2A`, date, clear: 1, visible: 1, haze: 0, hazy: false, sure: true, quality: 'clear', ndvi: null, cover: null, fires: null, burned: null, total: 0, ...more });
 const fire: Fire = { lat: -2.2341234, lon: 114.3828, hectares: 2.32, pixels: 58, date: '2026-08-12', sure: true, doubt: '' };
 
 describe('dates of a series', () => {
@@ -58,9 +58,12 @@ describe('size of a series', () => {
 
 describe('files of a series', () => {
   it('writes one line per date, and leaves unknown numbers empty', () => {
-    const [head, a, b] = seriesCsv([day('2026-08-07', { ndvi: { mean: 0.61234, p10: 0.5, p90: 0.7 } }), day('2026-08-12', { fires: [fire, { ...fire, sure: false }], burned: 305.52, total: 305.52 })], [['Note', 'x']]).replace('\ufeff', '').split('\r\n').map((l) => l.split(','));
+    const [head, a, b] = seriesCsv([day('2026-08-07', { ndvi: { mean: 0.61234, p10: 0.5, p90: 0.7 }, cover: { green: 12.345, water: 0, snow: 0 } }), day('2026-08-12', { fires: [fire, { ...fire, sure: false }], burned: 305.52, total: 305.52 })], [['Note', 'x']]).replace('\ufeff', '').split('\r\n').map((l) => l.split(','));
     const at = (row: string[], k: string) => row[head.indexOf(k)];
     expect(at(a, 'average_ndvi')).toBe('0.6123');
+    expect(at(a, 'green_vegetation_ha')).toBe('12.35');
+    expect(at(a, 'open_water_ha')).toBe('0');
+    expect(at(b, 'open_water_ha')).toBe('');
     expect(at(a, 'possible_active_fires')).toBe('');
     expect(at(b, 'possible_active_fires')).toBe('1');
     expect(at(b, 'uncertain_hot_places')).toBe('1');

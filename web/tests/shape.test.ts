@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { EXAMPLE_PLOTS } from '../src/exampleplots';
-import { cellArea, cellsIn, crossingIn, hectaresOf, holds, mistakeIn, pick, pointIn, type Pt, type Shape } from '../src/lib/shape';
+import { cellArea, cellsIn, crossingIn, cutOff, hectaresOf, holds, maskOn, mistakeIn, pick, pointIn, type Pt, type Shape } from '../src/lib/shape';
+import { corners, makeGrid, tileAt } from '../src/lib/grid';
+import { trendGrid } from '../src/lib/trend';
 
 const box = (x: number, y: number, w: number, h = w): Pt[] => [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]];
 /** Geodesic areas from GDAL (OGR GeodesicArea, WGS 84). */
@@ -61,5 +63,25 @@ describe('pixels of a plot', () => {
   it('give the values of the right pixels', () => {
     const values = Array.from({ length: 20 }, (_, i) => i);
     expect([...pick(values, 5, cellsIn([[box(1, 1, 2)]], same, 5, 4))]).toEqual([6, 7, 11, 12]);
+  });
+});
+
+describe('pixels inside a boundary', () => {
+  const g = makeGrid({ lon: 102.05, lat: 0.79, size: 2000 }, tileAt(102.05, 0.79), 10), ring = corners(g), half: Shape = [[[ring[0], [(ring[0][0] + ring[1][0]) / 2, (ring[0][1] + ring[1][1]) / 2], [(ring[2][0] + ring[3][0]) / 2, (ring[2][1] + ring[3][1]) / 2], ring[3], ring[0]]]];
+  it('counts them all without a boundary, and half of them in half of the square', () => {
+    expect(maskOn(null, g)).toBeNull();
+    const on = maskOn(half, g)!;
+    expect(on.length).toBe(40_000);
+    expect(Math.abs(on.reduce((n, v) => n + v, 0) - 20_000)).toBeLessThan(250);
+    expect([on[0], on[199]]).toEqual([1, 0]);
+  });
+  it('gives the same hectares as the boundary itself', () => expect(Math.abs((maskOn(half, g)!.reduce((n, v) => n + v, 0) * 100) / 10_000 - hectaresOf(half)) / hectaresOf(half)).toBeLessThan(0.02));
+  it('empties what lies outside', () => { expect([...cutOff(Float32Array.of(1, 2, 3), Uint8Array.of(0, 1, 0), -9999)]).toEqual([-9999, 2, -9999]); expect([...cutOff([1, 2], null, 0)]).toEqual([1, 2]); });
+  it('measures small plots with finer pixels', () => {
+    expect(trendGrid(g).grid.res).toBe(80);
+    expect(trendGrid(g).on).toBeNull();
+    expect(trendGrid(g, half).grid.res).toBe(80);
+    expect(trendGrid(g, [[box(102.049, 0.789, 0.001)]]).grid.res).toBe(10);
+    expect(trendGrid(g, [[box(102.048, 0.788, 0.004)]]).grid.res).toBe(40);
   });
 });

@@ -85,8 +85,18 @@ run as code. When it does not work, the photo opens and the formula box says wha
 
 ## The report
 
-- `src/area.ts` is the box, 1 to 10 km a side. `src/data.ts` loads its data and works out the numbers, apart
-  from the pieces on the map, so moving or zooming the map never changes a number.
+- There is one full report (`src/full.ts`), the same for a box, an uploaded plot and a drawn one, and for one date, two
+  dates and several. It always has change, surface (plants, water, snow, NDVI), tree loss, land cover, terrain, pictures
+  with possible fires and burned land, vegetation over time, and all downloads. What needs two dates says so with one date.
+- Only the land itself is counted. With a boundary, pixels count when their middle is inside (`maskOn` in `lib/shape.ts`),
+  and this holds for the numbers, the trend, the map files and the colours of a fitted map. Pictures show the outline, with
+  the surroundings faded.
+- `src/area.ts` is the box, 1 to 10 km a side. `src/plots.ts` is the list of plots, and tapping one opens its report.
+  `src/data.ts` loads the data and works out the numbers, apart from the pieces on the map, so moving or zooming the map
+  never changes a number.
+- With several dates, every date gets its own numbers, and two of them the full report. At first these are the first and
+  the last date that are at least 90% clear. Others can be chosen.
+- `src/series.ts` reads the pictures and fires, also for one or two dates (`fixed`).
 - Moving the box or changing a date clears the numbers until a new report is made.
 - Both dates come from one 110 km square of the archive, so their pixels match.
 
@@ -198,7 +208,7 @@ treated as untrusted text on the page and in every download. The example plots a
 
 ## Several dates
 
-One plot, or one report box, can be looked at on one date, two dates or many. `src/series.ts` is the panel, used by both.
+`src/series.ts` is the panel that finds, reads and shows many dates of a plot or a box.
 `src/series.worker.ts` does the reading, and `src/lib/series.ts` holds the rules.
 
 - **Which dates:** every day with an image, one per day. When a day has two files, the one that covers more of the place
@@ -210,9 +220,10 @@ One plot, or one report box, can be looked at on one date, two dates or many. `s
   which means that the ground can be seen. At the test fire, 9 August 2026 is 0% clear, but the ground is visible.
 - **Clearest of each month** needs 60% clear, no haze, and 60% visible ground. Other months stay empty.
 - **Reading:** oldest date first, two at a time on a phone and four on a computer. Each result is kept as small JPEG
-  pictures and numbers, and the pixels are let go. NDVI and fire use 20 m pixels here. The report of one or two dates
-  uses 10 m for boxes up to 5 km, so its NDVI can differ a little. "Stop" keeps what was read.
-- **Same colours:** one brightness for all dates, from the clearest one, with some room at the bright end for smoke.
+  pictures and numbers, and the pixels are let go. Plants, water and fire use 20 m pixels here. The full report
+  uses 10 m for plots and for boxes up to 5 km, so its numbers can differ a little. "Stop" keeps what was read.
+- **Same colours:** one brightness for all dates, from the clearest one, with some room at the bright end for smoke. When
+  smoke or cloud hides everything on all dates, a usual brightness is taken.
 - **NDVI** leaves out cloud, snow and water. Dates that are not clear get an open grey dot and no line. With under 10%
   in sight there is no number.
 - **GeoTIFFs** are made after loading, from the original bands, so the images are read again. They match the originals.
@@ -291,7 +302,7 @@ Many fires are missed between passes or under thick smoke." The site never says 
 
 - **PDF report:** the browser's own print window. A separate page, `#print`, shows only on paper.
 - **Image:** the current layer as PNG, with name, dates, scale bar, legend and credits. Two pictures while comparing.
-- **CSV:** the numbers of the report without rounding, plus the trend if it was loaded. `report.ts` collects them
+- **CSV:** the numbers of the report without rounding, those of every date, and the trend if it was loaded. `report.ts` collects them
   while it draws the page, so page, PDF and CSV cannot disagree.
 - **Map files (GeoTIFF):** real values for QGIS or ArcGIS, one file per map and date. `src/mapfiles.ts` is the list
   to tick, `src/lib/geotiff.ts` writes the files, uncompressed. The `geotiff` package can also write, but no colour

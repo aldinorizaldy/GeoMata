@@ -57,6 +57,9 @@ export const megabytesPerDate = (g: Grid, w: Wants) => {
   return 0.25 + blocksOf(g) * (photo + 0.35 + 0.35 + (w.plants ? 0.75 : 0) + (w.fire ? 1.05 : 0));
 };
 
+/** Megabytes for the full report of some dates, from real ones. The ground data comes once. */
+export const megabytesForReport = (g: Grid, dates: number) => 3 + dates * (blocksOf(g) * (g.res <= 10 ? 5.6 : 1.8) + 0.5);
+
 export interface Fire { lat: number; lon: number; hectares: number; pixels: number; date: string; sure: boolean; /** What speaks against it, in words. */ doubt: string }
 
 /** Everything measured on one date. */
@@ -71,6 +74,8 @@ export interface Day {
   quality: Quality;
   /** NDVI of the land in sight. Null when nothing is, or when it was not asked for. */
   ndvi: { mean: number; p10: number; p90: number } | null;
+  /** Hectares of the ground in sight. Null like the NDVI. */
+  cover: { green: number; water: number; snow: number } | null;
   /** Null when fire was not asked for. */
   fires: Fire[] | null;
   /** Hectares that burned since the last clear date. Null when there is none to compare with, or nothing in sight. */
@@ -96,8 +101,8 @@ const round = (v: number | null | undefined, n: number) => (v === null || v === 
 
 /** One line per date. */
 export function seriesCsv(days: Day[], about: [string, string][]): string {
-  const head = ['date', 'quality', 'clear_percent', 'ground_visible_percent', 'haze_blue_reflectance', 'hazy', 'average_ndvi', 'ndvi_p10', 'ndvi_p90', 'possible_active_fires', 'possible_active_fire_ha', 'uncertain_hot_places', 'possibly_burned_since_last_clear_date_ha', 'possibly_burned_at_least_once_ha', 'image_id'];
-  return csvOf([head, ...days.map((d) => [d.date, QUALITIES[d.quality], round(d.clear * 100, 1), round(d.visible * 100, 1), d.haze ? round(d.haze, 4) : undefined, d.hazy ? 'yes' : 'no', round(d.ndvi?.mean, 4), round(d.ndvi?.p10, 4), round(d.ndvi?.p90, 4),
+  const head = ['date', 'quality', 'clear_percent', 'ground_visible_percent', 'haze_blue_reflectance', 'hazy', 'average_ndvi', 'ndvi_p10', 'ndvi_p90', 'green_vegetation_ha', 'open_water_ha', 'snow_ha', 'possible_active_fires', 'possible_active_fire_ha', 'uncertain_hot_places', 'possibly_burned_since_last_clear_date_ha', 'possibly_burned_at_least_once_ha', 'image_id'];
+  return csvOf([head, ...days.map((d) => [d.date, QUALITIES[d.quality], round(d.clear * 100, 1), round(d.visible * 100, 1), d.haze ? round(d.haze, 4) : undefined, d.hazy ? 'yes' : 'no', round(d.ndvi?.mean, 4), round(d.ndvi?.p10, 4), round(d.ndvi?.p90, 4), round(d.cover?.green, 2), round(d.cover?.water, 2), round(d.cover?.snow, 2),
     d.fires ? sureFires(d).length : undefined, d.fires ? round(hectaresOnFire(d), 2) : undefined, d.fires ? d.fires.length - sureFires(d).length : undefined, round(d.burned, 2), d.fires ? round(d.total, 2) : undefined, d.id]), [], ...about]);
 }
 

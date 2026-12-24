@@ -138,9 +138,11 @@
     <div id="area-ways" class="three" role="group" aria-label="How many dates"></div>
     <p id="area-two" class="note" hidden></p>
     <button id="area-make" type="button" class="main">Make the report</button>
+    <div id="area-series" hidden></div>
     <div id="area-out" hidden>
       <div id="image"></div>
       <div id="report"></div>
+      <div id="report-series"></div>
       <section id="trend">
         <h2>Vegetation over time</h2>
         <div id="spans"></div>
@@ -159,11 +161,11 @@
           <button id="share" type="button">Copy link</button>
         </div>
         <div id="mapfiles" hidden></div>
+        <div id="save-more"></div>
         <p id="save-note" class="note" aria-live="polite"></p>
       </section>
       <p class="note">Good for a first look. It does not replace a field survey or a legal boundary check.</p>
     </div>
-    <div id="area-series" hidden></div>
   </aside>
   <aside id="fires" class="panel" aria-labelledby="fires-title" hidden>
     <button id="fires-close" class="shut" type="button" aria-label="Close the possible fires">×</button>
@@ -176,6 +178,8 @@
     <button type="button" class="back to-hub">‹ Analyse</button>
     <h2 id="plots-title" tabindex="-1">My plots</h2>
     <div id="plots-body"></div>
+    <div id="plots-report"></div>
+    <div id="plots-end"></div>
   </aside>
   <div id="drop" aria-hidden="true" hidden><p>Drop your plot file here</p></div>
   <p id="status" role="status" hidden></p>

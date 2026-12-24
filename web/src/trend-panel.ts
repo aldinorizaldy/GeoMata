@@ -2,6 +2,7 @@
 import { trendChart } from './chart';
 import { $, el, note } from './dom';
 import { longDate } from './format';
+import type { Shape } from './lib/shape';
 import type { Grid, MgrsTile } from './lib/grid';
 import { periods, vegetationTrend, type TrendPoint } from './lib/trend';
 
@@ -19,7 +20,7 @@ export class TrendPanel {
   private run = 0;
   private end = '';
 
-  constructor(private place: () => { tile: MgrsTile; grid: Grid } | null) {
+  constructor(private place: () => { tile: MgrsTile; grid: Grid; shape: Shape | null } | null) {
     $('spans').append(...SPANS.map((s, i) => el('button', { type: 'button', textContent: s.name, onclick: () => void this.load(i) })));
   }
 
@@ -50,7 +51,7 @@ export class TrendPanel {
         if (stale()) return;
         this.points = p;
         draw(note(`Read ${done} of ${spans.length} ${unit}s…`));
-      }, stale);
+      }, stale, where.shape);
       if (stale()) return;
       this.points = points;
       const skipped = spans.length - points.length - failed;

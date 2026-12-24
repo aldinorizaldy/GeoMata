@@ -19,5 +19,6 @@ export const KINDS: MapKind[] = [
 ];
 export const kindOf = (id: Kind) => KINDS.find((k) => k.id === id)!;
 export const GAPS = `Cloud, shadow and missing pixels are ${NO_DATA}, no data.`;
+export const OUTSIDE = 'Everything outside the boundary is no data too.';
 export const SENTINEL = 'Contains modified Copernicus Sentinel data, processed by ESA, hosted by Element 84 on AWS.';
 export const CAUTION = 'Good for a first look. It does not replace a field survey or a legal boundary check.';

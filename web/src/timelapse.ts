@@ -60,7 +60,9 @@ export async function paintFrame(c: HTMLCanvasElement, f: Frame, l: Look): Promi
   x.textAlign = 'left'; x.font = font(27, 600); x.fillStyle = INK; x.fillText(short(x, l.name, WIDE - 2 * P), P, WIDE + 98);
   x.font = font(20); x.fillStyle = SOFT;
   const what = l.view === 'fire' ? 'Fire view: orange can be active fire, purple or dark brown burned land.' : 'Photo in natural colours.';
-  x.fillText(what + (l.marks && f.day.fires ? ' Red ring: possible active fire. Yellow: possibly burned since the last clear date.' : ''), P, WIDE + 130);
+  const words = what + (l.marks && f.day.fires ? ' Red ring: possible active fire. Yellow: possibly burned since the last clear date.' : '');
+  x.font = font(Math.min(20, (20 * (WIDE - 2 * P)) / x.measureText(words).width)); x.fillText(words, P, WIDE + 130);
+  x.font = font(20);
   x.fillText(`Contains modified Copernicus Sentinel data ${d.date.slice(0, 4)}. Made with GeoMata.`, P, WIDE + 158);
 }
 
