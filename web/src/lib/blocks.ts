@@ -90,7 +90,8 @@ async function download(c: Cog, level: number, i: number, signal: AbortSignal): 
   const packed = here ?? await inLine(level, signal, async () => {
     for (let again = false; ; again = true) {
       try {
-        const r = await fetch(spread(c.url, i % l.across + Math.floor(i / l.across)), { headers: { Range: `bytes=${from}-${from + size - 1}` }, signal });
+        // Chrome lets pieces of one file wait for each other when its own cache takes part. `saved` keeps them instead.
+        const r = await fetch(spread(c.url, i % l.across + Math.floor(i / l.across)), { headers: { Range: `bytes=${from}-${from + size - 1}` }, signal, cache: 'no-store' });
         if (r.status !== 206) throw new Error(`The satellite archive answered with error ${r.status}.`);
         return await r.arrayBuffer();
       } catch (e) { if (again || signal.aborted) throw e; }

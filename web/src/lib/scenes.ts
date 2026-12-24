@@ -190,7 +190,7 @@ export const shares = (scene: Scene, grid: Grid, signal?: AbortSignal): Promise<
 export const clearShare = (scene: Scene, grid: Grid, signal?: AbortSignal): Promise<number> => shares(scene, grid, signal).then((s) => s.clear);
 
 /** Lighter ways to look at images, for a search that shows the photo afterwards. */
-export interface Helper { /** All images around the date that hold the place, if known. */ images: Hint[] | null; /** Judges haze from data that the photo needs too. Null when it cannot tell. */ hazy: (m: SceneMeta, signal?: AbortSignal) => Promise<boolean | null>; /** Starts on the files of an image that will probably be shown. */ expect: (s: Scene) => void }
+export interface Helper { /** Told once which image will most likely win: it is clear here, and only haze is still to be checked. */ guess?: (s: Scene) => void; /** All images around the date that hold the place, if known. */ images: Hint[] | null; /** Judges haze from data that the photo needs too. Null when it cannot tell. */ hazy: (m: SceneMeta, signal?: AbortSignal) => Promise<boolean | null>; /** Starts on the files of an image that will probably be shown. */ expect: (s: Scene) => void }
 
 /** Starts on the files of an image that will probably be shown. */
 export function expect(scene: Scene) {
@@ -273,6 +273,12 @@ const likely = (list: Hint[], date: string) => {
   return [...list].sort((a, b) => cost(a) - cost(b)).slice(0, 48).map((h) => h.scene);
 };
 
+/** Images near a date, the most promising first. Two days further away count as much as 1% more cloud. */
+export const promising = (list: Hint[], date: string): Hint[] => {
+  const cost = (h: Hint) => h.cloud + daysBetween(h.scene.date, date) * 0.5;
+  return list.filter((h) => daysBetween(h.scene.date, date) <= NEAR).sort((a, b) => cost(a) - cost(b) || b.scene.seq - a.scene.seq);
+};
+
 /** Days searched either side of a date: first near it, then wider for cloudy places. */
 export const NEAR = 45, FAR = 180;
 
@@ -291,7 +297,9 @@ export async function findClear(tile: MgrsTile, grid: Grid, date: string, today:
     void wide().then((l) => { if (help?.images) for (const s of likely(l, date).slice(0, FIRST)) void clearShare(s, grid).catch(() => {}); }).catch(() => {});
   };
   const list = help?.images?.map((h) => h.scene).filter((s) => daysBetween(s.date, date) <= NEAR) ?? await listScenes(tile, ...spanAround(date, NEAR, today));
-  const good = await pickScene(list, grid, date, stale, early, false, help);
+  // With the cloud share of all images known, the most promising go first. Otherwise the nearest do.
+  const ranked = help?.images ? promising(help.images, date) : null;
+  const good = ranked ? await firstGood(ranked.map((h) => h.scene), grid, date, stale, early, false, help) : await pickScene(list, grid, date, stale, early, false, help);
   if (good || stale()) return good;
   // None near is good. The haze check costs MBs, so it runs only on images that could still win.
   const most = (s: { scene: Scene; clear: number }) => s.clear - daysBetween(s.scene.date, date) * 0.003;
@@ -332,6 +340,7 @@ async function firstGood(near: Scene[], grid: Grid, date: string, cancelled: () 
     if (l) looks.set(s.id, l);
     return l;
   };
+  let told = false;
   if (near.length) (help?.expect ?? expect)(near[0]);
   for (let i = 0; i < near.length && !cancelled(); i += i ? NEXT : FIRST) {
     if (i === FIRST) onCloudy();
@@ -354,7 +363,10 @@ async function firstGood(near: Scene[], grid: Grid, date: string, cancelled: () 
       return judged;
     });
     for (const g of group) {
-      const { scene, clear, look: l } = await g, r = await l;
+      const { scene, clear, look: l } = await g;
+      // In the wide search the bar is low, so a first guess would often be wrong.
+      if (l && !told && !settle && !cancelled()) { told = true; help?.guess?.(scene); }
+      const r = await l;
       if (r && isGood(r, enough)) { stop.abort(); return r; }
       if (clear >= 0) seen.push({ scene, clear });
     }

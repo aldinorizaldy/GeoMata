@@ -33,6 +33,15 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
   and paints its pieces outside the page, so dragging stays smooth.
 - **Only what is on screen:** each piece reads just its part of the files, from the copy with the right detail.
   A coarse picture comes first, then the sharp one. A map such as Vegetation loads when it is chosen.
+- **First picture:** images since 2025 have a `preview.jpg` of 343 dots of 320 m in the archive, in the colours of the
+  colour file. It shows until the coarse picture is there. Older previews have other colours and are not used, nor is one
+  of thick smoke, which it cannot hold.
+- **Starting early:** the worker starts before the map. It opens 12 connections and asks for what the first view needs.
+- **No waiting in line:** Chrome lets pieces of one file wait for each other when its cache takes part, so pieces are
+  fetched with `cache: 'no-store'`. `saved.ts` keeps them instead. Only the start of a file uses the browser's cache.
+- **Neighbours:** a piece does not wait for the lists of the next squares when the first ones cover it (`filesSoon`).
+- **Clearest date:** the catalogue's cloud share decides which images are checked first, and two days further away count
+  as 1% more cloud. One that is clear over the area shows while haze is still checked, and changes only if it fails.
 - **Loading ahead:** half a second after all on screen is sharp, the page loads the ground just outside the screen and
   the next zoom of its middle, nearest first, by the same rules as the pieces themselves. At most 4 MB each, and 60 MB
   per visit. On phones 2 MB and 20 MB. Nothing is loaded ahead in data-saving mode, on very slow connections, while
@@ -47,7 +56,7 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 - **Comparing** lays a second map over the first and cuts it at the slider. What the slider hides stays coarse
   until it is uncovered. Closing the comparison stops its downloads.
 - **Zoomed out** past about 150 m per pixel, one screen would need too many files, so the street map shows.
-- **Example comparisons** start with ready-made pictures in `public/opening/`, taken from this same map. Make new
+- **All examples** start with ready-made pictures in `public/opening/`, taken from this same map. Make new
   ones when an example's date, place or zoom changes, and raise the number after `.webp?` in `explore.ts` and `index.html`, so
   browsers do not show the old ones.
 - Loading times show on the page when the address has `?speed`.

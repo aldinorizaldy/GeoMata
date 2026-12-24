@@ -19,7 +19,7 @@ import type { Area } from './area';
 import type { Finder } from './finder';
 import { bindCustom } from './custom';
 import { detailOf, readFormula, titleOf, type Formula } from './lib/formula';
-import { Engine, MIN_ZOOM, Satellite } from './satellite';
+import { coarseRes, Engine, MIN_ZOOM, Satellite } from './satellite';
 import { bindSearch } from './search';
 import type { MapLayer } from './tiles.worker';
 
@@ -35,16 +35,18 @@ interface Place {
   box?: Aoi;
   /** Middle latitude of the ready-made pictures. The view itself depends on the height of the screen. */
   picture?: { wide: number; phone: number };
+  /** Name of the ready-made pictures, and the land cover year in them. */
+  still?: string; stillYear?: string;
 }
 const CLOSE = 12;
 /** The latitude for a screen this many pixels high that keeps everything from `top` northwards out of view. */
 const below = (lat: number, top: number | undefined, height: number) => (top === undefined ? lat : Math.min(lat, top - ((height / 2 + 25) * 360) / (512 * 2 ** CLOSE)));
 const PLACES: Place[] = EXAMPLES.map((x) => ({
   name: x.name.split(',')[0], lat: below(x.lat, x.top, innerHeight), lon: x.view ?? x.lon, zoom: CLOSE, date: x.date, compare: x.compare, layer: x.layer,
-  picture: { wide: below(x.lat, x.top, 1080), phone: below(x.lat, x.top, 932) },
+  picture: { wide: below(x.lat, x.top, 1080), phone: below(x.lat, x.top, 932) }, still: x.still, stillYear: x.stillYear,
 }));
 /** Near Palangka Raya, during the fires of October 2026. */
-const FIRES: Place = { ...FIRE_PLACE, layer: 'fire', picture: { wide: FIRE_PLACE.lat, phone: FIRE_PLACE.lat } };
+const FIRES: Place = { ...FIRE_PLACE, layer: 'fire', still: `${FIRE_PLACE.date}-fire`, picture: { wide: FIRE_PLACE.lat, phone: FIRE_PLACE.lat } };
 const OPENING = PLACES.find((p) => p.name === 'Nusantara')!;
 
 const linkedPlace = (): Place | null => {
@@ -54,6 +56,9 @@ const linkedPlace = (): Place | null => {
 
 const linked = linkedPlace(), start = linked ?? OPENING, phone = innerWidth <= 760;
 const still = { maxZoom: 18, dragRotate: false, pitchWithRotate: false, touchPitch: false, attributionControl: false as const, maxTileCacheSize: phone ? 40 : 150 };
+// Before the map, which takes a moment to start. What the first view needs can load meanwhile.
+const engine = new Engine(phone ? 96e6 : 300e6, phone ? 50e6 : 200e6);
+if (!start.layer || !['cover', 'elevation', 'slope'].includes(start.layer)) engine.ask({ type: 'soon', layer: start.layer ?? 'photo', date: start.date ?? '', near: start.near ?? today(), today: today(), lon: start.lon, lat: start.lat, res: coarseRes(start.zoom, start.lat) });
 const map = new GlMap({ container: 'map', style: BLANK, center: [start.lon, start.lat], zoom: start.zoom, ...still });
 map.touchZoomRotate.disableRotation();
 map.keyboard.disableRotation();
@@ -61,7 +66,7 @@ if (!phone) map.addControl(new NavigationControl({ showCompass: false }), 'top-r
 map.addControl(new ScaleControl({}), 'bottom-left');
 map.addControl(new AttributionControl({ compact: true, customAttribution: ['Contains modified Copernicus Sentinel data, hosted by Element 84', 'Land cover: Impact Observatory, Microsoft, Esri, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>', 'Tree loss: <a href="https://developers.google.com/earth-engine/datasets/catalog/UMD_hansen_global_forest_change_2025_v1_13" target="_blank" rel="noopener">Hansen, University of Maryland</a>, CC BY 4.0', 'Elevation: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Terrain Tiles</a>, SRTM and others', 'A first look, not a survey', '<a href="https://github.com/aldinorizaldy/GeoMata" target="_blank" rel="noopener">Source code</a>'] }), 'bottom-right');
 
-const engine = new Engine(phone ? 96e6 : 300e6, phone ? 50e6 : 200e6), base = new Satellite(map, engine);
+const base = new Satellite(map, engine);
 
 /** One date on show. Only the visitor's own choice changes it, never a drag. */
 interface Shown { day: string; mode: 'clearest' | 'exact'; /** The date to look near, or the exact day. */ asked: string; clear: number | null; hazy: boolean }
@@ -139,6 +144,7 @@ async function draw() {
   placeSlider();
   if (!searching) say();
   if (!onGround() && !now.day) { legend(); return; }
+  base.begin(l);
   try {
     legend('Loading…');
     if (l === 'cover') {
@@ -281,7 +287,7 @@ function settle() { ready = performance.now() + 100; setTimeout(() => map.trigge
 function measure() {
   const t = performance.now();
   // During a search the old photo is still on show. It must not count as the new one.
-  if (sharp || searching || !drawn || t < ready || map.getZoom() < MIN_ZOOM) return;
+  if (sharp || (searching && !guessed) || !drawn || t < ready || map.getZoom() < MIN_ZOOM) return;
   const s = (v: number) => ((v - since) / 1000).toFixed(1), all = sliding() && over ? [base, over.photo] : [base];
   if (!coarse && all.every((m) => m.visible())) coarse = t;
   if (all.every((m) => m.complete('sharp'))) { sharp = t; coarse ||= t; clearTimeout(soon); soon = window.setTimeout(loadAhead, 500); }
@@ -447,17 +453,27 @@ function shown() {
 }
 
 let search: AbortController | undefined, searching = false;
+/** The most likely image, as day and satellite, while the search still checks it. */
+let guessed = '';
 
 /** Finds the clearest image near a date at the middle of the map, or one clearer than the share `above`. The photo on show stays until then. */
 async function findClearest(near: string, above?: number, size?: number) {
   search?.abort();
-  const stop = search = new AbortController(), s = side(), had = s.day, other = editing === 'then' ? now.day : then?.day;
-  searching = true;
+  let s = side();
+  const stop = search = new AbortController(), had = s.day, other = editing === 'then' ? now.day : then?.day;
+  searching = true; guessed = '';
   s.mode = 'clearest'; s.asked = near;
   notice(); drawDate();
   say('Finding a clear image…', true);
   try {
-    const f = await engine.question({ what: 'find', date: near, today: today(), ...middle(), above, size }, stop.signal, () => say('Cloudy near this date. Looking further…', true));
+    const f = await engine.question({ what: 'find', date: near, today: today(), ...middle(), above, size }, stop.signal, () => say('Cloudy near this date. Looking further…', true), (day, platform) => {
+      // With nothing on show yet, the likely image comes at once. It changes only if the check finds a better one.
+      if (had || stop.signal.aborted || !searching || day === other) return;
+      guessed = `${day} ${platform}`;
+      setDay(editing, { day, mode: 'clearest', asked: near, clear: null, hazy: false }, platform);
+      s = side();
+      drawDate(); void draw().then(() => { if (searching && !stop.signal.aborted) say('Checking for the clearest image…', true); });
+    });
     if (stop.signal.aborted) return;
     searching = false;
     say();
@@ -465,6 +481,12 @@ async function findClearest(near: string, above?: number, size?: number) {
     if (!f && above !== undefined) { closed.add(had); return notice('No clearer image here within six months.'); }
     if (!f) return notice(`No clear image within six months of ${longDate(near)}. Try another date.`);
     if (f.date === other) return notice(`The clearest image near that date is ${longDate(f.date)}, already on show. Pick a date further away.`);
+    if (guessed === `${f.date} ${f.platform}`) {
+      s.clear = f.clear; s.hazy = f.hazy;
+      notice(); drawDate(); void drawMonth(f.date.slice(0, 7)); checkSoon();
+      if (!sharp) { say('Loading…', true); settle(); }
+      return;
+    }
     if (f.date === had) { s.clear = f.clear; s.hazy = f.hazy; drawDate(); return notice('This is the clearest image near this date.'); }
     showDay({ day: f.date, mode: 'clearest', asked: near, clear: f.clear, hazy: f.hazy }, f.platform);
   } catch (e) {
@@ -496,7 +518,13 @@ function openPlace(p: Place) {
   void openHere(p);
 }
 
-const stillUrl = (day: string, l?: MapLayer) => `./opening/${day}-${l === 'fire' ? 'fire-' : ''}${phone ? 'phone' : 'wide'}.webp?2`;
+const stillUrl = (name: string) => `./opening/${name}-${phone ? 'phone' : 'wide'}.webp?2`;
+/** Examples have ready-made pictures, taken from this very map, so they start at once. */
+function giveStills(p: Place) {
+  if (!p.picture) return;
+  const kind = phone ? 'phone' : 'wide', shape = phone ? { w: 480, h: 960 } : { w: 2048, h: 1280 };
+  for (const [m, name] of [[base, p.still ?? (p.compare && p.date)], [over?.photo, p.compare]] as const) if (m && name) m.still = { layer: p.layer!, extra: p.stillYear, url: stillUrl(name), lon: p.lon, lat: p.picture[kind], zoom: p.zoom, ...shape };
+}
 let opening = 0;
 async function openHere(p: Place) {
   const me = ++opening;
@@ -518,18 +546,14 @@ async function openHere(p: Place) {
     if (p.compare) setDay('then', dated(p.compare, p.compareNear));
     editing = 'now';
     setDay('now', dated(p.date, p.near));
-    // Examples of two photos, and the one of Fire view, have ready-made pictures, taken from this very map, so they start at once.
-    if (p.picture && (p.compare || p.layer === 'fire')) for (const [m, day] of [[base, p.date], [over?.photo, p.compare]] as const) {
-      const kind = phone ? 'phone' : 'wide', shape = phone ? { w: 480, h: 960 } : { w: 2048, h: 1280 };
-      if (m && day) m.still = { layer: p.layer!, url: stillUrl(day, p.layer), lon: p.lon, lat: p.picture[kind], zoom: p.zoom, ...shape };
-    }
+    giveStills(p);
     shown();
   } else if (keepExact && !p.near) showDay(exactly(now.day || now.asked));
   // The last photo belongs to another place, so it goes while the search runs.
   else {
     now = { day: '', mode: 'clearest', asked: p.near ?? (now.mode === 'clearest' ? now.asked : today()), clear: null, hazy: false };
     base.hide(); drawn = false; placeSlider();
-    if (onGround()) { base.place('', p.lon, p.lat); drawDate(); void draw(); } else { legend(); await findClearest(now.asked, undefined, p.box?.size); }
+    if (onGround()) { base.place('', p.lon, p.lat); giveStills(p); drawDate(); void draw(); } else { legend(); await findClearest(now.asked, undefined, p.box?.size); }
   }
   // An old link can hold a date to compare with whose image still has to be found.
   if (me === opening && !p.compare && p.compareNear && now.day) {
@@ -713,7 +737,7 @@ map.once('style.load', () => {
   $('intro-line').hidden = !!linked;
   void addStreets(map);
   // Once the first view is there, the picture of Fire view is fetched too, so that it opens at once.
-  if (undecided) map.once('idle', () => { void fetch(stillUrl(FIRE_PLACE.date, 'fire')).catch(() => {}); });
+  if (undecided) map.once('idle', () => { void fetch(stillUrl(FIRES.still!)).catch(() => {}); });
   map.on('moveend', (e) => {
     const far = map.getZoom() < MIN_ZOOM;
     map.getCanvas().style.cursor = far ? 'crosshair' : '';

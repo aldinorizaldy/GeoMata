@@ -1,5 +1,5 @@
 /** Which image files of a day cover a part of the map. */
-import { isSouth } from './grid';
+import { isSouth, type MgrsTile } from './grid';
 import { inside, latOf, lonOf, squaresFor, type Box, type Ring } from './mosaic';
 import { listScenes, sceneMeta, type Scene, type SceneMeta } from './scenes';
 
@@ -9,6 +9,25 @@ export const at = (b: Box, x: number, y: number): [number, number] => [lonOf(b.x
 /** 17 by 17 points over a box, to see which files it needs. */
 export const spotsIn = (b: Box) => Array.from({ length: 289 }, (_, i) => at(b, (i % 17) / 16, Math.floor(i / 17) / 16));
 
+/**
+ * The same choice as `filesFor`, but done as soon as the first squares cover the whole box, without waiting for
+ * their neighbours. `rest` gives all files, for a strip along the edge that turns out empty.
+ */
+export async function filesSoon(box: Box, date: string, first = '', early = (_: Scene) => {}): Promise<{ files: File[]; rest: () => Promise<File[]> }> {
+  const all = filesFor(box, date, first, early), rest = () => all, spots = spotsIn(box), squares = squaresFor(box), have: File[] = [];
+  all.catch(() => {});
+  const soon = (async () => {
+    for (const t of squares) {
+      if (t.zone !== squares[0].zone) break;
+      const metas = await Promise.all((await listScenes(t, date, date)).map(sceneMeta));
+      have.push(...filesIn(t, metas).filter((f) => !first || f.scene.platform === first));
+      if (have.length && spots.every(([lon, lat]) => have.some((f) => inside(f.outline, lon, lat)))) return have;
+    }
+    return all;
+  })();
+  return { files: await soon, rest };
+}
+const filesIn = (t: MgrsTile, metas: (SceneMeta | null)[]): File[] => metas.filter((m): m is SceneMeta => !!m).sort((a, b) => b.covers - a.covers || b.seq - a.seq).map((scene) => ({ scene, zone: t.zone, south: isSouth(t.band), outline: scene.outline }));
 
 /** Files of that day over a box, best first. One satellite goes first everywhere, so the photo does not switch between two at each square. */
 export async function filesFor(box: Box, date: string, first = '', early = (_: Scene) => {}): Promise<File[]> {
@@ -23,7 +42,7 @@ export async function filesFor(box: Box, date: string, first = '', early = (_: S
         early(s);
         return sceneMeta(s);
       }));
-      return metas.filter((m): m is SceneMeta => !!m).sort((a, b) => b.covers - a.covers || b.seq - a.seq).map((scene) => ({ scene, zone: t.zone, south: isSouth(t.band), outline: scene.outline }));
+      return filesIn(t, metas);
     }));
     out.push(...found.flat());
     if (spotsIn(box).every(([lon, lat]) => out.some((f) => inside(f.outline, lon, lat)))) break;

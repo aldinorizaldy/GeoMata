@@ -15,7 +15,8 @@ export interface Images { /** Days with an image that holds the point. */ days: 
 
 /** Images that hold a point, between two days. Null when the catalogue cannot tell. */
 export const findImages = (lon: number, lat: number, from: string, to: string): Promise<Images | null> =>
-  once(`images:${lon},${lat},${from},${to}`, async () => {
+  // Rounded to about a metre, so that asking early and asking again are the same question.
+  ((lon, lat) => once(`images:${lon},${lat},${from},${to}`, async () => {
     const d = 0.0005, u = new URL(SEARCH);
     u.search = String(new URLSearchParams({ collections: 'sentinel-2-l2a', bbox: [lon - d, lat - d, lon + d, lat + d].join(), datetime: `${from}T00:00:00Z/${to}T23:59:59Z`, limit: String(MOST), fields: FIELDS.join() }));
     const r = await fetch(u, { signal: AbortSignal.timeout(PATIENCE) });
@@ -23,7 +24,7 @@ export const findImages = (lon: number, lat: number, from: string, to: string): 
     const images = imagesIn(await r.json(), lon, lat);
     if (!images) throw new Error('The catalogue has no full answer.');
     return images;
-  }).catch((e) => { console.info('Reading the archive itself.', String(e)); return null; });
+  }).catch((e) => { console.info('Reading the archive itself.', String(e)); return null; }))(+lon.toFixed(5), +lat.toFixed(5));
 
 export function imagesIn(answer: { features: (SceneFile & { id: string })[]; numberMatched?: number }, lon: number, lat: number): Images | null {
   const all = answer.features;

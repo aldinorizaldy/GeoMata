@@ -1,5 +1,5 @@
 /** Reads a window of a cloud-optimised GeoTIFF over HTTP range requests. */
-import { fromUrl, type GeoTIFF, type GeoTIFFImage } from 'geotiff';
+import { BaseClient, BaseResponse, fromCustomClient, type GeoTIFF, type GeoTIFFImage } from 'geotiff';
 import type { Grid } from './grid';
 
 const open = new Map<string, Promise<GeoTIFF>>();
@@ -17,10 +17,24 @@ export function spread(url: string, turn = 0): string {
   return odd ? url.replace('https://sentinel-cogs.s3.us-west-2.amazonaws.com/', 'https://s3.us-west-2.amazonaws.com/sentinel-cogs/') : url;
 }
 
+class Answer extends BaseResponse {
+  constructor(private r: Response) { super(); }
+  get status() { return this.r.status; }
+  getHeader(name: string) { return this.r.headers.get(name) ?? undefined; }
+  getData() { return this.r.arrayBuffer(); }
+}
+/** The start of a file may stay in the browser's cache. For the rest it is left out, as it makes pieces of one file wait for each other. */
+class Client extends BaseClient {
+  async request({ headers, signal }: RequestInit = {}) {
+    const range = new Headers(headers).get('range') ?? '';
+    return new Answer(await fetch(this.url, { headers, signal, cache: /^bytes=0-/.test(range) ? 'default' : 'no-store' }));
+  }
+}
+
 export function tiff(url: string): Promise<GeoTIFF> {
   let t = open.get(url);
   if (!t) {
-    t = fromUrl(spread(url), { blockSize: 16384, cacheSize: 200 } as object);
+    t = fromCustomClient(new Client(spread(url)), { blockSize: 16384, cacheSize: 200 } as object);
     t.catch(() => open.delete(url));
     open.set(url, t);
     if (open.size > most) open.delete(open.keys().next().value!);

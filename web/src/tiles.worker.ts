@@ -1,6 +1,6 @@
 /** Makes the pieces of the draggable satellite photo, away from the page so that dragging stays smooth. */
 import { countBytes } from './lib/meter';
-import { affordable, keepUpTo, missing, openCog, readAhead, readWindow, WHITE, type Cog, type Soon } from './lib/blocks';
+import { affordable, fromColour, keepUpTo, missing, openCog, readAhead, readWindow, WHITE, type Cog, type Soon } from './lib/blocks';
 import { findImages } from './lib/catalogue';
 import { ndviChange } from './lib/change';
 import { FIRE_VIEW, paintFire } from './lib/fire';
@@ -9,8 +9,9 @@ import { isSouth, makeGrid, tileAt, toUtm, type Aoi, type MgrsTile } from './lib
 import { paintRamp, RAMPS, stretchFor, type Stretch } from './lib/indices';
 import { paintClasses, yearsFor } from './lib/landcover';
 import { boxAround, boxOf, inside, latOf, levelFor, lonOf, mesh, metresPerPixel, needed, squaresFor, xOf, yOf, type Box, type Ring } from './lib/mosaic';
-import { daysBetween, FAR, findClear, findClearer, hints, isHidden, listScenes, maskFrom, pixelShift, quickHaze, resolveTile, sceneMeta, shareOf, SNOW, spanAround, WATER, type Helper, type Hint } from './lib/scenes';
-import { at, filesFor as filesOf, spotsIn, type File } from './lib/files';
+import { daysBetween, FAR, findClear, findClearer, hints, isHidden, listScenes, maskFrom, once, pixelShift, quickHaze, resolveTile, sceneMeta, shareOf, SNOW, spanAround, WATER, type Helper, type Hint, type Scene } from './lib/scenes';
+import { at, filesFor as filesOf, filesSoon, spotsIn, type File } from './lib/files';
+import { spread } from './lib/raster';
 import { saveUpTo } from './lib/saved';
 import { openWater } from './lib/surface';
 import { heightWindow, slopeAndShade } from './lib/terrain';
@@ -20,7 +21,9 @@ export type MapLayer = LayerId;
 export type Ask =
   | { type: 'start'; memory: number; /** Most bytes to keep on this device. */ disk: number }
   | { type: 'place'; key: string; date: string; lon: number; lat: number; /** Metres per pixel of the coarse photo, which also sets the brightness. */ res: number; /** The satellite to prefer, when known. */ first?: string }
-  | { type: 'tile'; id: number; key: string; layer: MapLayer; /** Land cover year, the lowest and highest height as "0_500", the colour ends and formula as "0_1_B08 / B04", or the place key of the date to compare with. */ extra: string; coarse: boolean; /** Pixels along one side. Fewer means coarser data. */ size: number; z: number; x: number; y: number }
+  /** The page will soon show this place. Loads what that needs, before the map is ready. Without a date, only what the search for a clear one needs. */
+  | { type: 'soon'; layer: MapLayer; date: string; near: string; today: string; lon: number; lat: number; res: number }
+  | { type: 'tile'; id: number; /** Made of the tiny preview of the image, while the rest loads. */ quick?: boolean; key: string; layer: MapLayer; /** Land cover year, the lowest and highest height as "0_500", the colour ends and formula as "0_1_B08 / B04", or the place key of the date to compare with. */ extra: string; coarse: boolean; /** Pixels along one side. Fewer means coarser data. */ size: number; z: number; x: number; y: number }
   | { type: 'stop'; id: number }
   /** Everything on screen is here. Loads what may be wanted next. */
   | ({ type: 'ahead'; key: string; layer: MapLayer; /** Level of the sharp pieces on screen. */ z: number; /** Most bytes for the ground around, and again for zooming in. */ each: number; /** Most bytes since the page opened. */ most: number } & Box)
@@ -52,7 +55,7 @@ export interface Replies {
   nearest: string | null;
   find: { date: string; platform: string; clear: number; hazy: boolean } | 'no images' | null;
 }
-export type Answer = { type: 'tile'; id: number; image?: ImageBitmap; /** Land cover classes in it. */ seen?: number[]; error?: string } | { type: 'bytes'; bytes: number } | { type: 'reply'; id: number; value?: unknown; error?: string } | { type: 'cloudy'; id: number };
+export type Answer = { type: 'tile'; id: number; image?: ImageBitmap; /** Land cover classes in it. */ seen?: number[]; /** Nothing to show. */ blank?: boolean; error?: string } | { type: 'guess'; id: number; date: string; platform: string } | { type: 'bytes'; bytes: number } | { type: 'reply'; id: number; value?: unknown; error?: string } | { type: 'cloudy'; id: number };
 
 const send = (a: Answer, move: Transferable[] = []) => (self as unknown as Worker).postMessage(a, move);
 
@@ -60,11 +63,11 @@ const send = (a: Answer, move: Transferable[] = []) => (self as unknown as Worke
 countBytes((bytes) => send({ type: 'bytes', bytes }));
 
 /** One date, with the brightness and the satellite that stay the same while dragging. */
-interface Look { date: string; /** Both are worked out only when a map needs them. */ first: () => Promise<string>; stretch: () => Promise<Stretch>; /** The small colour file, or the full bands where it would be too bright to show. Known once `stretch` is. */ from: string[]; /** Stops the brightness step. It starts again if a map asks. */ stop: () => void; /** Whether ESA maps snow on at least 5% of the ground around the place. */ snowy: () => Promise<boolean> }
+interface Look { date: string; /** Both are worked out only when a map needs them. */ first: () => Promise<string>; stretch: () => Promise<Stretch>; /** The small colour file, or the full bands where it would be too bright to show. Known once `stretch` is. */ from: string[]; /** Stops the brightness step. It starts again if a map asks. */ stop: () => void; /** Whether ESA maps snow on at least 5% of the ground around the place. */ snowy: () => Promise<boolean>; /** Brightness for the tiny preview, close to the real one. */ rough: () => Promise<Stretch>; /** True once a piece of the preview was shown. */ quick: boolean; onQuick: (() => void)[] }
 const looks = new Map<string, Look>();
 
 /** Anything in UTM that can fill part of a map piece. */
-interface Source { zone: number; south: boolean; outline?: Ring[]; url: (band: string) => string; shift: () => Promise<number | null> }
+interface Source { scene?: Scene; zone: number; south: boolean; outline?: Ring[]; url: (band: string) => string; shift: () => Promise<number | null> }
 /** Classes must not be blended. */
 const CLASSES = new Set(['SCL', 'cover']);
 const sourcesOf = (files: File[]): Source[] => files.map((f) => ({ ...f, url: (b) => `${f.scene.url}${fileOf(b)}.tif`, shift: () => pixelShift(f.scene) }));
@@ -86,12 +89,13 @@ function partOf(c: Cog, m: ReturnType<typeof mesh>, wanted: number) {
  * Bands over a box, `n` by `n` pixels, as stored numbers with ESA's shift removed. 0 is no data.
  * Later files only fill what the earlier ones leave empty.
  */
-async function read(box: Box, n: number, bands: string[], files: Source[], signal: AbortSignal, all = false): Promise<{ data: Uint16Array[]; empty: number }> {
+async function read(box: Box, n: number, bands: string[], files: Source[], signal: AbortSignal, all = false, more?: () => Promise<Source[]>): Promise<{ data: Uint16Array[]; empty: number }> {
   const out = bands.map(() => new Uint16Array(n * n)), wanted = metresPerPixel(box, n);
   signal.throwIfAborted();
   const open = async (f: Source) => {
     const m = mesh(box, f.zone, f.south);
     const [shift, ...parts] = await Promise.all([bands.some((b) => /^B/.test(b)) ? f.shift() : 0, ...bands.map(async (b) => {
+      if (b[0] === '~') return previewPart(f, m, Number(b.split(':')[1]));
       const c = await openCog(f.url(b)), p = partOf(c, m, wanted);
       if (!p) return null;
       return { c, res: p.res, win: await readWindow(c, p.i, p.x, p.y, p.w, p.h, signal, Number(b.split(':')[1] ?? 0)) };
@@ -135,9 +139,41 @@ async function read(box: Box, n: number, bands: string[], files: Source[], signa
   if (empty) {
     const holes: [number, number][] = [];
     for (let i = 0; i < n * n; i += 7) if (!out[0][i]) holes.push(at(box, ((i % n) + 0.5) / n, (Math.floor(i / n) + 0.5) / n));
-    for (const part of await Promise.all(needed(files.filter((f) => !now.includes(f)), holes).map(open))) fill(part);
+    const known = new Set(now.map((f) => f.url('TCI'))), others = more ? await more() : files;
+    for (const part of await Promise.all(needed(others.filter((f) => !known.has(f.url('TCI'))), holes).map(open))) fill(part);
   }
   return { data: out, empty };
+}
+
+/** The archive has a tiny picture of every image since 2025, in the colours of the colour file: 343 dots of 320 m. */
+const PREVIEWS = '2025-01-01', TINY = 343, COLOURS = ['~:0', '~:1', '~:2'];
+const previewOf = (scene: Scene) => once(`preview:${scene.id}`, async () => {
+  if (scene.date < PREVIEWS) return null;
+  const r = await fetch(spread(`${scene.url}preview.jpg`));
+  if (!r.ok) return null;
+  const image = await createImageBitmap(await r.blob()), c = new OffscreenCanvas(TINY, TINY).getContext('2d', { willReadFrequently: true })!;
+  if (image.width !== TINY || image.height !== TINY) return null;
+  c.drawImage(image, 0, 0);
+  const { data } = c.getImageData(0, 0, TINY, TINY);
+  // Nearly black is outside the image.
+  return [0, 1, 2].map((b) => Uint16Array.from({ length: TINY * TINY }, (_, i) => (Math.max(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]) < 6 ? 0 : fromColour(Math.max(1, data[i * 4 + b])))));
+}).catch(() => null);
+async function previewPart(f: Source, m: ReturnType<typeof mesh>, band: number) {
+  const [file, tiny] = await Promise.all([openCog(f.url('TCI')), f.scene ? previewOf(f.scene) : null]);
+  if (!tiny) return null;
+  const res = (file.levels[0].res * file.levels[0].w) / TINY, c = { ...file, levels: [{ ...file.levels[0], res, w: TINY, h: TINY }] }, p = partOf(c, m, res);
+  if (!p) return null;
+  const data = new Uint16Array(p.w * p.h);
+  for (let y = Math.max(0, p.y); y < Math.min(TINY, p.y + p.h); y++) for (let x = Math.max(0, p.x); x < Math.min(TINY, p.x + p.w); x++) data[(y - p.y) * p.w + x - p.x] = tiny[band][y * TINY + x];
+  return { c, res, win: { data, x: p.x, y: p.y, w: p.w, h: p.h } };
+}
+
+/** Opens downloads to both addresses of the archive before they are needed. Each new one takes about half a second. */
+let warmed = 0;
+function warm() {
+  if (Date.now() - warmed < 20_000) return;
+  warmed = Date.now();
+  for (let i = 0; i < 12; i++) void fetch(`https://${i % 2 ? 's3.us-west-2.amazonaws.com/sentinel-cogs' : 'sentinel-cogs.s3.us-west-2.amazonaws.com/'}?list-type=2&max-keys=0&n=${i}`, { cache: 'no-store', priority: 'low' }).catch(() => {});
 }
 
 /** Sets the brightness by the middle 10 km, once for a place and date. */
@@ -147,7 +183,10 @@ function lookFor(date: string, lon: number, lat: number, res: number, wish = '')
   const first = lazy(() => {
     // The squares around are needed next, so their lists need not wait.
     for (const t of squaresFor(wide)) void listScenes(t, date, date).catch(() => {});
-    return filesFor(boxAround(lon, lat, 100), date, '', [...COLOUR, 'SCL']).then((f) => (f.some((x) => x.scene.platform === wish) ? wish : f[0]?.scene.platform ?? ''));
+    return soonFor(boxAround(lon, lat, 100), date, '', [...COLOUR, 'SCL']).then(async ({ files, rest }) => {
+      const has = (f: File[]) => f.some((x) => x.scene.platform === wish);
+      return wish && (has(files) || has(await rest())) ? wish : files[0]?.scene.platform ?? '';
+    });
   });
   let going = new AbortController();
   const stretch = lazy(async () => {
@@ -169,7 +208,15 @@ function lookFor(date: string, lon: number, lat: number, res: number, wish = '')
     const { data: [scl] } = await ofDay(boxAround(lon, lat, 10_000), Math.round(10_000 / res), date, ['SCL'], await first(), new AbortController().signal);
     return scl.filter((v) => v === SNOW).length >= scl.length * 0.05;
   });
-  const look: Look = { date, first, stretch, from: BANDS, snowy, stop: () => going.abort() };
+  const rough = lazy(async () => {
+    const { data } = await ofDay(wide, 40, date, COLOURS, await first(), new AbortController().signal);
+    // What is bright in all colours counts as cloud.
+    let mask = Uint8Array.from(data[0], (v, i) => (Math.min(v, data[1][i], data[2][i]) > 1100 ? 0 : 1));
+    // With a lot of it, ESA's classes tell, as they do for the real photo. Under smoke the brightness is quite different.
+    if (shareOf(mask) < 0.7) mask = maskFrom((await ofDay(wide, 40, date, ['SCL'], await first(), new AbortController().signal)).data[0]);
+    return stretchFor(data.map((d) => Float32Array.from(d, (v) => (v ? v / 10_000 : NaN))), mask);
+  });
+  const look: Look = { date, first, stretch, from: BANDS, snowy, stop: () => going.abort(), rough, quick: false, onQuick: [] };
   return look;
 }
 
@@ -178,13 +225,38 @@ function lazy<T>(make: () => Promise<T>): () => Promise<T> {
   return () => { if (!p) { p = make(); p.catch(() => { p = undefined; }); } return p; };
 }
 
-const ofDay = async (box: Box, n: number, date: string, bands: string[], first: string, signal: AbortSignal) => read(box, n, bands, sourcesOf(await filesFor(box, date, first, bands)), signal);
+const soonFor = (box: Box, date: string, first: string, bands: string[]) => filesSoon(box, date, first, (s) => { for (const b of new Set(bands.map(fileOf))) void openCog(`${s.url}${b === '~' ? 'TCI' : b}.tif`).catch(() => {}); });
+const ofDay = async (box: Box, n: number, date: string, bands: string[], first: string, signal: AbortSignal) => {
+  const { files, rest } = await soonFor(box, date, first, bands);
+  // The rest of the preview is not worth waiting for.
+  return read(box, n, bands, sourcesOf(files), signal, false, bands === COLOURS ? async () => [] : async () => sourcesOf(await rest()));
+};
 
 /** Bands of each map made from the photo. The index maps also need ESA's classes, to leave cloud out. */
 const NEEDS: Partial<Record<MapLayer, string[]>> = { photo: BANDS, infrared: ['B08', 'B04', 'B03'], ndvi: ['B08', 'B04', 'SCL'], ndwi: ['B03', 'B08', 'SCL'], ndbi: ['B11', 'B08', 'SCL'], fire: [...FIRE_VIEW.bands] };
 const CLOUD = [222, 226, 233, 255];
 
 interface Piece { px: Uint8ClampedArray; w: number; seen?: number[] }
+
+/** The first, blurry picture, made of the tiny preview alone. Null when there is none. */
+async function paintQuick(look: Look, z: number, x: number, y: number, size: number, signal: AbortSignal): Promise<Piece | null> {
+  const { data, empty } = await ofDay(boxOf(z, x, y), size, look.date, COLOURS, await look.first(), signal);
+  if (empty === size * size) return null;
+  const s = await look.rough();
+  // Thick smoke is brighter than the preview can hold, and would be plain white. The real photo comes first then.
+  if (s.hi > 0.95 * (WHITE / 10_000)) return null;
+  look.quick = true;
+  for (const go of look.onQuick.splice(0)) go();
+  return { px: tones(data, s), w: size };
+}
+
+/** Stored numbers as colours. The red one is toned down for infrared, as plants reflect far more of it than visible light. */
+function tones([a, b, c]: ArrayLike<number>[], { lo, hi }: Stretch, red = 1): Uint8ClampedArray {
+  const px = new Uint8ClampedArray(a.length * 4), out = new Uint32Array(px.buffer);
+  const tone = (v: number) => Math.round(255 * Math.min(1, Math.max(0, (v / 10_000 - lo) / (hi - lo))) ** 0.75);
+  for (let i = 0; i < out.length; i++) if (a[i]) out[i] = 0xff000000 | (tone(c[i]) << 16) | (tone(b[i]) << 8) | tone(a[i] * red);
+  return px;
+}
 
 async function paint(look: Look, layer: MapLayer, extra: string, z: number, x: number, y: number, size: number, signal: AbortSignal): Promise<Piece> {
   const box = boxOf(z, x, y);
@@ -214,15 +286,7 @@ async function paint(look: Look, layer: MapLayer, extra: string, z: number, x: n
   // Fixed colours, the same on every date. Cloud and smoke are not taken out.
   if (layer === 'fire') return { px: paintFire(data, 1e-4), w: size };
   const [a, b, c] = data;
-  if (s) {
-    const { lo, hi } = await s;
-    const px = new Uint8ClampedArray(size * size * 4), out = new Uint32Array(px.buffer);
-    const tone = (v: number) => Math.round(255 * Math.min(1, Math.max(0, (v / 10_000 - lo) / (hi - lo))) ** 0.75);
-    // Plants reflect far more infrared than visible light, so it is toned down to match.
-    const red = layer === 'infrared' ? 0.45 : 1;
-    for (let i = 0; i < out.length; i++) if (a[i]) out[i] = 0xff000000 | (tone(c[i]) << 16) | (tone(b[i]) << 8) | tone(a[i] * red);
-    return { px, w: size };
-  }
+  if (s) return { px: tones(data, await s, layer === 'infrared' ? 0.45 : 1), w: size };
   const index = new Float32Array(size * size).fill(NaN);
   for (let i = 0; i < index.length; i++) if (a[i] && !isHidden(c[i])) index[i] = (a[i] - b[i]) / (a[i] + b[i]);
   const px = paintRamp(index, RAMPS[layer as 'ndvi']);
@@ -326,7 +390,7 @@ const helper = ({ lon, lat, size }: Aoi, tile: MgrsTile, images: Hint[] | null):
 /** Metres per pixel for judging haze. Large areas use the same coarse copy as the first photo. */
 const COARSE_HAZE = 130, FINE_HAZE = 80;
 
-async function answer(q: Question, signal: AbortSignal, cloudy: () => void): Promise<Replies[keyof Replies]> {
+async function answer(q: Question, signal: AbortSignal, cloudy: () => void, guess: (s: Scene) => void): Promise<Replies[keyof Replies]> {
   if (q.what === 'heights') return heightsIn(q);
   if (q.what === 'range') {
     const turn = Math.floor((q.west + q.east + 360) / 720), box = { x0: xOf(q.west) - turn, x1: xOf(q.east) - turn, y0: yOf(q.north), y1: yOf(q.south) };
@@ -358,7 +422,7 @@ async function answer(q: Question, signal: AbortSignal, cloudy: () => void): Pro
   // The catalogue knows the images of half a year around the date in one answer.
   const [tile, images] = await Promise.all([resolveTile(aoi), findImages(lon, lat, ...spanAround(q.date, FAR, q.today))]);
   if (!tile) return 'no images';
-  const grid = makeGrid(aoi, tile, 20), known = images?.in(tile), help = helper(aoi, tile, known?.length ? known : null);
+  const grid = makeGrid(aoi, tile, 20), known = images?.in(tile), help = { ...helper(aoi, tile, known?.length ? known : null), guess: (s: Scene) => { if (!signal.aborted) guess(s); } };
   const look = q.above === undefined ? await findClear(tile, grid, q.date, q.today, stale, cloudy, help) : await findClearer(tile, grid, q.date, q.today, q.above, stale, help);
   return look && look.clear >= 0.05 ? { date: look.scene.date, platform: look.scene.platform, clear: look.clear, hazy: look.hazy } : null;
 }
@@ -406,6 +470,17 @@ const coarse = new Set<Promise<unknown>>();
 
 self.onmessage = async ({ data: m }: MessageEvent<Ask>) => {
   if (m.type === 'start') { keepUpTo(m.memory); saveUpTo(m.disk); }
+  if (m.type === 'soon') {
+    warm();
+    const photo = m.layer === 'photo' || m.layer === 'infrared';
+    if (m.date && !photo) void soonFor(boxAround(m.lon, m.lat, 100), m.date, '', NEEDS[m.layer] ?? ['SCL']).catch(() => {});
+    else if (m.date) {
+      const l = lookFor(m.date, m.lon, m.lat, m.res);
+      void l.stretch().catch(() => {});
+      void soonFor(boxAround(m.lon, m.lat, 100), m.date, '', []).then(({ files }) => files[0] && previewOf(files[0].scene)).catch(() => {});
+    } else { void resolveTile({ lon: m.lon, lat: m.lat, size: 10_000 }).catch(() => {}); void findImages(m.lon, m.lat, ...spanAround(m.near, FAR, m.today)); }
+  }
+  if (m.type === 'place' || (m.type === 'ask' && m.what === 'find')) warm();
   if (m.type === 'place') looks.set(m.key, lookFor(m.date, m.lon, m.lat, m.res, m.first));
   if (m.type === 'quiet' || m.type === 'drop') looks.get(m.key)?.stop();
   if (m.type === 'drop') { looks.delete(m.key); if (early?.key === m.key) endAhead(true); }
@@ -414,7 +489,7 @@ self.onmessage = async ({ data: m }: MessageEvent<Ask>) => {
   if (m.type === 'ask') {
     const stop = new AbortController();
     running.set(m.id, stop);
-    try { send({ type: 'reply', id: m.id, value: await answer(m, stop.signal, () => send({ type: 'cloudy', id: m.id })) }); } catch (e) { send({ type: 'reply', id: m.id, error: String(e) }); } finally { running.delete(m.id); }
+    try { send({ type: 'reply', id: m.id, value: await answer(m, stop.signal, () => send({ type: 'cloudy', id: m.id }), (s) => send({ type: 'guess', id: m.id, date: s.date, platform: s.platform })) }); } catch (e) { send({ type: 'reply', id: m.id, error: String(e) }); } finally { running.delete(m.id); }
   }
   if (m.type !== 'tile') { if ((m.type === 'ask' && m.what === 'find') || m.type === 'place') endAhead(true); return; }
   endAhead();
@@ -423,6 +498,16 @@ self.onmessage = async ({ data: m }: MessageEvent<Ask>) => {
   try {
     const look = looks.get(m.key);
     if (!look) throw new Error('No date chosen.');
+    if (m.quick) {
+      const p = await paintQuick(look, m.z, m.x, m.y, m.size, stop.signal), image = await createImageBitmap(new ImageData((p?.px ?? new Uint8ClampedArray(4)) as Uint8ClampedArray<ArrayBuffer>, p?.w ?? 1, p?.w ?? 1));
+      send({ type: 'tile', id: m.id, image, blank: !p }, [image]);
+      return;
+    }
+    // With the preview on show, nothing blurry has to come first, so the sharp blocks start while the brightness is worked out.
+    if (!m.coarse && m.layer === 'photo') {
+      const go = () => { if (!stop.signal.aborted) void look.first().then((f) => ofDay(boxOf(m.z, m.x, m.y), m.size, look.date, COLOUR, f, stop.signal)).catch(() => {}); };
+      if (look.quick) go(); else look.onQuick.push(go);
+    }
     // Sharp blocks are over 1 MB each. Started together, they would hold up the coarse photo.
     if (!m.coarse) { if (m.layer === 'photo' || m.layer === 'infrared') await look.stretch(); while (coarse.size) await Promise.allSettled(coarse); stop.signal.throwIfAborted(); }
     const work = paint(look, m.layer, m.extra, m.z, m.x, m.y, m.size, stop.signal);
