@@ -21,10 +21,10 @@ export class Engine {
   readonly maps = new Map<string, Satellite>();
   bytes = 0;
 
-  constructor(memory: number) {
+  constructor(memory: number, disk: number) {
     // The worker decides the order and shares downloads, so the map need not hold requests back.
     setMaxParallelImageRequests(512);
-    this.ask({ type: 'start', memory });
+    this.ask({ type: 'start', memory, disk });
     this.worker.onmessage = ({ data: a }: MessageEvent<Answer>) => {
       if (a.type === 'bytes') { this.bytes = a.bytes; return; }
       if (a.type === 'cloudy') { this.questions.get(a.id)?.cloudy?.(); return; }

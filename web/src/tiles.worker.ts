@@ -11,13 +11,14 @@ import { paintClasses, yearsFor } from './lib/landcover';
 import { boxAround, boxOf, inside, latOf, levelFor, lonOf, mesh, metresPerPixel, needed, squaresFor, xOf, yOf, type Box, type Ring } from './lib/mosaic';
 import { daysBetween, FAR, findClear, findClearer, hints, isHidden, listScenes, maskFrom, pixelShift, quickHaze, resolveTile, sceneMeta, shareOf, SNOW, spanAround, WATER, type Helper, type Hint } from './lib/scenes';
 import { at, filesFor as filesOf, spotsIn, type File } from './lib/files';
+import { saveUpTo } from './lib/saved';
 import { openWater } from './lib/surface';
 import { heightWindow, slopeAndShade } from './lib/terrain';
 import type { LayerId } from './link';
 
 export type MapLayer = LayerId;
 export type Ask =
-  | { type: 'start'; memory: number }
+  | { type: 'start'; memory: number; /** Most bytes to keep on this device. */ disk: number }
   | { type: 'place'; key: string; date: string; lon: number; lat: number; /** Metres per pixel of the coarse photo, which also sets the brightness. */ res: number; /** The satellite to prefer, when known. */ first?: string }
   | { type: 'tile'; id: number; key: string; layer: MapLayer; /** Land cover year, the lowest and highest height as "0_500", the colour ends and formula as "0_1_B08 / B04", or the place key of the date to compare with. */ extra: string; coarse: boolean; /** Pixels along one side. Fewer means coarser data. */ size: number; z: number; x: number; y: number }
   | { type: 'stop'; id: number }
@@ -404,7 +405,7 @@ const running = new Map<number, AbortController>();
 const coarse = new Set<Promise<unknown>>();
 
 self.onmessage = async ({ data: m }: MessageEvent<Ask>) => {
-  if (m.type === 'start') keepUpTo(m.memory);
+  if (m.type === 'start') { keepUpTo(m.memory); saveUpTo(m.disk); }
   if (m.type === 'place') looks.set(m.key, lookFor(m.date, m.lon, m.lat, m.res, m.first));
   if (m.type === 'quiet' || m.type === 'drop') looks.get(m.key)?.stop();
   if (m.type === 'drop') { looks.delete(m.key); if (early?.key === m.key) endAhead(true); }

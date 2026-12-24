@@ -10,6 +10,7 @@ import { differentSeasons, yearsBefore } from './lib/change';
 import { MAX_LAT, type Aoi } from './lib/grid';
 import { cssRamp, RAMPS } from './lib/indices';
 import { CLASSES } from './lib/landcover';
+import { clearSaved, savedBytes } from './lib/saved';
 import { isoDay } from './lib/scenes';
 import { FIRST_DAY, fromHash, isDay, toHash, today, type Dated } from './link';
 import { addStreets, BLANK } from './map';
@@ -60,7 +61,7 @@ if (!phone) map.addControl(new NavigationControl({ showCompass: false }), 'top-r
 map.addControl(new ScaleControl({}), 'bottom-left');
 map.addControl(new AttributionControl({ compact: true, customAttribution: ['Contains modified Copernicus Sentinel data, hosted by Element 84', 'Land cover: Impact Observatory, Microsoft, Esri, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>', 'Tree loss: <a href="https://developers.google.com/earth-engine/datasets/catalog/UMD_hansen_global_forest_change_2025_v1_13" target="_blank" rel="noopener">Hansen, University of Maryland</a>, CC BY 4.0', 'Elevation: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Terrain Tiles</a>, SRTM and others', 'A first look, not a survey', '<a href="https://github.com/aldinorizaldy/GeoMata" target="_blank" rel="noopener">Source code</a>'] }), 'bottom-right');
 
-const engine = new Engine(phone ? 96e6 : 300e6), base = new Satellite(map, engine);
+const engine = new Engine(phone ? 96e6 : 300e6, phone ? 50e6 : 200e6), base = new Satellite(map, engine);
 
 /** One date on show. Only the visitor's own choice changes it, never a drag. */
 interface Shown { day: string; mode: 'clearest' | 'exact'; /** The date to look near, or the exact day. */ asked: string; clear: number | null; hazy: boolean }
@@ -612,7 +613,24 @@ function togglePanel(open: boolean, which = editing) {
   const s = side();
   // The clearest image skips smoke, and so the fires. In Fire view the day that is picked is the day on show.
   if (open && layer === 'fire' && !searching && s.mode === 'clearest' && s.day) { s.mode = 'exact'; s.asked = s.day; s.clear = null; drawDate(); }
+  if (open) void drawSaved();
   if (open) void drawMonth((s.day || s.asked || yearsBefore(now.day || today(), 1)).slice(0, 7));
+}
+
+/** How much satellite data this device keeps, with a way to remove it. */
+async function drawSaved() {
+  const mb = Math.round(await savedBytes().catch(() => 0) / 1e6), p = $('saved').querySelector('p')!;
+  $('saved').hidden = !mb;
+  $('saved-clear').hidden = false;
+  p.textContent = `${mb} MB of images you viewed are saved on this device, so the same places open faster next time.`;
+}
+async function removeSaved() {
+  const p = $('saved').querySelector('p')!;
+  try {
+    await clearSaved();
+    $('saved-clear').hidden = true;
+    p.textContent = 'Saved images were cleared. New images you view will be saved again.';
+  } catch { p.textContent = 'This browser did not clear the images. Clear the data of this site in the browser settings.'; }
 }
 
 function bindSlider() {
@@ -644,6 +662,7 @@ function bind() {
   base.onSeen = () => { if (layer === 'cover' && drawn) legend(); };
   bindSearch((lat, lon) => { undecided = false; openPlace({ lat, lon, zoom: CLOSE }); });
   bindSlider();
+  $('saved-clear').onclick = () => void removeSaved();
   for (const [id, which] of [['day', 'now'], ['day-then', 'then']] as const) $(id).onclick = () => togglePanel(!!$('dates').hidden || editing !== which, which);
   $('compare').onclick = askSecond;
   $('uncompare').onclick = stopComparing;

@@ -39,6 +39,9 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
   two dates are compared, or for land cover, height, slope, change and custom maps. It stops when the map needs something.
 - **Two addresses:** browsers allow six downloads at a time per address. The archive has two, and neighbouring pieces of
   one file take turns between them.
+- **Saved on the device:** `src/lib/saved.ts` keeps the downloaded pieces in IndexedDB, up to about 200 MB, or 50 MB on
+  phones. The longest unused go first. Only the draggable map saves. "Clear saved images" under the date removes them,
+  and so does "Forget my plots", because the images could show where the plots were.
 - **The date never changes by itself.** Dragging loads the neighbours of the same day. Where that day has no
   image or is cloudy, the page offers another date.
 - **Comparing** lays a second map over the first and cuts it at the slider. What the slider hides stays coarse

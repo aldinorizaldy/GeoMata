@@ -17,6 +17,7 @@ import { around, boundsOf, extent, hectaresOf, mistakeIn, type Bounds, type Pt, 
 import { FIRST_COUNTED, LAST_LOSS, recentLoss } from './lib/treeloss';
 import { FIRST_DAY, isDay, today } from './link';
 import { MARKS, PlotMap, type Mark } from './plotmap';
+import { clearSaved } from './lib/saved';
 import { forgetPlots, keepPlots, keptPlots } from './plotstore';
 import type { Dates, Pictures, Report, Task } from './plots.worker';
 import { block, table, warn, type Line } from './report';
@@ -295,15 +296,16 @@ export class Plots {
   }
 
   private async forget() {
-    if (!confirm('Remove all plots and results from this page and from this device?')) return;
+    if (!confirm('Remove all plots, results and saved satellite images from this page and from this device?')) return;
     this.worker?.terminate(); this.worker = null;
     this.clearSeries();
     this.plots = []; this.view = 'list'; this.naming = null; this.remember = false;
     localStorage.removeItem(REMEMBER);
     this.clearPrint();
     let kept = false;
-    try { await forgetPlots(); } catch { kept = true; }
-    this.notes = [kept ? { text: 'The plots left this page, but this browser did not remove its copy. Clear the data of this site in the browser settings.', bad: true } : { text: 'All plots were removed.' }];
+    // Saved images could show where the plots were.
+    try { await forgetPlots(); await clearSaved(); } catch { kept = true; }
+    this.notes = [kept ? { text: 'The plots left this page, but this browser did not remove everything it kept. Clear the data of this site in the browser settings.', bad: true } : { text: 'All plots and saved images were removed.' }];
     this.changed();
     $('plots-title').focus();
   }

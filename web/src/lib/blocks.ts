@@ -4,6 +4,7 @@
  */
 import { getDecoder } from 'geotiff';
 import { spread, tiff } from './raster';
+import { save, saved } from './saved';
 
 interface Level { /** Metres per pixel. */ res: number; w: number; h: number; block: number; across: number; /** Where a block starts and its size in the file. */ find: (i: number) => Promise<[number, number]>; bits: number; /** Numbers per pixel: 3 in the colour file, 1 in all others. */ per: number; packing: number; steps: boolean }
 export interface Cog { url: string; /** Top-left corner in metres. */ x0: number; y1: number; levels: Level[] }
@@ -84,7 +85,9 @@ async function download(c: Cog, level: number, i: number, signal: AbortSignal): 
   const long = l.block ** 2 * l.per, make = (b?: ArrayBuffer): Pixels => (l.bits === 8 ? (b ? new Uint8Array(b) : new Uint8Array(long)) : b ? new Uint16Array(b) : new Uint16Array(long));
   // Blocks without any data may be left out of the file.
   if (!size) return make();
-  const packed = await inLine(level, signal, async () => {
+  const name = `${c.url}|${from}`, here = await saved(name, size);
+  signal.throwIfAborted();
+  const packed = here ?? await inLine(level, signal, async () => {
     for (let again = false; ; again = true) {
       try {
         const r = await fetch(spread(c.url, i % l.across + Math.floor(i / l.across)), { headers: { Range: `bytes=${from}-${from + size - 1}` }, signal });
@@ -93,6 +96,7 @@ async function download(c: Cog, level: number, i: number, signal: AbortSignal): 
       } catch (e) { if (again || signal.aborted) throw e; }
     }
   });
+  if (!here) void save(name, packed);
   const plain = l.packing === LZW
     ? await (await getDecoder(LZW, { tileWidth: l.block, tileHeight: l.block, predictor: 1, bitsPerSample: l.bits, planarConfiguration: 1 } as never)).decodeBlock(packed) as ArrayBuffer
     : await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();

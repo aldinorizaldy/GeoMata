@@ -173,6 +173,8 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
 #modes button { border: 0; background: none; }
 #modes button[aria-pressed='true'] { background: var(--paper); color: var(--accent); box-shadow: 0 1px 3px rgb(16 19 26 / 0.16); }
 #month { margin-top: 14px; }
+#saved { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+#saved .note { margin: 0 0 8px; }
 #month-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 #month-bar b { font-weight: 620; }
 #month-bar button { width: 44px; padding: 0; font-size: 20px; }
