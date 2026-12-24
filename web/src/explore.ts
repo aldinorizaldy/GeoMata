@@ -283,10 +283,18 @@ function measure() {
   if (sharp || searching || !drawn || t < ready || map.getZoom() < MIN_ZOOM) return;
   const s = (v: number) => ((v - since) / 1000).toFixed(1), all = sliding() && over ? [base, over.photo] : [base];
   if (!coarse && all.every((m) => m.visible())) coarse = t;
-  if (all.every((m) => m.complete('sharp'))) { sharp = t; coarse ||= t; }
+  if (all.every((m) => m.complete('sharp'))) { sharp = t; coarse ||= t; clearTimeout(soon); soon = window.setTimeout(loadAhead, 500); }
   if (coarse && $('status').textContent === 'Loading…') say();
   if (coarse) times[what] = `first ${s(coarse)} s, ${sharp ? `sharp ${s(sharp)} s, ${((engine.bytes - before) / 1e6).toFixed(1)} MB` : 'sharpening…'}`;
   drawTimes();
+}
+
+let soon = 0;
+/** Loads what may be wanted next, once all on screen is here. Much less on phones, and nothing when the browser is asked to save data. */
+function loadAhead() {
+  const net = (navigator as { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  if (net?.saveData || /2g/.test(net?.effectiveType ?? '') || document.hidden || !sharp || !drawn || searching || sliding() || map.isMoving() || map.getZoom() < MIN_ZOOM) return;
+  if (phone) base.ahead(2e6, 20e6); else base.ahead(4e6, 60e6);
 }
 
 function say(text = '', busy = false) {

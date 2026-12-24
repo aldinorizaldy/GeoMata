@@ -1,14 +1,14 @@
 /** Makes the pieces of the draggable satellite photo, away from the page so that dragging stays smooth. */
 import { countBytes } from './lib/meter';
-import { keepUpTo, openCog, readWindow, WHITE } from './lib/blocks';
+import { affordable, keepUpTo, missing, openCog, readAhead, readWindow, WHITE, type Cog, type Soon } from './lib/blocks';
 import { findImages } from './lib/catalogue';
 import { ndviChange } from './lib/change';
 import { FIRE_VIEW, paintFire } from './lib/fire';
 import { rangeOf, readFormula, runFormula, titleOf, type Formula } from './lib/formula';
-import { isSouth, makeGrid, tileAt, type Aoi, type MgrsTile } from './lib/grid';
+import { isSouth, makeGrid, tileAt, toUtm, type Aoi, type MgrsTile } from './lib/grid';
 import { paintRamp, RAMPS, stretchFor, type Stretch } from './lib/indices';
 import { paintClasses, yearsFor } from './lib/landcover';
-import { boxAround, boxOf, inside, levelFor, mesh, metresPerPixel, needed, squaresFor, xOf, yOf, type Box, type Ring } from './lib/mosaic';
+import { boxAround, boxOf, inside, latOf, levelFor, lonOf, mesh, metresPerPixel, needed, squaresFor, xOf, yOf, type Box, type Ring } from './lib/mosaic';
 import { daysBetween, FAR, findClear, findClearer, hints, isHidden, listScenes, maskFrom, pixelShift, quickHaze, resolveTile, sceneMeta, shareOf, SNOW, spanAround, WATER, type Helper, type Hint } from './lib/scenes';
 import { at, filesFor as filesOf, spotsIn, type File } from './lib/files';
 import { openWater } from './lib/surface';
@@ -21,6 +21,8 @@ export type Ask =
   | { type: 'place'; key: string; date: string; lon: number; lat: number; /** Metres per pixel of the coarse photo, which also sets the brightness. */ res: number; /** The satellite to prefer, when known. */ first?: string }
   | { type: 'tile'; id: number; key: string; layer: MapLayer; /** Land cover year, the lowest and highest height as "0_500", the colour ends and formula as "0_1_B08 / B04", or the place key of the date to compare with. */ extra: string; coarse: boolean; /** Pixels along one side. Fewer means coarser data. */ size: number; z: number; x: number; y: number }
   | { type: 'stop'; id: number }
+  /** Everything on screen is here. Loads what may be wanted next. */
+  | ({ type: 'ahead'; key: string; layer: MapLayer; /** Level of the sharp pieces on screen. */ z: number; /** Most bytes for the ground around, and again for zooming in. */ each: number; /** Most bytes since the page opened. */ most: number } & Box)
   /** The map on show needs no photo. */
   | { type: 'quiet'; key: string }
   /** This date is no longer on show. */
@@ -71,6 +73,14 @@ const COLOUR = ['TCI:0', 'TCI:1', 'TCI:2'];
 const fileOf = (band: string) => band.split(':')[0];
 /** The start of each file is needed next, so it need not wait for the details. */
 const filesFor = (box: Box, date: string, first = '', early = COLOUR) => filesOf(box, date, first, (s) => { for (const b of new Set(early.map(fileOf))) void openCog(`${s.url}${b}.tif`).catch(() => {}); });
+/** The copy of a file, and the pixels of it, that a piece needs. Null when the piece is outside. */
+function partOf(c: Cog, m: ReturnType<typeof mesh>, wanted: number) {
+  const west = Math.min(...m.x), east = Math.max(...m.x), low = Math.min(...m.y), high = Math.max(...m.y);
+  const i = levelFor(c.levels.map((l) => l.res), wanted), l = c.levels[i];
+  const x = Math.floor((west - c.x0) / l.res) - 1, y = Math.floor((c.y1 - high) / l.res) - 1;
+  const w = Math.ceil((east - west) / l.res) + 4, h = Math.ceil((high - low) / l.res) + 4;
+  return x >= l.w || y >= l.h || x + w <= 0 || y + h <= 0 ? null : { i, res: l.res, x, y, w, h };
+}
 /**
  * Bands over a box, `n` by `n` pixels, as stored numbers with ESA's shift removed. 0 is no data.
  * Later files only fill what the earlier ones leave empty.
@@ -80,13 +90,10 @@ async function read(box: Box, n: number, bands: string[], files: Source[], signa
   signal.throwIfAborted();
   const open = async (f: Source) => {
     const m = mesh(box, f.zone, f.south);
-    const west = Math.min(...m.x), east = Math.max(...m.x), low = Math.min(...m.y), high = Math.max(...m.y);
     const [shift, ...parts] = await Promise.all([bands.some((b) => /^B/.test(b)) ? f.shift() : 0, ...bands.map(async (b) => {
-      const c = await openCog(f.url(b)), i = levelFor(c.levels.map((l) => l.res), wanted), l = c.levels[i];
-      const x = Math.floor((west - c.x0) / l.res) - 1, y = Math.floor((c.y1 - high) / l.res) - 1;
-      const w = Math.ceil((east - west) / l.res) + 4, h = Math.ceil((high - low) / l.res) + 4;
-      if (x >= l.w || y >= l.h || x + w <= 0 || y + h <= 0) return null;
-      return { c, res: l.res, win: await readWindow(c, i, x, y, w, h, signal, Number(b.split(':')[1] ?? 0)) };
+      const c = await openCog(f.url(b)), p = partOf(c, m, wanted);
+      if (!p) return null;
+      return { c, res: p.res, win: await readWindow(c, p.i, p.x, p.y, p.w, p.h, signal, Number(b.split(':')[1] ?? 0)) };
     })]);
     return { m, shift: shift ?? 0, parts };
   };
@@ -355,6 +362,44 @@ async function answer(q: Question, signal: AbortSignal, cloudy: () => void): Pro
   return look && look.clear >= 0.05 ? { date: look.scene.date, platform: look.scene.platform, clear: look.clear, hazy: look.hazy } : null;
 }
 
+/** Farthest level of the sharp map, the same as in `satellite.ts`. */
+const DEEPEST = 14;
+let early: { key: string; go: boolean; stop: AbortController } | undefined, spent = 0;
+/** Ends loading ahead. Blocks on their way go on for a moment, because the map may be about to ask for them. */
+function endAhead(now = false) {
+  if (!early) return;
+  early.go = false;
+  if (now) { early.stop.abort(); early = undefined; }
+}
+
+/** Loads the ground just outside the screen, and the finer copy of its middle, nearest first. */
+async function ahead(m: Extract<Ask, { type: 'ahead' }>) {
+  endAhead(true);
+  const look = looks.get(m.key), mine = early = { key: m.key, go: true, stop: new AbortController() }, signal = mine.stop.signal;
+  if (!look || !NEEDS[m.layer] || spent >= m.most) return;
+  if (m.layer === 'photo') await look.stretch();
+  const bands = m.layer === 'photo' ? look.from : NEEDS[m.layer]!, names = [...new Set(bands.map(fileOf))], first = await look.first();
+  const w = m.x1 - m.x0, h = m.y1 - m.y0, x = (m.x0 + m.x1) / 2, y = (m.y0 + m.y1) / 2;
+  /** Goes through the pieces the map would ask for, by the same rules, so the same files are chosen. `share` is the part of the screen on each side of its middle. */
+  const find = async (share: number, z: number, size: number): Promise<Soon[]> => {
+    const n = 2 ** z, boxes: Box[] = [], out = new Map<string, Soon>();
+    for (let r = Math.max(0, Math.floor((y - h * share) * n)); r < Math.min(n, (y + h * share) * n); r++) for (let c = Math.floor((x - w * share) * n); c < (x + w * share) * n; c++) if (c >= 0 && c < n) boxes.push(boxOf(z, c, r));
+    await Promise.all(boxes.map(async (box) => {
+      const files = needed(sourcesOf(await filesFor(box, look.date, first, bands)), spotsIn(box));
+      await Promise.all(files.flatMap((f) => names.map(async (b) => {
+        const c = await openCog(f.url(b)), part = partOf(c, mesh(box, f.zone, f.south), metresPerPixel(box, size));
+        if (part) for (const s of await missing(c, part.i, part.x, part.y, part.w, part.h, ...toUtm(f.zone, f.south, lonOf(x), latOf(y)))) out.set(`${c.url}|${s.level}|${s.i}`, s);
+      })));
+    }));
+    return [...out.values()];
+  };
+  // The blurry pieces show first, so they must be here too.
+  const [blurry, around, closer] = await Promise.all([find(1, Math.max(10, m.z - 1), 64), find(1, m.z, 256), m.z < DEEPEST ? find(0.25, m.z + 1, 256) : []]);
+  const a = affordable(around, m.each), b = affordable(closer, m.each), list = affordable(blurry, m.each);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) list.push(...[a[i], b[i]].filter((s) => !!s));
+  await readAhead(list, () => mine.go && spent < m.most, signal, (n) => { spent += n; });
+}
+
 const running = new Map<number, AbortController>();
 const coarse = new Set<Promise<unknown>>();
 
@@ -362,14 +407,16 @@ self.onmessage = async ({ data: m }: MessageEvent<Ask>) => {
   if (m.type === 'start') keepUpTo(m.memory);
   if (m.type === 'place') looks.set(m.key, lookFor(m.date, m.lon, m.lat, m.res, m.first));
   if (m.type === 'quiet' || m.type === 'drop') looks.get(m.key)?.stop();
-  if (m.type === 'drop') looks.delete(m.key);
+  if (m.type === 'drop') { looks.delete(m.key); if (early?.key === m.key) endAhead(true); }
+  if (m.type === 'ahead') ahead(m).catch(() => {});
   if (m.type === 'stop') running.get(m.id)?.abort();
   if (m.type === 'ask') {
     const stop = new AbortController();
     running.set(m.id, stop);
     try { send({ type: 'reply', id: m.id, value: await answer(m, stop.signal, () => send({ type: 'cloudy', id: m.id })) }); } catch (e) { send({ type: 'reply', id: m.id, error: String(e) }); } finally { running.delete(m.id); }
   }
-  if (m.type !== 'tile') return;
+  if (m.type !== 'tile') { if ((m.type === 'ask' && m.what === 'find') || m.type === 'place') endAhead(true); return; }
+  endAhead();
   const stop = new AbortController();
   running.set(m.id, stop);
   try {
@@ -378,6 +425,7 @@ self.onmessage = async ({ data: m }: MessageEvent<Ask>) => {
     // Sharp blocks are over 1 MB each. Started together, they would hold up the coarse photo.
     if (!m.coarse) { if (m.layer === 'photo' || m.layer === 'infrared') await look.stretch(); while (coarse.size) await Promise.allSettled(coarse); stop.signal.throwIfAborted(); }
     const work = paint(look, m.layer, m.extra, m.z, m.x, m.y, m.size, stop.signal);
+    if (!m.coarse) { const old = early; if (old) setTimeout(() => { if (early === old && !old.go) endAhead(true); }, 200); }
     if (m.coarse) { coarse.add(work); void work.catch(() => {}).finally(() => coarse.delete(work)); }
     const { px, w, seen } = await work, image = await createImageBitmap(new ImageData(px as Uint8ClampedArray<ArrayBuffer>, w, w));
     send({ type: 'tile', id: m.id, image, seen }, [image]);

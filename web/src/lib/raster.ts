@@ -9,10 +9,11 @@ export const keepFiles = (n: number) => { most = n; };
 
 /**
  * Browsers allow six downloads at a time per host. The satellite bucket answers on two addresses, so
- * its files are split between them to load twice as many at once.
+ * its files are split between them to load twice as many at once. Pieces of one file are split too, by
+ * `turn`. The same piece always gets the same address, so the browser finds it again.
  */
-export function spread(url: string): string {
-  const odd = [...url].reduce((n, c) => n + c.charCodeAt(0), 0) % 2;
+export function spread(url: string, turn = 0): string {
+  const odd = ([...url].reduce((n, c) => n + c.charCodeAt(0), 0) + turn) % 2;
   return odd ? url.replace('https://sentinel-cogs.s3.us-west-2.amazonaws.com/', 'https://s3.us-west-2.amazonaws.com/sentinel-cogs/') : url;
 }
 

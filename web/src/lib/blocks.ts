@@ -87,7 +87,7 @@ async function download(c: Cog, level: number, i: number, signal: AbortSignal): 
   const packed = await inLine(level, signal, async () => {
     for (let again = false; ; again = true) {
       try {
-        const r = await fetch(spread(c.url), { headers: { Range: `bytes=${from}-${from + size - 1}` }, signal });
+        const r = await fetch(spread(c.url, i % l.across + Math.floor(i / l.across)), { headers: { Range: `bytes=${from}-${from + size - 1}` }, signal });
         if (r.status !== 206) throw new Error(`The satellite archive answered with error ${r.status}.`);
         return await r.arrayBuffer();
       } catch (e) { if (again || signal.aborted) throw e; }
@@ -122,6 +122,46 @@ function readBlock(c: Cog, level: number, i: number, signal: AbortSignal): Promi
     signal.addEventListener('abort', leave, { once: true });
     entry.result.then(ok, no).finally(() => signal.removeEventListener('abort', leave));
   });
+}
+
+/** A block that may be wanted soon. */
+export interface Soon { c: Cog; level: number; i: number; /** Bytes to download. */ size: number; /** Metres from the middle of the screen to its nearest edge. */ away: number }
+
+/** The blocks of a window that are not here yet. `mx` and `my` are the middle of the screen in metres. */
+export async function missing(c: Cog, level: number, x: number, y: number, w: number, h: number, mx: number, my: number): Promise<Soon[]> {
+  const l = c.levels[level], side = l.block * l.res, out: Promise<Soon>[] = [];
+  for (let by = Math.max(0, Math.floor(y / l.block)); by * l.block < Math.min(y + h, l.h); by++) for (let bx = Math.max(0, Math.floor(x / l.block)); bx * l.block < Math.min(x + w, l.w); bx++) {
+    const i = by * l.across + bx, west = c.x0 + bx * side, north = c.y1 - by * side;
+    if (kept.has(`${c.url}|${level}|${i}`)) continue;
+    const away = Math.hypot(Math.max(west - mx, 0, mx - west - side), Math.max(north - side - my, 0, my - north));
+    out.push(l.find(i).then(([, size]) => ({ c, level, i, size, away })));
+  }
+  return (await Promise.all(out)).filter((s) => s.size > 0);
+}
+
+/** The nearest blocks that fit in so many bytes. Bands of the same place stay together, as one alone is of no use. */
+export function affordable<T extends { size: number; away: number }>(all: T[], bytes: number, most = 12): T[] {
+  const out: T[] = [], sorted = [...all].sort((a, b) => a.away - b.away);
+  for (let i = 0, j = 0; i < sorted.length; i = j) {
+    while (j < sorted.length && sorted[j].away === sorted[i].away) j++;
+    const group = sorted.slice(i, j);
+    bytes -= group.reduce((n, s) => n + s.size, 0);
+    if (bytes < 0 || out.length + group.length > most) break;
+    out.push(...group);
+  }
+  return out;
+}
+
+/** Downloads blocks before they are asked for, a few at a time, so there is always room for what is on screen. No new one starts once `go` says no. */
+export async function readAhead(list: Soon[], go: () => boolean, signal: AbortSignal, started: (bytes: number) => void) {
+  const left = [...list];
+  await Promise.all([1, 2, 3, 4].map(async () => {
+    while (left.length && go()) {
+      const s = left.shift()!;
+      started(s.size);
+      await readBlock(s.c, s.level, s.i, signal).catch(() => {});
+    }
+  }));
 }
 
 export interface Window { data: Pixels; x: number; y: number; w: number; h: number }

@@ -33,6 +33,12 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
   and paints its pieces outside the page, so dragging stays smooth.
 - **Only what is on screen:** each piece reads just its part of the files, from the copy with the right detail.
   A coarse picture comes first, then the sharp one. A map such as Vegetation loads when it is chosen.
+- **Loading ahead:** half a second after all on screen is sharp, the page loads the ground just outside the screen and
+  the next zoom of its middle, nearest first, by the same rules as the pieces themselves. At most 4 MB each, and 60 MB
+  per visit. On phones 2 MB and 20 MB. Nothing is loaded ahead in data-saving mode, on very slow connections, while
+  two dates are compared, or for land cover, height, slope, change and custom maps. It stops when the map needs something.
+- **Two addresses:** browsers allow six downloads at a time per address. The archive has two, and neighbouring pieces of
+  one file take turns between them.
 - **The date never changes by itself.** Dragging loads the neighbours of the same day. Where that day has no
   image or is cloudy, the page offers another date.
 - **Comparing** lays a second map over the first and cuts it at the slider. What the slider hides stays coarse

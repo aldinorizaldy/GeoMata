@@ -76,6 +76,7 @@ export class Satellite {
   /** Shown at once while the real photo loads over it. It belongs to one place and date. */
   still?: Still;
   key = '';
+  private layer: MapLayer = 'photo';
   /** Pieces still on their way, and whether any was asked for since the map was chosen. */
   private open = { coarse: 0, sharp: 0 };
   private asked = { coarse: false, sharp: false };
@@ -154,6 +155,7 @@ export class Satellite {
     const { map, key } = this;
     // The old map goes first, so its colours never sit under the new legend.
     this.hide();
+    this.layer = layer;
     this.seen.clear();
     this.asked = { coarse: false, sharp: false };
     if (layer !== 'photo' && layer !== 'infrared') this.engine.ask({ type: 'quiet', key });
@@ -163,6 +165,12 @@ export class Satellite {
       map.addLayer({ id, type: 'raster', source: id, minzoom: MIN_ZOOM, paint: { 'raster-fade-duration': id === 'sharp' ? 150 : 0, 'raster-resampling': layer === 'cover' ? 'nearest' : 'linear' } });
       if (id === 'coarse' && this.still?.layer === layer) this.addStill(this.still);
     }
+  }
+
+  /** Loads the ground around the screen and the next zoom, so that moving there shows it at once. */
+  ahead(each: number, most: number) {
+    const b = this.map.getBounds(), turn = Math.floor((b.getCenter().lng + 180) / 360);
+    this.engine.ask({ type: 'ahead', key: this.key, layer: this.layer, z: Math.min(DEEPEST, Math.max(WIDEST, Math.round(this.map.getZoom() + 1))), each, most, x0: xOf(b.getWest()) - turn, x1: xOf(b.getEast()) - turn, y0: yOf(b.getNorth()), y1: yOf(b.getSouth()) });
   }
 
   private addStill({ url, lon, lat, zoom, w, h }: Still) {
