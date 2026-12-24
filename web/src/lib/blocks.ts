@@ -12,8 +12,14 @@ export interface Cog { url: string; /** Top-left corner in metres. */ x0: number
 const DEFLATE = new Set([8, 32946]), LZW = 5;
 const cogs = new Map<string, Promise<Cog>>();
 
+/** Layouts that are known without reading the file. See `daily.ts`. */
+let known = (_: string): Cog | undefined => undefined;
+export const useLayouts = (get: typeof known) => { known = get; };
+
 export function openCog(url: string): Promise<Cog> {
   let c = cogs.get(url);
+  const here = c ? undefined : known(url);
+  if (here) cogs.set(url, c = Promise.resolve(here));
   if (!c) {
     c = (async () => {
       const t = await tiff(url), n = await t.getImageCount(), box = (await t.getImage(0)).getBoundingBox();

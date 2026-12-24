@@ -40,7 +40,12 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 - **No waiting in line:** Chrome lets pieces of one file wait for each other when its cache takes part, so pieces are
   fetched with `cache: 'no-store'`. `saved.ts` keeps them instead. Only the start of a file uses the browser's cache.
 - **Neighbours:** a piece does not wait for the lists of the next squares when the first ones cover it (`filesSoon`).
-- **Clearest date:** the catalogue's cloud share decides which images are checked first, and two days further away count
+- **Lists made once a day:** `scripts/prepare.ts` runs on GitHub every night. For each archive square over Indonesia it
+  keeps the images of the last 12 months: how clear and how hazy each 2.5 km cell is, and where the pieces are inside
+  the photo and class files. `src/lib/daily.ts` reads them, so the best date is known at once (`findListed`). The chosen
+  image is still checked in full. Elsewhere, for older dates, or without lists, all is asked as before. They are in the
+  `lists` branch, which keeps no history, and are copied to `daily/` on the site.
+- **Clearest date elsewhere:** the catalogue's cloud share decides which images are checked first, and two days further away count
   as 1% more cloud. One that is clear over the area shows while haze is still checked, and changes only if it fails.
 - **Loading ahead:** half a second after all on screen is sharp, the page loads the ground just outside the screen and
   the next zoom of its middle, nearest first, by the same rules as the pieces themselves. At most 4 MB each, and 60 MB

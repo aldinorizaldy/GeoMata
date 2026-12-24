@@ -1,10 +1,13 @@
 name: Site
 
 # Tests, builds and publishes web/ to the gh-pages branch, which GitHub Pages serves.
+# Once a day it first updates the lists of images over Indonesia, kept in the `lists` branch without history.
 on:
   push:
     branches: [main]
     paths: ['web/**', '.github/workflows/site.yml']
+  schedule:
+    - cron: '40 19 * * *'
   workflow_dispatch:
 
 permissions:
@@ -30,11 +33,29 @@ jobs:
         working-directory: web
       - run: npm run build
         working-directory: web
+      - name: Get the lists of images
+        run: |
+          mkdir -p "$RUNNER_TEMP/daily"
+          if git fetch --depth 1 origin lists; then git archive FETCH_HEAD | tar x -C "$RUNNER_TEMP/daily"; fi
+      - name: Update the lists
+        if: github.event_name != 'push'
+        # Without new lists the site keeps the old ones.
+        continue-on-error: true
+        run: |
+          (cd web && npx vite build --ssr scripts/prepare.ts --outDir scripts/out --emptyOutDir && node scripts/out/prepare.js "$RUNNER_TEMP/new" 95,-11,141,6 "$RUNNER_TEMP/daily")
+          rm -rf "$RUNNER_TEMP/daily" && mv "$RUNNER_TEMP/new" "$RUNNER_TEMP/daily"
+          name=$(git log -1 --format=%an) email=$(git log -1 --format=%ae)
+          git worktree add --orphan -b lists-build "$RUNNER_TEMP/lists"
+          cp -R "$RUNNER_TEMP/daily/." "$RUNNER_TEMP/lists/"
+          git -C "$RUNNER_TEMP/lists" add -A
+          git -C "$RUNNER_TEMP/lists" -c user.name="$name" -c user.email="$email" commit -qm "Update the lists of images"
+          git push --force origin lists-build:lists
       - name: Publish to gh-pages
         run: |
           name=$(git log -1 --format=%an) email=$(git log -1 --format=%ae)
           git worktree add --orphan -b site-build "$RUNNER_TEMP/site"
           cp -R web/dist/. "$RUNNER_TEMP/site/"
+          mkdir -p "$RUNNER_TEMP/site/daily" && cp -R "$RUNNER_TEMP/daily/." "$RUNNER_TEMP/site/daily/"
           touch "$RUNNER_TEMP/site/.nojekyll"
           git -C "$RUNNER_TEMP/site" add -A
           git -C "$RUNNER_TEMP/site" -c user.name="$name" -c user.email="$email" commit -qm "Publish site from ${GITHUB_SHA::7}"

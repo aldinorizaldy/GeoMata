@@ -1,15 +1,16 @@
 /** Makes the pieces of the draggable satellite photo, away from the page so that dragging stays smooth. */
 import { countBytes } from './lib/meter';
-import { affordable, fromColour, keepUpTo, missing, openCog, readAhead, readWindow, WHITE, type Cog, type Soon } from './lib/blocks';
+import { affordable, fromColour, keepUpTo, missing, openCog, readAhead, readWindow, useLayouts, WHITE, type Cog, type Soon } from './lib/blocks';
 import { findImages } from './lib/catalogue';
 import { ndviChange } from './lib/change';
+import { isEmpty, layoutOf, tableFor, useLists } from './lib/daily';
 import { FIRE_VIEW, paintFire } from './lib/fire';
 import { rangeOf, readFormula, runFormula, titleOf, type Formula } from './lib/formula';
 import { isSouth, makeGrid, tileAt, toUtm, type Aoi, type MgrsTile } from './lib/grid';
 import { paintRamp, RAMPS, stretchFor, type Stretch } from './lib/indices';
 import { paintClasses, yearsFor } from './lib/landcover';
 import { boxAround, boxOf, inside, latOf, levelFor, lonOf, mesh, metresPerPixel, needed, squaresFor, xOf, yOf, type Box, type Ring } from './lib/mosaic';
-import { daysBetween, FAR, findClear, findClearer, hints, isHidden, listScenes, maskFrom, once, pixelShift, quickHaze, resolveTile, sceneMeta, shareOf, SNOW, spanAround, WATER, type Helper, type Hint, type Scene } from './lib/scenes';
+import { daysBetween, FAR, findClear, findClearer, findListed, hints, isHidden, isoDay, listScenes, maskFrom, once, pixelShift, quickHaze, ranked, resolveTile, sceneMeta, shareOf, SNOW, spanAround, usePrepared, WATER, type Helper, type Hint, type Scene } from './lib/scenes';
 import { at, filesFor as filesOf, filesSoon, spotsIn, type File } from './lib/files';
 import { spread } from './lib/raster';
 import { saveUpTo } from './lib/saved';
@@ -58,6 +59,11 @@ export interface Replies {
 export type Answer = { type: 'tile'; id: number; image?: ImageBitmap; /** Land cover classes in it. */ seen?: number[]; /** Nothing to show. */ blank?: boolean; error?: string } | { type: 'guess'; id: number; date: string; platform: string } | { type: 'bytes'; bytes: number } | { type: 'reply'; id: number; value?: unknown; error?: string } | { type: 'cloudy'; id: number };
 
 const send = (a: Answer, move: Transferable[] = []) => (self as unknown as Worker).postMessage(a, move);
+
+// Where the lists of `scripts/prepare.ts` are, next to the page.
+useLists(new URL('../daily/', self.location.href).href);
+useLayouts(layoutOf);
+usePrepared(tableFor, isEmpty);
 
 // Counts what is downloaded, so the page can show it.
 countBytes((bytes) => send({ type: 'bytes', bytes }));
@@ -390,6 +396,29 @@ const helper = ({ lon, lat, size }: Aoi, tile: MgrsTile, images: Hint[] | null):
 /** Metres per pixel for judging haze. Large areas use the same coarse copy as the first photo. */
 const COARSE_HAZE = 130, FINE_HAZE = 80;
 
+/** The images around a date from the prepared list. `rest` adds the days since it was made. Null where there is no list. */
+async function listed(tile: MgrsTile, aoi: Aoi, date: string, today: string): Promise<{ now: Hint[]; rest: () => Promise<Hint[]> } | null> {
+  const table = await tableFor(tile), [from, to] = spanAround(date, FAR, today);
+  if (!table || from < table.from) return null;
+  const { lon, lat } = aoi, here = (l: Hint[]) => l.filter((h) => h.scene.date >= from && h.scene.date <= to && inside(h.outline, lon, lat));
+  const now = here(table.hints(makeGrid(aoi, tile, 20)));
+  if (!now.length) return null;
+  const after = isoDay(Date.parse(table.to) + 86_400_000);
+  return { now, rest: async () => {
+    if (to < after) return now;
+    const ids = new Set(now.map((h) => h.scene.id)), late = (await findImages(lon, lat, after, to))?.in(tile) ?? here(await hints(await listScenes(tile, after, to)));
+    return [...now, ...late.filter((h) => !ids.has(h.scene.id))];
+  } };
+}
+/** The image that will most likely be chosen, by the prepared list. */
+const surest = (l: Hint[], date: string): Scene | undefined => ranked(l, date)[0]?.scene;
+
+/** Starts on what a photo needs before the map asks for it. */
+function begin(date: string, lon: number, lat: number, res: number) {
+  void lookFor(date, lon, lat, res).stretch().catch(() => {});
+  void soonFor(boxAround(lon, lat, 100), date, '', []).then(({ files }) => files[0] && previewOf(files[0].scene)).catch(() => {});
+}
+
 async function answer(q: Question, signal: AbortSignal, cloudy: () => void, guess: (s: Scene) => void): Promise<Replies[keyof Replies]> {
   if (q.what === 'heights') return heightsIn(q);
   if (q.what === 'range') {
@@ -420,10 +449,17 @@ async function answer(q: Question, signal: AbortSignal, cloudy: () => void, gues
   }
   const aoi = { lon, lat, size: q.size ?? 10_000 }, stale = () => signal.aborted;
   // The catalogue knows the images of half a year around the date in one answer.
-  const [tile, images] = await Promise.all([resolveTile(aoi), findImages(lon, lat, ...spanAround(q.date, FAR, q.today))]);
+  // Where there is no list, the catalogue is asked at the same time.
+  void tableFor(tileAt(lon, lat)).then((t) => (t ? null : findImages(lon, lat, ...spanAround(q.date, FAR, q.today))));
+  const tile = await resolveTile(aoi);
   if (!tile) return 'no images';
-  const grid = makeGrid(aoi, tile, 20), known = images?.in(tile), help = { ...helper(aoi, tile, known?.length ? known : null), guess: (s: Scene) => { if (!signal.aborted) guess(s); } };
-  const look = q.above === undefined ? await findClear(tile, grid, q.date, q.today, stale, cloudy, help) : await findClearer(tile, grid, q.date, q.today, q.above, stale, help);
+  const list = await listed(tile, aoi, q.date, q.today), sure = list && q.above === undefined ? surest(list.now, q.date) : undefined;
+  let told = false;
+  const tell = (s: Scene) => { if (!told && !signal.aborted) { told = true; guess(s); } };
+  if (sure) tell(sure);
+  const known = list ? await list.rest() : (await findImages(lon, lat, ...spanAround(q.date, FAR, q.today)))?.in(tile);
+  const grid = makeGrid(aoi, tile, 20), help = { ...helper(aoi, tile, known?.length ? known : null), guess: tell };
+  const look = q.above === undefined ? (list && known && await findListed(known, grid, q.date, stale, help)) || await findClear(tile, grid, q.date, q.today, stale, cloudy, help) : await findClearer(tile, grid, q.date, q.today, q.above, stale, help);
   return look && look.clear >= 0.05 ? { date: look.scene.date, platform: look.scene.platform, clear: look.clear, hazy: look.hazy } : null;
 }
 
@@ -471,14 +507,20 @@ const coarse = new Set<Promise<unknown>>();
 self.onmessage = async ({ data: m }: MessageEvent<Ask>) => {
   if (m.type === 'start') { keepUpTo(m.memory); saveUpTo(m.disk); }
   if (m.type === 'soon') {
-    warm();
+    // The page itself has opened the downloads.
+    warmed = Date.now();
     const photo = m.layer === 'photo' || m.layer === 'infrared';
     if (m.date && !photo) void soonFor(boxAround(m.lon, m.lat, 100), m.date, '', NEEDS[m.layer] ?? ['SCL']).catch(() => {});
-    else if (m.date) {
-      const l = lookFor(m.date, m.lon, m.lat, m.res);
-      void l.stretch().catch(() => {});
-      void soonFor(boxAround(m.lon, m.lat, 100), m.date, '', []).then(({ files }) => files[0] && previewOf(files[0].scene)).catch(() => {});
-    } else { void resolveTile({ lon: m.lon, lat: m.lat, size: 10_000 }).catch(() => {}); void findImages(m.lon, m.lat, ...spanAround(m.near, FAR, m.today)); }
+    else if (m.date) begin(m.date, m.lon, m.lat, m.res);
+    else {
+      const aoi = { lon: m.lon, lat: m.lat, size: 10_000 };
+      void tableFor(tileAt(m.lon, m.lat)).then((t) => (t ? null : findImages(m.lon, m.lat, ...spanAround(m.near, FAR, m.today))));
+      void resolveTile(aoi).then(async (tile) => {
+        const list = tile && await listed(tile, aoi, m.near, m.today), sure = list && surest(list.now, m.near);
+        if (list) void list.rest().catch(() => {});
+        if (sure && photo) begin(sure.date, m.lon, m.lat, m.res);
+      }).catch(() => {});
+    }
   }
   if (m.type === 'place' || (m.type === 'ask' && m.what === 'find')) warm();
   if (m.type === 'place') looks.set(m.key, lookFor(m.date, m.lon, m.lat, m.res, m.first));

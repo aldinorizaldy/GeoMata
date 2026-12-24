@@ -53,6 +53,7 @@ export function parseScene(prefix: string): Scene | null {
 /** The tile that holds the square, or null where Sentinel-2 takes no images, such as open ocean. */
 export async function resolveTile(aoi: Aoi): Promise<MgrsTile | null> {
   const tiles = candidateTiles(aoi);
+  for (const t of tiles) if (!await bare(t)) { if (await prepared(t)) return t; break; }
   const found = await Promise.all(tiles.map((t) => listDirs(`${ROOT}${tileKey(t)}/`)));
   return tiles.find((_, i) => found[i].length) ?? null;
 }
@@ -76,7 +77,16 @@ export function monthsBetween(from: string, to: string): string[] {
   return out;
 }
 
+/** Prepared lists of images, where they are used. See `daily.ts`. */
+let prepared = async (_: MgrsTile): Promise<{ from: string; to: string; scenes: Scene[] } | null> => null, bare = async (_: MgrsTile) => false;
+export const usePrepared = (get: typeof prepared, empty: typeof bare) => { prepared = get; bare = empty; };
+/** Keeps the details of an image, so its file need not be read. */
+export const knowScene = (m: SceneMeta) => { void once(m.id, async () => m); };
+
 export async function listScenes(tile: MgrsTile, from: string, to: string): Promise<Scene[]> {
+  if (await bare(tile)) return [];
+  const list = await prepared(tile), here = list && from >= list.from && to <= list.to ? list.scenes.filter((s) => s.date >= from && s.date <= to) : [];
+  if (here.length) return here.sort((a, b) => a.date.localeCompare(b.date) || a.seq - b.seq);
   const dirs = await Promise.all(monthsBetween(from, to).map((m) => listDirs(`${ROOT}${tileKey(tile)}/${m}/`)));
   return dirs.flat().map(parseScene)
     .filter((s): s is Scene => !!s && s.date >= from && s.date <= to)
@@ -235,7 +245,7 @@ export async function pickScene(list: Scene[], grid: Grid, date: string, cancell
   return firstGood(near, grid, date, cancelled, onCloudy, settle, help);
 }
 
-export interface Hint { scene: Scene; /** Cloud over the whole 110 km scene, in percent. */ cloud: number; outline?: Ring[] }
+export interface Hint { scene: Scene; /** Cloud over the whole 110 km scene, in percent. */ cloud: number; outline?: Ring[]; /** Share of the area itself with ground in sight, about, where it was prepared. */ clear?: number; /** How bright its darkest plants are in blue light, about. */ haze?: number }
 
 /** The whole-scene cloud figure sits near the start of the scene file. Unknown ranks near last. */
 export const cloudIn = (text: string) => Number(/"eo:cloud_cover"\s*:\s*([\d.]+)/.exec(text)?.[1] ?? 90);
@@ -268,14 +278,16 @@ export const hints = async (list: Scene[]): Promise<Hint[]> =>
 export async function pickFar(list: Hint[], grid: Grid, date: string, cancelled = () => false, help?: Helper): Promise<Look | null> {
   return firstGood(likely(list, date), grid, date, cancelled, undefined, true, help);
 }
+/** Cloud in percent over the area itself, or else over the whole scene. */
+const cloudOf = (h: Hint) => (h.clear === undefined ? h.cloud : (1 - h.clear) * 100);
 const likely = (list: Hint[], date: string) => {
-  const cost = (h: Hint) => h.cloud + daysBetween(h.scene.date, date) * 0.35;
+  const cost = (h: Hint) => cloudOf(h) + daysBetween(h.scene.date, date) * 0.35;
   return [...list].sort((a, b) => cost(a) - cost(b)).slice(0, 48).map((h) => h.scene);
 };
 
 /** Images near a date, the most promising first. Two days further away count as much as 1% more cloud. */
 export const promising = (list: Hint[], date: string): Hint[] => {
-  const cost = (h: Hint) => h.cloud + daysBetween(h.scene.date, date) * 0.5;
+  const cost = (h: Hint) => cloudOf(h) + daysBetween(h.scene.date, date) * 0.5;
   return list.filter((h) => daysBetween(h.scene.date, date) <= NEAR).sort((a, b) => cost(a) - cost(b) || b.scene.seq - a.scene.seq);
 };
 
@@ -298,8 +310,8 @@ export async function findClear(tile: MgrsTile, grid: Grid, date: string, today:
   };
   const list = help?.images?.map((h) => h.scene).filter((s) => daysBetween(s.date, date) <= NEAR) ?? await listScenes(tile, ...spanAround(date, NEAR, today));
   // With the cloud share of all images known, the most promising go first. Otherwise the nearest do.
-  const ranked = help?.images ? promising(help.images, date) : null;
-  const good = ranked ? await firstGood(ranked.map((h) => h.scene), grid, date, stale, early, false, help) : await pickScene(list, grid, date, stale, early, false, help);
+  const order = help?.images ? promising(help.images, date) : null;
+  const good = order ? await firstGood(order.map((h) => h.scene), grid, date, stale, early, false, help) : await pickScene(list, grid, date, stale, early, false, help);
   if (good || stale()) return good;
   // None near is good. The haze check costs MBs, so it runs only on images that could still win.
   const most = (s: { scene: Scene; clear: number }) => s.clear - daysBetween(s.scene.date, date) * 0.003;
@@ -315,11 +327,37 @@ export async function findClear(tile: MgrsTile, grid: Grid, date: string, today:
 }
 
 /**
+ * The images worth a look by a prepared list, best first: the nearest clear one within `NEAR` days, then
+ * the others by how clear they are and how near.
+ */
+export function ranked(list: Hint[], date: string): { scene: Scene; clear: number }[] {
+  const all = list.filter((h) => h.clear !== undefined || h.cloud < 60).map((h) => ({ ...h, clear: h.clear ?? 1 - h.cloud / 100 }));
+  const hazy = (h: Hint) => (h.haze ?? 0) > HAZY;
+  const good = promising(all.filter((h) => h.clear >= 0.95 && !hazy(h)), date).map((h) => ({ scene: h.scene, clear: h.clear! })), had = new Set(good.map((h) => h.scene.id));
+  const worth = (h: Hint & { clear: number }) => h.clear - (hazy(h) ? 0.4 : 0) - daysBetween(h.scene.date, date) * 0.003;
+  return [...good, ...all.filter((h) => !had.has(h.scene.id)).sort((a, b) => worth(b) - worth(a))];
+}
+
+/** The best image near a date where a prepared list says how clear each one is. Only the best few are read, to be sure and to check for haze. */
+export async function findListed(list: Hint[], grid: Grid, date: string, stale = () => false, help?: Helper): Promise<Look | null> {
+  const order = ranked(list, date).slice(0, 24), looks: Look[] = [];
+  for (let i = 0, n = 1; i < order.length && !stale(); i += n, n = 4) {
+    const next = order[i + n];
+    for (const l of await Promise.all(order.slice(i, i + n).map((o) => lookAt(o.scene, grid, undefined, help).catch(() => null)))) if (l) looks.push(l);
+    looks.sort((a, b) => rate(b, date) - rate(a, date));
+    const best = looks[0];
+    // As good as the list promised, or at least no worse than what comes next.
+    if (best && !best.hazy && best.sure && (best.clear >= 0.93 || !next || rate(best, date) >= next.clear - daysBetween(next.scene.date, date) * 0.003 - 0.03)) return best;
+  }
+  return looks[0] ?? null;
+}
+
+/**
  * A clearly better image than the one on show, within six months. Being clear counts for more here than
  * being near. Null when nothing beats `above`, the share in sight now, by at least a tenth.
  */
 export async function findClearer(tile: MgrsTile, grid: Grid, date: string, today: string, above: number, stale = () => false, help?: Helper): Promise<Look | null> {
-  const cost = (h: Hint) => h.cloud + daysBetween(h.scene.date, date) * 0.1;
+  const cost = (h: Hint) => cloudOf(h) + daysBetween(h.scene.date, date) * 0.1;
   const list = (help?.images ?? await hints(await listScenes(tile, ...spanAround(date, FAR, today)))).filter((h) => h.scene.date !== date).sort((a, b) => cost(a) - cost(b)).map((h) => h.scene);
   const score = (l: Look) => l.clear - (l.hazy ? 0.4 : 0) - (l.sure ? 0 : 0.3) - daysBetween(l.scene.date, date) * 0.0005;
   const looks: Look[] = [];
