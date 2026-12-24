@@ -38,6 +38,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/daily"
           if git fetch --depth 1 origin lists; then git archive FETCH_HEAD | tar x -C "$RUNNER_TEMP/daily"; fi
       - name: Update the lists
+        id: lists
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
         if: github.event_name != 'push'
         # Without new lists the site keeps the old ones.
         continue-on-error: true
@@ -60,3 +63,6 @@ jobs:
           git -C "$RUNNER_TEMP/site" add -A
           git -C "$RUNNER_TEMP/site" -c user.name="$name" -c user.email="$email" commit -qm "Publish site from ${GITHUB_SHA::7}"
           git push --force origin site-build:gh-pages
+      - name: Say so when the lists could not be updated
+        if: steps.lists.outcome == 'failure'
+        run: echo 'The site is published with the lists it had. See the step Update the lists.' && exit 1

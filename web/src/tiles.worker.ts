@@ -161,8 +161,10 @@ const previewOf = (scene: Scene) => once(`preview:${scene.id}`, async () => {
   if (image.width !== TINY || image.height !== TINY) return null;
   c.drawImage(image, 0, 0);
   const { data } = c.getImageData(0, 0, TINY, TINY);
-  // Nearly black is outside the image.
-  return [0, 1, 2].map((b) => Uint16Array.from({ length: TINY * TINY }, (_, i) => (Math.max(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]) < 6 ? 0 : fromColour(Math.max(1, data[i * 4 + b])))));
+  // Nearly black is outside the image. JPEG leaves specks along that edge, so dots close to it are left out too.
+  const black = Uint8Array.from({ length: TINY * TINY }, (_, i) => (Math.max(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]) < 6 ? 1 : 0)), out = new Uint8Array(TINY * TINY);
+  for (let y = 0; y < TINY; y++) for (let x = 0; x < TINY; x++) if (black[y * TINY + x]) for (let r = Math.max(0, y - 2); r <= Math.min(TINY - 1, y + 2); r++) out.fill(1, r * TINY + Math.max(0, x - 2), r * TINY + Math.min(TINY, x + 3));
+  return [0, 1, 2].map((b) => Uint16Array.from(out, (o, i) => (o ? 0 : fromColour(Math.max(1, data[i * 4 + b])))));
 }).catch(() => null);
 async function previewPart(f: Source, m: ReturnType<typeof mesh>, band: number) {
   const [file, tiny] = await Promise.all([openCog(f.url('TCI')), f.scene ? previewOf(f.scene) : null]);
