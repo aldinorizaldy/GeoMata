@@ -2,7 +2,7 @@
 
 /** Reflectance that fills each colour of Fire view: B12 as red, B8A as green, B04 as blue. Fixed, so that dates can be compared. */
 export const FIRE_VIEW = { bands: ['B12', 'B8A', 'B04'], full: [0.5, 0.5, 0.25] } as const;
-export const FIRE_LEGEND = 'Bright orange can be active fire. Purple or dark brown can be burned land. Green is plants. Thick smoke still hides the ground.';
+export const FIRE_LEGEND = 'Bright orange or pink can be active fire. Purple or dark brown can be burned land. Green is plants. Thick smoke still hides the ground.';
 
 /** Fire view as colours. Cloud and smoke stay visible. Only missing data is left empty. */
 export function paintFire(bands: ArrayLike<number>[], scale = 1): Uint8ClampedArray {
