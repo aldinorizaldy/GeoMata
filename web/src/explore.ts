@@ -2,7 +2,7 @@
 import '@fontsource-variable/instrument-sans';
 import './style.css';
 import { AttributionControl, Map as GlMap, NavigationControl, ScaleControl } from 'maplibre-gl';
-import { $, el } from './dom';
+import { $, el, note } from './dom';
 import { EXAMPLES, FIRE_PLACE } from './examples';
 import { longDate, percent, shortDate } from './format';
 import { swatch, LAYERS } from './data';
@@ -21,6 +21,7 @@ import { bindCustom } from './custom';
 import { detailOf, readFormula, titleOf, type Formula } from './lib/formula';
 import { coarseRes, Engine, MIN_ZOOM, Satellite } from './satellite';
 import { bindSearch } from './search';
+import { keepSheet } from './room';
 import type { MapLayer } from './tiles.worker';
 
 interface Place {
@@ -35,19 +36,29 @@ interface Place {
   box?: Aoi;
   /** Middle latitude of the ready-made pictures. The view itself depends on the height of the screen. */
   picture?: { wide: number; phone: number };
+  /** What it is an example of, and its small picture. */
+  theme?: string; thumb?: string;
   /** Name of the ready-made pictures, and the land cover year in them. */
   still?: string; stillYear?: string;
 }
+/** The kinds of file with plots that can be opened. */
+const PLOT_FILES = '.kml,.kmz,.geojson,.json,.zip,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,application/geo+json,application/zip';
+/** The layers as they stand in their menu, each with a few words. */
+const GROUPS: [string, [MapLayer, string][]][] = [
+  ['Satellite', [['photo', 'As the eye sees it'], ['infrared', 'Plants in red'], ['change', 'Between the two dates']]],
+  ['Land', [['ndvi', 'How green it is'], ['cover', 'Trees, crops, towns'], ['ndwi', 'Open water'], ['ndbi', 'Built and bare ground']]],
+  ['Fire and ground', [['fire', 'Heat and burn marks'], ['elevation', 'Height'], ['slope', 'Steepness'], ['custom', 'Ready or own formula']]],
+];
 const CLOSE = 12;
 /** The latitude for a screen this many pixels high that keeps everything from `top` northwards out of view. */
 const below = (lat: number, top: number | undefined, height: number) => (top === undefined ? lat : Math.min(lat, top - ((height / 2 + 25) * 360) / (512 * 2 ** CLOSE)));
 const PLACES: Place[] = EXAMPLES.map((x) => ({
-  name: x.name.split(',')[0], lat: below(x.lat, x.top, innerHeight), lon: x.view ?? x.lon, zoom: CLOSE, date: x.date, compare: x.compare, layer: x.layer,
+  name: x.name, theme: x.theme, thumb: x.thumb, lat: below(x.lat, x.top, innerHeight), lon: (innerWidth <= 760 ? undefined : x.view) ?? x.lon, zoom: CLOSE, date: x.date, compare: x.compare, layer: x.layer,
   picture: { wide: below(x.lat, x.top, 1080), phone: below(x.lat, x.top, 932) }, still: x.still, stillYear: x.stillYear,
 }));
 /** Near Palangka Raya, during the fires of October 2026. */
-const FIRES: Place = { ...FIRE_PLACE, layer: 'fire', still: `${FIRE_PLACE.date}-fire`, picture: { wide: FIRE_PLACE.lat, phone: FIRE_PLACE.lat } };
-const OPENING = PLACES.find((p) => p.name === 'Nusantara')!;
+const FIRES: Place = { ...FIRE_PLACE, theme: 'Wildfire 2026', thumb: 'fire', layer: 'fire', still: `${FIRE_PLACE.date}-fire`, picture: { wide: FIRE_PLACE.lat, phone: FIRE_PLACE.lat } };
+const OPENING = PLACES.find((p) => p.thumb === 'nusantara')!;
 
 const linkedPlace = (): Place | null => {
   const v = fromHash(location.hash);
@@ -62,9 +73,9 @@ if (!start.layer || !['cover', 'elevation', 'slope'].includes(start.layer)) engi
 const map = new GlMap({ container: 'map', style: BLANK, center: [start.lon, start.lat], zoom: start.zoom, ...still });
 map.touchZoomRotate.disableRotation();
 map.keyboard.disableRotation();
-if (!phone) map.addControl(new NavigationControl({ showCompass: false }), 'top-right');
 map.addControl(new ScaleControl({}), 'bottom-left');
 map.addControl(new AttributionControl({ compact: true, customAttribution: ['Contains modified Copernicus Sentinel data, hosted by Element 84', 'Land cover: Impact Observatory, Microsoft, Esri, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>', 'Tree loss: <a href="https://developers.google.com/earth-engine/datasets/catalog/UMD_hansen_global_forest_change_2025_v1_13" target="_blank" rel="noopener">Hansen, University of Maryland</a>, CC BY 4.0', 'Elevation: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Terrain Tiles</a>, SRTM and others', 'A first look, not a survey', '<a href="https://github.com/aldinorizaldy/GeoMata" target="_blank" rel="noopener">Source code</a>'] }), 'bottom-right');
+if (!phone) map.addControl(new NavigationControl({ showCompass: false }), 'bottom-right');
 
 const base = new Satellite(map, engine);
 
@@ -119,7 +130,7 @@ let split = 0.5;
 const sliding = () => !!(then?.day && now.day) && !onGround() && layer !== 'change';
 function placeSlider() {
   const s = $('swipe'), on = sliding() && drawn && map.getZoom() >= MIN_ZOOM, first = !!then && then.day < now.day;
-  s.hidden = !on;
+  s.hidden = $('tags').hidden = !on;
   $('over').style.visibility = on ? 'visible' : 'hidden';
   if (!on) { base.look(0, 1); return; }
   s.style.left = `${split * 100}%`;
@@ -180,6 +191,7 @@ async function draw() {
 /** Says what the colours mean. */
 function legend(text = '') {
   const box = $('key'), info = LAYERS.find((x) => x.id === layer);
+  $('to-layers').querySelector('span')!.textContent = info?.name ?? (formula ? titleOf(formula).name : 'Custom');
   $('maps').querySelectorAll('button').forEach((b) => { b.setAttribute('aria-pressed', String(b.dataset.id === layer)); if (b.dataset.id === 'change') b.hidden = !(then?.day && now.day); });
   box.hidden = layer === 'photo' || (!text && !drawn);
   if (text) { box.replaceChildren(el('p', { textContent: text })); return; }
@@ -245,9 +257,8 @@ function customKey(): Node[] {
 
 /** Opens or closes the list of formulas. The map on show stays until one is picked. */
 function toggleCustom(open: boolean) {
-  $('custom').hidden = !open;
-  if (open) { hideIntro(); togglePanel(false); $('custom').scrollTop = 0; }
-  $('maps').querySelector('[data-id=custom]')!.setAttribute('aria-expanded', String(open));
+  $('custom').hidden = !open; $('maps').hidden = open;
+  if (open) { hideIntro(); if (opened !== 'layers') menu('layers'); $('layers').scrollTop = 0; }
 }
 
 /** Shows a formula as a map, on one date or on both. Answers with what is wrong with it, or nothing. Without `ends` the view sets the colours. */
@@ -263,8 +274,8 @@ function showFormula(text: string, ends?: [number, number]): string {
 
 function choose(l: MapLayer) {
   toggleCustom(false);
+  if (phone) menu();
   if (l === layer) return;
-  if (l === 'fire' && undecided && !area?.aoi && !plots?.any) { undecided = false; openPlace(FIRES); return; }
   const was = onGround();
   layer = l;
   begin('New map');
@@ -319,8 +330,8 @@ function notice(text = '', button = '', act = () => {}) {
 /** The report box. Its code loads when first asked for. */
 let area: Area | undefined;
 async function report(at?: Aoi, make = false) {
-  hideIntro(); notice(); togglePanel(false);
-  plots?.close(); finder?.close();
+  hideIntro(); notice(); menu();
+  plots?.close(); finder?.close(); closeHub();
   if (!area) {
     const { Area: Made } = await import('./area');
     area ??= new Made(map, {
@@ -340,15 +351,48 @@ async function report(at?: Aoi, make = false) {
 let finder: Finder | undefined;
 async function findFires(day: string) {
   if (!finder) { const { Finder: Made } = await import('./finder'); finder ??= new Made(map); }
-  hideIntro(); notice(); togglePanel(false); toggleCustom(false); area?.close(); plots?.close();
+  hideIntro(); notice(); menu(); toggleCustom(false); area?.close(); plots?.close(); closeHub();
   finder.open(day);
 }
 
-/** True while the visitor has not chosen a place or date of their own. Then Fire view opens where there were many fires. */
-let undecided = !linked, home = { lat: start.lat, lon: start.lon };
+/** The place that was opened last, for its name on the button. Dragging far away from it clears the name. */
+let home: { lat: number; lon: number; name?: string } = start;
+function nameHome(p: typeof home) {
+  home = p;
+  $('to-place').querySelector('span')!.textContent = p.name ?? 'Search or upload';
+}
+
+/** The start of Analyse: which land, or the fires on this screen. */
+function openHub() {
+  hideIntro(); notice(); menu(); toggleCustom(false);
+  area?.close(); plots?.close(); finder?.close();
+  $('hub').hidden = false;
+  document.body.classList.add('reporting');
+  drawHub();
+  $('hub').scrollTop = 0;
+  $('hub-title').focus();
+}
+function closeHub() {
+  if ($('hub').hidden) return;
+  $('hub').hidden = true;
+  document.body.classList.remove('reporting');
+  checkSoon();
+}
+function drawHub() {
+  const days = [now.day, then?.day].filter((d): d is string => !!d).sort();
+  $('hub-fires').replaceChildren(...(days.length ? days.map((d) => el('button', { type: 'button', onclick: () => void findFires(d) }, el('b', { textContent: 'Find possible fires' }), el('span', { textContent: longDate(d) })))
+    : [note('Choose a date first to look for possible fires.')]));
+}
+/** Goes on where the visitor was: with their plots, or else with the choice of land. */
+function analyse() {
+  menu();
+  if (area?.aoi || !$('plots').hidden || !$('fires').hidden) return;
+  if (!$('hub').hidden) return closeHub();
+  if (plots?.any) plots.open(); else openHub();
+}
 
 /** Opens the choice of a second date. */
-function askSecond() { then ??= { day: '', mode: 'clearest', asked: '', clear: null, hazy: false }; togglePanel(true, 'then'); }
+function askSecond() { then ??= { day: '', mode: 'clearest', asked: '', clear: null, hazy: false }; hideIntro(); togglePanel(true, 'then'); }
 
 /** "My plots". Its code loads when first asked for. */
 let plots: Plots | undefined;
@@ -357,7 +401,7 @@ async function myPlots(): Promise<Plots> {
   const { Plots: Made } = await import('./plots');
   if (plots) return plots;
   const made = plots = new Made(map, {
-    opening: () => { hideIntro(); notice(); togglePanel(false); toggleCustom(false); area?.close(); finder?.close(); },
+    opening: () => { hideIntro(); notice(); menu(); toggleCustom(false); area?.close(); finder?.close(); closeHub(); },
     spot: (lng, lat, padding) => { map.easeTo({ center: [lng, lat], zoom: Math.max(14, map.getZoom()), padding }); },
     formula: () => formula,
     show: ([w, s, e, n], padding, images) => {
@@ -400,27 +444,26 @@ function remember() {
 }
 
 function drawDate() {
-  const pill = (id: string, s: Shown | null, empty: string) => {
-    $(id).hidden = !s;
-    if (!s) return;
-    $(id).querySelector('b')!.textContent = s.day ? (then ? shortDate : longDate)(s.day) : empty;
-    $(id).querySelector('span')!.textContent = then ? '' : onGround() ? 'Not used by this map' : !s.day ? '' : s.mode === 'exact' ? 'Exact date' : `${phone ? `Near ${shortDate(s.asked)}` : `Clearest near ${longDate(s.asked)}`}${s.clear === null ? '' : `, ${percent(s.clear)} clear`}`;
-    $(id).setAttribute('aria-expanded', String(!$('dates').hidden && (id === 'day-then') === (editing === 'then')));
-  };
-  pill('day', now, 'Choose a date');
-  pill('day-then', then, 'Second date');
-  // The earlier date is on the left, as on the map.
-  $('day-then').style.order = then?.day && now.day && then.day > now.day ? '1' : '-1';
-  $('compare').hidden = !!then || !now.day; $('uncompare').hidden = !then;
-  const s = side();
-  $('dates-title').textContent = editing === 'then' ? 'Compare with' : 'Date';
-  $('before').hidden = editing !== 'then';
+  const s = side(), both = !!then, line = (text: string) => el('span', { textContent: text });
+  // The earlier date comes first, as on the map.
+  const days = then?.day && now.day ? [now.day, then.day].sort() : [];
+  $('to-date').querySelector('span')!.replaceChildren(...(days.length ? days.map((d) => line(shortDate(d))) : [line(onGround() ? 'No date needed' : now.day ? shortDate(now.day) : searching ? 'Finding…' : 'Choose a date')]));
+  $('to-date').classList.toggle('two', days.length > 0);
+  $('sides').hidden = !both;
+  for (const [id, d, which] of [['day', now, 'now'], ['day-then', then, 'then']] as const) { $(id).textContent = d?.day ? shortDate(d.day) : which === 'now' ? 'Choose a date' : 'Second date'; $(id).setAttribute('aria-pressed', String(which === editing)); }
+  $('day-then').style.order = days.length && then!.day > now.day ? '1' : '-1';
+  $('uncompare').hidden = !both;
+  $('dates-title').textContent = editing === 'then' ? 'Compare with which date?' : 'Which date?';
+  $('date-info').textContent = onGround() ? 'The map on show is of the ground itself. It does not depend on a date.' : !s.day ? '' : s.mode === 'exact' ? `On show: ${longDate(s.day)}.` : `On show: ${longDate(s.day)}, the clearest near ${longDate(s.asked)}${s.clear === null ? '' : `, ${percent(s.clear)} clear`}.`;
+  $('limit').hidden = s.mode === 'exact';
+  $('limits').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.most) === most)));
   $('modes').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === s.mode)));
-  $('date-label').textContent = s.mode === 'exact' ? 'Day' : 'Find the clearest image near';
+  $('date-label').textContent = s.mode === 'exact' ? 'Day' : 'Closest to';
   $<HTMLInputElement>('date').value = s.asked;
   $('month').hidden = s.mode !== 'exact';
   area?.sync();
   finder?.sync([now.day, then?.day ?? '']);
+  if (!$('hub').hidden) drawHub();
   remember();
 }
 
@@ -455,6 +498,8 @@ function shown() {
 let search: AbortController | undefined, searching = false;
 /** The most likely image, as day and satellite, while the search still checks it. */
 let guessed = '';
+/** The share of cloud that is allowed, or 0 to weigh clear against near by itself. */
+let most = 0;
 
 /** Finds the clearest image near a date at the middle of the map, or one clearer than the share `above`. The photo on show stays until then. */
 async function findClearest(near: string, above?: number, size?: number) {
@@ -466,9 +511,9 @@ async function findClearest(near: string, above?: number, size?: number) {
   notice(); drawDate();
   say('Finding a clear image…', true);
   try {
-    const f = await engine.question({ what: 'find', date: near, today: today(), ...middle(), above, size }, stop.signal, () => say('Cloudy near this date. Looking further…', true), (day, platform) => {
+    const f = await engine.question({ what: 'find', date: near, today: today(), ...middle(), above, size, most: above === undefined && most ? most : undefined }, stop.signal, () => say('Cloudy near this date. Looking further…', true), (day, platform) => {
       // With nothing on show yet, the likely image comes at once. It changes only if the check finds a better one.
-      if (had || stop.signal.aborted || !searching || day === other) return;
+      if (had || most || stop.signal.aborted || !searching || day === other) return;
       guessed = `${day} ${platform}`;
       setDay(editing, { day, mode: 'clearest', asked: near, clear: null, hazy: false }, platform);
       s = side();
@@ -481,6 +526,15 @@ async function findClearest(near: string, above?: number, size?: number) {
     if (!f && above !== undefined) { closed.add(had); return notice('No clearer image here within six months.'); }
     if (!f) return notice(`No clear image within six months of ${longDate(near)}. Try another date.`);
     if (f.date === other) return notice(`The clearest image near that date is ${longDate(f.date)}, already on show. Pick a date further away.`);
+    // Nothing is as clear as asked. With a photo on show, the visitor decides about the next best one.
+    if (most && above === undefined && (f.clear < 1 - most || f.hazy)) {
+      const best = () => showDay({ day: f.date, mode: 'clearest', asked: near, clear: f.clear, hazy: f.hazy }, f.platform), says = `No image within six months has at most ${percent(most)} cloud and no haze here. The best is ${longDate(f.date)}, ${percent(f.clear)} clear${f.hazy ? ' but hazy' : ''}.`;
+      if (had && had !== f.date) return notice(says, `Show ${longDate(f.date)}`, best);
+      if (had) { s.clear = f.clear; s.hazy = f.hazy; drawDate(); } else best();
+      // The look at the clouds would take this message away again.
+      checking?.abort(); clearTimeout(timer);
+      return notice(says);
+    }
     if (guessed === `${f.date} ${f.platform}`) {
       s.clear = f.clear; s.hazy = f.hazy;
       notice(); drawDate(); void drawMonth(f.date.slice(0, 7)); checkSoon();
@@ -504,7 +558,7 @@ function stopComparing() {
   if (editing === 'then' && searching) { search?.abort(); searching = false; say(); }
   then = null; editing = 'now';
   closeOver();
-  hideIntro(); notice(); togglePanel(false);
+  hideIntro(); notice(); menu();
   if (layer === 'change') { layer = 'photo'; begin('New map'); void draw(); } else { placeSlider(); legend(); }
   drawDate(); checkSoon();
 }
@@ -528,9 +582,9 @@ function giveStills(p: Place) {
 let opening = 0;
 async function openHere(p: Place) {
   const me = ++opening;
-  $('places').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.textContent === p.name)));
-  search?.abort(); searching = false; say(); notice(); togglePanel(false);
-  area?.close(); finder?.close();
+  nameHome(p);
+  search?.abort(); searching = false; say(); notice(); menu();
+  area?.close(); finder?.close(); closeHub();
   heights = null; closed.clear(); toggleCustom(false);
   if (p.layer) layer = p.layer;
   if (p.year) year = p.year;
@@ -623,22 +677,47 @@ async function drawMonth(m = month) {
 function pickDay(d: string) {
   if (d === (editing === 'then' ? now.day : then?.day)) return notice('That date is already on show. Pick another one.');
   if (editing === 'now') keepExact = true;
-  undecided = false;
   hideIntro();
+  if (phone) menu();
   begin('New date');
   showDay(exactly(d));
 }
 
+/** The menus of the top row. Only one is open at a time. */
+const MENUS = { where: 'to-place', dates: 'to-date', layers: 'to-layers', more: 'to-more' };
+let opened: keyof typeof MENUS | '' = '';
+function menu(name: typeof opened = '') {
+  const last = opened;
+  opened = name;
+  document.body.classList.toggle('choosing', !!name);
+  for (const [id, by] of Object.entries(MENUS)) {
+    // Closed from inside, the keyboard goes on at the button.
+    if (id === last && id !== name && $(id).contains(document.activeElement)) $(by).focus({ preventScroll: true });
+    $(id).hidden = id !== name;
+    $(by).setAttribute('aria-expanded', String(id === name));
+  }
+  if (!name) return;
+  placeMenu();
+  $(name).scrollTop = 0;
+  if (name === 'more') void drawSaved();
+}
+/** Under its own button, where there is room. On a phone it comes up from below. */
+function placeMenu() {
+  if (!opened) return;
+  const m = $(opened), at = $(MENUS[opened]).getBoundingClientRect().left;
+  m.style.left = `${Math.max(12, Math.min(at, innerWidth - m.offsetWidth - 12))}px`;
+}
+
+/** Opens or closes the choice of a date, for one of the two sides. */
 function togglePanel(open: boolean, which = editing) {
   editing = which;
-  $('dates').hidden = !open;
-  if (open) toggleCustom(false);
+  if (!open) { menu(); drawDate(); return; }
+  if (opened !== 'dates') menu('dates');
   drawDate();
   const s = side();
   // The clearest image skips smoke, and so the fires. In Fire view the day that is picked is the day on show.
-  if (open && layer === 'fire' && !searching && s.mode === 'clearest' && s.day) { s.mode = 'exact'; s.asked = s.day; s.clear = null; drawDate(); }
-  if (open) void drawSaved();
-  if (open) void drawMonth((s.day || s.asked || yearsBefore(now.day || today(), 1)).slice(0, 7));
+  if (layer === 'fire' && !searching && s.mode === 'clearest' && s.day) { s.mode = 'exact'; s.asked = s.day; s.clear = null; drawDate(); }
+  void drawMonth((s.day || s.asked || yearsBefore(now.day || today(), 1)).slice(0, 7));
 }
 
 /** How much satellite data this device keeps, with a way to remove it. */
@@ -674,32 +753,54 @@ function bindDrop() {
 }
 
 function bind() {
-  $('places').append(...PLACES.map((p) => el('button', { type: 'button', textContent: p.name, onclick: () => { openPlace(p); undecided = p.name === 'Palangka Raya'; home = p; } })));
-  $('maps').append(...LAYERS.map((l) => { const b = el('button', { type: 'button', textContent: l.name, onclick: () => choose(l.id) }); b.dataset.id = l.id; return b; }));
-  const own = el('button', { type: 'button', textContent: 'Custom', onclick: () => toggleCustom(!!$('custom').hidden) });
-  own.dataset.id = 'custom';
-  own.setAttribute('aria-controls', 'custom');
-  $('maps').append(own);
+  const card = (id: string, name: string, what: string, onclick: () => void) => el('button', { type: 'button', className: 'card', onclick }, el('img', { loading: 'lazy', src: `./thumbs/${id}.webp`, alt: '', width: 320, height: 132 }), el('b', { textContent: name }), el('span', { textContent: what }));
+  const [first, ...others] = PLACES;
+  $('places').append(...[first, FIRES, ...others].map((p) => card(p.thumb!, p.theme!, p.name!, () => openPlace(p))), card('plots', 'Example plots', 'Invented, to try the plot tools', () => void myPlots().then((p) => p.examples())));
+  $('maps').append(...GROUPS.map(([name, ids]) => el('div', {}, el('h3', { textContent: name }), el('div', { className: 'cards' }, ...ids.map(([id, what]) => {
+    const own = id === 'custom', b = card(id === 'fire' ? 'firelayer' : id, own ? 'Custom' : LAYERS.find((l) => l.id === id)!.name, what, () => (own ? toggleCustom(true) : choose(id)));
+    b.dataset.id = id;
+    return b;
+  })))));
   offerFormula = bindCustom(showFormula);
   $('custom-close').onclick = () => toggleCustom(false);
   legend();
   base.onSeen = () => { if (layer === 'cover' && drawn) legend(); };
-  bindSearch((lat, lon) => { undecided = false; openPlace({ lat, lon, zoom: CLOSE }); });
+  bindSearch((lat, lon, name) => openPlace({ lat, lon, name, zoom: CLOSE }));
   bindSlider();
   $('saved-clear').onclick = () => void removeSaved();
-  for (const [id, which] of [['day', 'now'], ['day-then', 'then']] as const) $(id).onclick = () => togglePanel(!!$('dates').hidden || editing !== which, which);
-  $('compare').onclick = askSecond;
+  $('to-place').onclick = () => { menu(opened === 'where' ? '' : 'where'); if (opened && !phone) $('q').focus(); };
+  $('to-date').onclick = () => togglePanel(opened !== 'dates', then ? editing : 'now');
+  $('to-layers').onclick = () => { toggleCustom(false); menu(opened === 'layers' ? '' : 'layers'); };
+  $('to-more').onclick = () => menu(opened === 'more' ? '' : 'more');
+  $('to-analyse').onclick = analyse;
+  document.querySelectorAll<HTMLElement>('.menu > .shut').forEach((b) => { b.onclick = () => menu(); });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && opened) menu(); });
+  // The row can take two lines on a narrow screen. What hangs under it moves along.
+  new ResizeObserver(() => { document.body.style.setProperty('--bar', `${$('bar').offsetTop + $('bar').offsetHeight}px`); placeMenu(); }).observe($('bar'));
+  addEventListener('resize', placeMenu);
+  $('day').onclick = () => togglePanel(true, 'now');
+  $('day-then').onclick = () => togglePanel(true, 'then');
   $('uncompare').onclick = stopComparing;
-  $('to-report').onclick = () => { if (!area?.aoi) void report(); };
-  $('to-plots').onclick = async () => (await myPlots()).open();
+  keepSheet($('hub'));
+  $('hub-close').onclick = closeHub;
+  document.querySelectorAll<HTMLElement>('.to-hub').forEach((b) => { b.onclick = openHub; });
+  const file = el('input', { type: 'file', multiple: true, accept: PLOT_FILES, className: 'sr', tabIndex: -1, ariaHidden: 'true' });
+  file.onchange = () => { const f = [...file.files ?? []]; file.value = ''; void myPlots().then((p) => p.add(f)); };
+  document.body.append(file);
+  const all = (name: string, act: () => void) => document.querySelectorAll<HTMLElement>(name).forEach((b) => { b.onclick = act; });
+  all('.do-upload', () => file.click());
+  all('.do-draw', () => void myPlots().then((p) => p.startDrawing()));
+  all('.do-box', () => void report());
+  all('.my-plots', () => void myPlots().then((p) => p.open()));
+  $('forget').onclick = () => void myPlots().then((p) => { p.open(); void p.forget(); });
   bindDrop();
   // Only set after the visitor asked to remember plots on this device.
   if (localStorage.getItem('geomata-plots')) void myPlots().then((p) => p.restore());
   $('share-view').onclick = async () => {
-    const b = $('share-view');
+    const says = $('share-view').querySelector('span')!;
     if (plots?.any) notice('The link shows only the map position and dates. Your plots are not in it.');
-    try { await navigator.clipboard.writeText(linkNow()); b.textContent = 'Link copied'; } catch { b.textContent = 'Copy it from the address bar'; }
-    setTimeout(() => { b.textContent = 'Copy link'; }, 2500);
+    try { await navigator.clipboard.writeText(linkNow()); says.textContent = 'Link copied'; } catch { says.textContent = 'Copy it from the address bar'; }
+    setTimeout(() => { says.textContent = ''; }, 2500);
   };
   $('intro-close').onclick = () => { hideIntro(); checkSoon(); };
   $('modes').querySelectorAll('button').forEach((b) => { b.onclick = () => {
@@ -717,14 +818,23 @@ function bind() {
   input.onchange = () => {
     if (!isDay(input.value)) return;
     if (side().mode === 'exact' || layer === 'fire') { pickDay(input.value); return; }
-    undecided = false;
     hideIntro(); begin('New date'); void findClearest(input.value);
   };
   // The same day of an earlier year keeps the season equal, so real change stands out.
-  $('before').append(...[1, 3, 5].map((n) => el('button', { type: 'button', textContent: `${n} year${n > 1 ? 's' : ''} before`, onclick: () => {
+  $('before').append(...[1, 3, 5].map((n) => el('button', { type: 'button', textContent: `${n} year${n > 1 ? 's' : ''}`, onclick: () => {
+    if (!now.day) return notice('Choose a first date before you compare.');
     const d = yearsBefore(now.day, n);
-    hideIntro(); begin('New date'); void findClearest(d < FIRST_DAY ? FIRST_DAY : d);
-  } })));
+    if (editing === 'now' && searching) { search?.abort(); searching = false; say(); }
+    then ??= { day: '', mode: 'clearest', asked: '', clear: null, hazy: false };
+    editing = 'then';
+    hideIntro(); if (phone) menu();
+    begin('New date'); void findClearest(d < FIRST_DAY ? FIRST_DAY : d);
+  } })), el('button', { type: 'button', textContent: 'Other', onclick: askSecond }));
+  $('limits').append(...[0, 0.1, 0.2, 0.4].map((v) => { const b = el('button', { type: 'button', textContent: v ? percent(v) : 'Auto', onclick: () => {
+    if (v === most) return;
+    most = v; drawDate();
+    if (side().asked) { hideIntro(); begin('New date'); void findClearest(side().asked); }
+  } }); b.dataset.most = String(v); return b; }));
   const step = (n: number) => { const [y, m] = month.split('-').map(Number); void drawMonth(isoDay(Date.UTC(y, m - 1 + n, 1)).slice(0, 7)); };
   $('earlier').onclick = () => step(-1);
   $('later').onclick = () => step(1);
@@ -736,8 +846,6 @@ map.once('style.load', () => {
   // Set after opening, which would hide it. A link to a place needs no introduction.
   $('intro-line').hidden = !!linked;
   void addStreets(map);
-  // Once the first view is there, the picture of Fire view is fetched too, so that it opens at once.
-  if (undecided) map.once('idle', () => { void fetch(stillUrl(FIRES.still!)).catch(() => {}); });
   map.on('moveend', (e) => {
     const far = map.getZoom() < MIN_ZOOM;
     map.getCanvas().style.cursor = far ? 'crosshair' : '';
@@ -746,14 +854,14 @@ map.once('style.load', () => {
     else if (/^Zoom/.test($('status').textContent!)) say();
     placeSlider(); drawDate();
     if (layer === 'slope' && drawn) legend();
-    if (far || Math.hypot(middle().lon - home.lon, middle().lat - home.lat) > 0.3) undecided = false;
+    if (home.name && (far || Math.hypot(middle().lon - home.lon, middle().lat - home.lat) > 0.3)) nameHome({ ...home, name: undefined });
     if ((e as { originalEvent?: Event }).originalEvent) { begin('Moving'); if (!far) void drawMonth(); }
   });
   // Close in, a tap could change the date by accident, so it only opens places from far out.
-  map.on('click', (e) => { if (finder?.tapped(e.point) || plots?.tapped(e)) return; if (map.getZoom() < MIN_ZOOM) { const p = e.lngLat.wrap(); undecided = false; openPlace({ lat: p.lat, lon: p.lng, zoom: CLOSE }); } });
+  map.on('click', (e) => { if (opened) return menu(); if (finder?.tapped(e.point) || plots?.tapped(e)) return; if (map.getZoom() < MIN_ZOOM) { const p = e.lngLat.wrap(); openPlace({ lat: p.lat, lon: p.lng, zoom: CLOSE }); } });
   map.on('render', measure);
   // Where the credits would cover the buttons, they stay one tap away.
   const fold = () => document.querySelector('#map .maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
   if (innerWidth <= 1200) { fold(); map.once('sourcedata', () => setTimeout(fold)); map.once('idle', fold); }
 });
-addEventListener('hashchange', () => { const p = linkedPlace(); if (p) { undecided = false; openPlace(p); } });
+addEventListener('hashchange', () => { const p = linkedPlace(); if (p) openPlace(p); });

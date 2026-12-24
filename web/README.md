@@ -54,7 +54,7 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 - **Two addresses:** browsers allow six downloads at a time per address. The archive has two, and neighbouring pieces of
   one file take turns between them.
 - **Saved on the device:** `src/lib/saved.ts` keeps the downloaded pieces in IndexedDB, up to about 200 MB, or 50 MB on
-  phones. The longest unused go first. Only the draggable map saves. "Clear saved images" under the date removes them,
+  phones. The longest unused go first. Only the draggable map saves. "Clear saved images" under More (…) removes them,
   and so does "Forget my plots", because the images could show where the plots were.
 - **The date never changes by itself.** Dragging loads the neighbours of the same day. Where that day has no
   image or is cloudy, the page offers another date.
@@ -64,6 +64,13 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 - **All examples** start with ready-made pictures in `public/opening/`, taken from this same map. Make new
   ones when an example's date, place or zoom changes, and raise the number after `.webp?` in `explore.ts` and `index.html`, so
   browsers do not show the old ones.
+- **Layout:** one row of buttons, each showing the current choice: place, date, layer, Analyse, Copy link and More. On a phone
+  date, layer and Analyse are at the bottom, and all open from below. Only one menu is open at a time (`menu` in
+  `explore.ts`). The reports open in a panel beside or under the map. The examples in `src/examples.ts` are the cards
+  under Explore, with small pictures in `public/thumbs/`.
+- **Most cloud allowed:** 10, 20 or 40% takes the nearest image within six months with no more cloud than that over the
+  middle 10 km, and no haze (`findWithin`). When there is none, the page says so and offers the best one. Auto weighs clear
+  against near, as below.
 - Loading times show on the page when the address has `?speed`.
 
 ## Links

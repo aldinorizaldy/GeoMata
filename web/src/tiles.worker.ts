@@ -10,7 +10,7 @@ import { isSouth, makeGrid, tileAt, toUtm, type Aoi, type MgrsTile } from './lib
 import { paintRamp, RAMPS, stretchFor, type Stretch } from './lib/indices';
 import { paintClasses, yearsFor } from './lib/landcover';
 import { boxAround, boxOf, inside, latOf, levelFor, lonOf, mesh, metresPerPixel, needed, squaresFor, xOf, yOf, type Box, type Ring } from './lib/mosaic';
-import { daysBetween, FAR, findClear, findClearer, findListed, hints, isHidden, isoDay, listScenes, maskFrom, once, pixelShift, quickHaze, ranked, resolveTile, sceneMeta, shareOf, SNOW, spanAround, usePrepared, WATER, type Helper, type Hint, type Scene } from './lib/scenes';
+import { daysBetween, FAR, findClear, findClearer, findListed, findWithin, hints, isHidden, isoDay, listScenes, maskFrom, once, pixelShift, quickHaze, ranked, resolveTile, sceneMeta, shareOf, SNOW, spanAround, usePrepared, WATER, type Helper, type Hint, type Scene } from './lib/scenes';
 import { at, filesFor as filesOf, filesSoon, spotsIn, type File } from './lib/files';
 import { spread } from './lib/raster';
 import { saveUpTo } from './lib/saved';
@@ -40,7 +40,7 @@ export type Question =
   | { what: 'days'; from: string; to: string; lon: number; lat: number }
   | { what: 'nearest'; date: string; today: string; lon: number; lat: number }
   /** The clearest image near a date. With `above`, one that shows clearly more than that share, even if further away. */
-  | { what: 'find'; date: string; today: string; lon: number; lat: number; above?: number; /** Metres across the area to judge, 10 km unless told. */ size?: number }
+  | { what: 'find'; date: string; today: string; lon: number; lat: number; above?: number; /** Share of the area that may be under cloud. The nearest such image wins. Without one, the clearest is found as usual. */ most?: number; /** Metres across the area to judge, 10 km unless told. */ size?: number }
   /** Lowest and highest ground in view. */
   | { what: 'heights'; west: number; south: number; east: number; north: number }
   /** Colour ends for a formula: nearly all of its values in view, on all dates on show. */
@@ -455,13 +455,14 @@ async function answer(q: Question, signal: AbortSignal, cloudy: () => void, gues
   void tableFor(tileAt(lon, lat)).then((t) => (t ? null : findImages(lon, lat, ...spanAround(q.date, FAR, q.today))));
   const tile = await resolveTile(aoi);
   if (!tile) return 'no images';
-  const list = await listed(tile, aoi, q.date, q.today), sure = list && q.above === undefined ? surest(list.now, q.date) : undefined;
+  const list = await listed(tile, aoi, q.date, q.today), sure = list && q.above === undefined && q.most === undefined ? surest(list.now, q.date) : undefined;
   let told = false;
   const tell = (s: Scene) => { if (!told && !signal.aborted) { told = true; guess(s); } };
   if (sure) tell(sure);
   const known = list ? await list.rest() : (await findImages(lon, lat, ...spanAround(q.date, FAR, q.today)))?.in(tile);
   const grid = makeGrid(aoi, tile, 20), help = { ...helper(aoi, tile, known?.length ? known : null), guess: tell };
-  const look = q.above === undefined ? (list && known && await findListed(known, grid, q.date, stale, help)) || await findClear(tile, grid, q.date, q.today, stale, cloudy, help) : await findClearer(tile, grid, q.date, q.today, q.above, stale, help);
+  const within = q.most === undefined ? null : await findWithin(tile, grid, q.date, q.today, q.most, stale, cloudy, help);
+  const look = within ? within : q.above === undefined ? (list && known && await findListed(known, grid, q.date, stale, help)) || await findClear(tile, grid, q.date, q.today, stale, cloudy, help) : await findClearer(tile, grid, q.date, q.today, q.above, stale, help);
   return look && look.clear >= 0.05 ? { date: look.scene.date, platform: look.scene.platform, clear: look.clear, hazy: look.hazy } : null;
 }
 

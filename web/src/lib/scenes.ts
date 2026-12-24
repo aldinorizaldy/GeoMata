@@ -353,6 +353,26 @@ export async function findListed(list: Hint[], grid: Grid, date: string, stale =
 }
 
 /**
+ * The nearest image to a date with at most this share of the area under cloud, and without haze. Null when
+ * there is none within six months.
+ */
+export async function findWithin(tile: MgrsTile, grid: Grid, date: string, today: string, most: number, stale = () => false, onCloudy = () => {}, help?: Helper): Promise<Look | null> {
+  const all = help?.images ?? (await listScenes(tile, ...spanAround(date, FAR, today))).map((scene): Hint => ({ scene, cloud: 0 }));
+  // A prepared share is rough, so only images far over the limit are passed by.
+  const near = all.filter((h) => h.clear === undefined || h.clear >= 0.85 - most).map((h) => h.scene).sort((a, b) => daysBetween(a.date, date) - daysBetween(b.date, date) || b.seq - a.seq);
+  for (let i = 0; i < near.length && !stale(); i += NEXT) {
+    if (i) onCloudy();
+    const seen = await Promise.all(near.slice(i, i + NEXT).map(async (scene) => ({ scene, clear: await clearShare(scene, grid).catch(() => -1) })));
+    for (const s of seen) {
+      if (s.clear < 1 - most) continue;
+      const l = stale() ? null : await lookAt(s.scene, grid, undefined, help).catch(() => null);
+      if (l && !l.hazy) return l;
+    }
+  }
+  return null;
+}
+
+/**
  * A clearly better image than the one on show, within six months. Being clear counts for more here than
  * being near. Null when nothing beats `above`, the share in sight now, by at least a tenth.
  */

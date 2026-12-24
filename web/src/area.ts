@@ -124,7 +124,7 @@ export class Area {
     $('area-make').hidden = several || this.made;
     $<HTMLButtonElement>('area-make').disabled = this.ways === 'two' && !s.then;
     $('area-two').hidden = several || this.made || (this.ways === 'one' && !s.day);
-    $('area-two').textContent = this.ways === 'one' ? `The image of ${longDate(s.day || today())}, as on the map.` : s.then ? `${longDate(s.day < s.then ? s.day : s.then)} and ${longDate(s.day < s.then ? s.then : s.day)}, as on the map.` : 'Choose the second date at the top of the map.';
+    $('area-two').textContent = this.ways === 'one' ? `The image of ${longDate(s.day || today())}, as on the map.` : s.then ? `${longDate(s.day < s.then ? s.day : s.then)} and ${longDate(s.day < s.then ? s.then : s.day)}, as on the map.` : 'Choose the second date under the date button.';
   }
 
   /** The date, comparison or map changed. Numbers of another date must not stay on show. */

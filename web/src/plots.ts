@@ -125,7 +125,7 @@ export class Plots {
     if (typeof this.view === 'number') this.view = 'list';
     this.clearSeries();
     this.paint();
-    $('to-plots').focus();
+    $('to-analyse').focus();
   }
 
   /** A tap on the map. True when it was meant for a plot. */
@@ -171,7 +171,11 @@ export class Plots {
 
   private make(p: Pick<Found, 'name' | 'shape' | 'hectares' | 'problem' | 'spot' | 'values'>): Plot { return { id: ++this.count, state: 'new', name: p.name, shape: p.shape, hectares: p.hectares, problem: p.problem, spot: p.spot, values: p.values }; }
 
-  private examples() {
+  /** Opens the panel with the invented plots. */
+  examples() {
+    this.open();
+    if (this.view === 'draw') this.endDrawing();
+    this.view = 'list'; this.clearSeries();
     const added = EXAMPLE_PLOTS.filter((e) => !this.plots.some((p) => p.name === e.name)).map((e) => this.make({ ...e, hectares: hectaresOf(e.shape), problem: '', values: {} }));
     this.notes = [{ text: 'Example plots: 6 near Siak in Riau, and 2 near Nusantara. They are invented and belong to nobody.' }];
     this.naming = null;
@@ -192,7 +196,8 @@ export class Plots {
 
   // Drawing
 
-  private startDrawing() { this.view = 'draw'; this.notes = []; document.body.classList.add('drawing'); this.lines.start(); this.render(); $('plots-title').focus(); }
+  /** Opens the panel to draw a plot. */
+  startDrawing() { this.open(); this.view = 'draw'; this.notes = []; document.body.classList.add('drawing'); this.lines.start(); this.render(); $('plots-title').focus(); }
   private endDrawing() { this.view = 'list'; document.body.classList.remove('drawing'); this.lines.stop(); }
 
   private drawSoFar() {
@@ -295,7 +300,7 @@ export class Plots {
     $('plots-title').focus();
   }
 
-  private async forget() {
+  async forget() {
     if (!confirm('Remove all plots, results and saved satellite images from this page and from this device?')) return;
     this.worker?.terminate(); this.worker = null;
     this.clearSeries();
@@ -345,7 +350,8 @@ export class Plots {
 
   private paint() {
     this.lines.set(this.plots.map((p) => ({ id: p.id, name: p.name, mark: this.markOf(p), words: this.kindOf(p) || p.problem ? this.wordsOf(p) : hectares(p.hectares), shape: p.shape, spot: p.spot, bounds: this.boundsFor(p) })), typeof this.view === 'number' ? this.view : 0);
-    $('to-plots').textContent = this.plots.length ? `My plots (${this.plots.length})` : 'My plots';
+    for (const b of document.querySelectorAll<HTMLElement>('.my-plots')) { b.hidden = !this.any; b.textContent = `My plots (${this.plots.length})`; }
+    for (const b of document.querySelectorAll<HTMLElement>('.if-plots')) b.hidden = !this.any;
   }
 
   private badge(p: Plot) {
@@ -356,6 +362,7 @@ export class Plots {
   private render() {
     this.paint();
     if ($('plots').hidden) return;
+    $('plots').querySelector<HTMLElement>('.to-hub')!.hidden = this.view !== 'list';
     const p = typeof this.view === 'number' ? this.plots.find((q) => q.id === this.view) : undefined;
     if (typeof this.view === 'number' && !p) this.view = 'list';
     // Results come in while someone may be typing or tabbing, so the place is kept.

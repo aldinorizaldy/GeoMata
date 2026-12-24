@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { spread } from '../src/lib/raster';
 import { isHazy, normDiff, paintRgb, stats, stretchFor } from '../src/lib/indices';
-import { bestPerDay, isGood, isHidden, isHiddenOrSnow, maskFrom, monthsBetween, parsePrefixes, parseScene, rate, cloudIn, sceneById, shiftFrom, withSnow, type Look, outlineIn, spanAround } from '../src/lib/scenes';
+import { findWithin, bestPerDay, isGood, isHidden, isHiddenOrSnow, maskFrom, monthsBetween, parsePrefixes, parseScene, rate, cloudIn, sceneById, shiftFrom, withSnow, type Look, outlineIn, spanAround } from '../src/lib/scenes';
 
 const p = 'sentinel-s2-l2a-cogs/48/M/XU/2024/8/S2B_48MXU_20240811_1_L2A/';
 const look = (id: string, date: string, clear: number, more: Partial<Look> = {}): Look =>
@@ -102,5 +102,13 @@ describe('scene file starts', () => {
   it('looks around a date but never past today', () => {
     expect(spanAround('2026-08-14', 12, '2026-12-22')).toEqual(['2026-08-02', '2026-08-26']);
     expect(spanAround('2026-12-20', 45, '2026-12-22')).toEqual(['2026-11-05', '2026-12-22']);
+  });
+});
+
+describe('a limit for cloud', () => {
+  it('passes by what a prepared list already rules out, and says so when nothing is left', async () => {
+    const list = [{ scene: { id: 'a', date: '2026-08-29', seq: 0 } as never, cloud: 90, clear: 0.2 }];
+    const help = { images: list, hazy: async () => null, expect: () => {} };
+    expect(await findWithin({} as never, {} as never, '2026-08-29', '2026-12-24', 0.1, undefined, undefined, help)).toBeNull();
   });
 });
