@@ -3,7 +3,7 @@ import '@fontsource-variable/instrument-sans';
 import './style.css';
 import { AttributionControl, Map as GlMap, NavigationControl, ScaleControl } from 'maplibre-gl';
 import { $, el, note } from './dom';
-import { EXAMPLES, FIRE_PLACE } from './examples';
+import { EXAMPLES, FIRE_PLACE, type Example } from './examples';
 import { longDate, percent, shortDate } from './format';
 import { swatch, LAYERS } from './data';
 import { differentSeasons, yearsBefore } from './lib/change';
@@ -36,7 +36,7 @@ interface Place {
   /** The report box to open with. */
   box?: Aoi;
   /** Middle latitude of the ready-made pictures. The view itself depends on the height of the screen. */
-  picture?: { wide: number; phone: number };
+  picture?: { wide: number; phone: number; /** Their middle longitude on a computer, if not that of the place. */ lon?: number };
   /** What it is an example of, and its small picture. */
   theme?: string; thumb?: string;
   /** Name of the ready-made pictures, and the land cover year in them. */
@@ -53,9 +53,11 @@ const GROUPS: [string, [MapLayer, string][]][] = [
 const CLOSE = 12;
 /** The latitude for a screen this many pixels high that keeps everything from `top` northwards out of view. */
 const below = (lat: number, top: number | undefined, height: number) => (top === undefined ? lat : Math.min(lat, top - ((height / 2 + 25) * 360) / (512 * 2 ** CLOSE)));
+/** The middle longitude of an example, for a screen this many pixels wide. */
+const across = (x: Example, width: number) => (width <= 760 ? x.lon : Math.max(x.view ?? x.lon, x.left ? x.left.edge + ((width / 2) * 360) / (512 * 2 ** CLOSE) : -180));
 const PLACES: Place[] = EXAMPLES.map((x) => ({
-  name: x.name, theme: x.theme, thumb: x.thumb, lat: below(x.lat, x.top, innerHeight), lon: (innerWidth <= 760 ? undefined : x.view) ?? x.lon, zoom: CLOSE, date: x.date, compare: x.compare, layer: x.layer,
-  picture: { wide: below(x.lat, x.top, 1080), phone: below(x.lat, x.top, 932) }, still: x.still, stillYear: x.stillYear,
+  name: x.name, theme: x.theme, thumb: x.thumb, lat: below(x.lat, x.top, innerHeight), lon: across(x, innerWidth), zoom: CLOSE, date: x.date, compare: x.compare, layer: x.layer,
+  picture: { wide: below(x.lat, x.top, 1080), phone: below(x.lat, x.top, 932), lon: x.left?.still }, still: x.still, stillYear: x.stillYear,
 }));
 /** Near Palangka Raya, during the fires of October 2026. */
 const FIRES: Place = { ...FIRE_PLACE, theme: 'Wildfire 2026', thumb: 'fire', layer: 'fire', still: `${FIRE_PLACE.date}-fire`, picture: { wide: FIRE_PLACE.lat, phone: FIRE_PLACE.lat } };
@@ -581,12 +583,12 @@ function openPlace(p: Place) {
   void openHere(p);
 }
 
-const stillUrl = (name: string) => `./opening/${name}-${phone ? 'phone' : 'wide'}.webp?2`;
+const stillUrl = (name: string) => `./opening/${name}-${phone ? 'phone' : 'wide'}.webp?3`;
 /** Examples have ready-made pictures, taken from this very map, so they start at once. */
 function giveStills(p: Place) {
   if (!p.picture) return;
   const kind = phone ? 'phone' : 'wide', shape = phone ? { w: 480, h: 960 } : { w: 2048, h: 1280 };
-  for (const [m, name] of [[base, p.still ?? (p.compare && p.date)], [over?.photo, p.compare]] as const) if (m && name) m.still = { layer: p.layer!, extra: p.stillYear, url: stillUrl(name), lon: p.lon, lat: p.picture[kind], zoom: p.zoom, ...shape };
+  for (const [m, name] of [[base, p.still ?? (p.compare && p.date)], [over?.photo, p.compare]] as const) if (m && name) m.still = { layer: p.layer!, extra: p.stillYear, url: stillUrl(name), lon: (phone ? undefined : p.picture.lon) ?? p.lon, lat: p.picture[kind], zoom: p.zoom, ...shape };
 }
 let opening = 0;
 async function openHere(p: Place) {
@@ -869,8 +871,9 @@ map.once('style.load', () => {
   // Close in, a tap could change the date by accident, so it only opens places from far out.
   map.on('click', (e) => { if (opened) return menu(); if (finder?.tapped(e.point) || plots?.tapped(e)) return; if (map.getZoom() < MIN_ZOOM) { const p = e.lngLat.wrap(); openPlace({ lat: p.lat, lon: p.lng, zoom: CLOSE }); } });
   map.on('render', measure);
-  // Where the credits would cover the buttons, they stay one tap away.
+  // The credits open for a few seconds, then stay one tap away. Where they would cover the buttons, they start folded.
   const fold = () => document.querySelector('#map .maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
   if (innerWidth <= 1200) { fold(); map.once('sourcedata', () => setTimeout(fold)); map.once('idle', fold); }
+  else setTimeout(fold, 5000);
 });
 addEventListener('hashchange', () => { const p = linkedPlace(); if (p) openPlace(p); });

@@ -127,7 +127,8 @@ run as code. When it does not work, the photo opens and the formula box says wha
 
 - **Brightness between squares:** ESA corrects haze for each 110 km square on its own. In some older images two
   neighbours differ a little, which shows as a straight edge in the photo (Nusantara 2019, about 0.07 NDVI).
-  The opening view stays south of that edge (`top` in `examples.ts`), further on taller screens.
+  The opening view stays south of that edge (`top` in `examples.ts`), further on taller screens. It also stays east of the
+  edge of the 2019 image (`left`), so wider screens open further east.
 
 ## How the numbers are made
 
