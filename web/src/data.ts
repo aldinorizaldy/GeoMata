@@ -16,6 +16,7 @@ import type { Picture } from './map';
 /** The maps with a button of their own. A custom map gets its name from its formula. */
 export const LAYERS: { id: LayerId; name: string; help: string }[] = [
   { id: 'photo', name: 'Photo', help: 'Natural colour, as the eye would see it.' },
+  { id: 'map', name: 'Map', help: '' },
   { id: 'radar', name: 'Radar', help: 'Radar echo (Sentinel-1, VV). It sees through cloud and smoke, by day and night. Dark blue is usually calm water or flooded land. Wet fields, runways and smooth bare ground can be dark too, and wind makes water brighter.' },
   { id: 'change', name: 'Change', help: 'Change in NDVI from the earlier to the later date.' },
   { id: 'infrared', name: 'Infrared', help: 'Healthy plants glow red. Water is dark. Bare soil and buildings are blue-green to white.' },
@@ -335,7 +336,7 @@ export class SiteData {
     const cloudy = [this.now, this.then].some((x) => x?.photo.mask.includes(0));
     const gaps = id === 'change' ? ' Gaps: water, cloud, snow.' : ['ndvi', 'ndwi', 'ndbi'].includes(id) && cloudy ? ' Gaps are cloud or shadow.' : '';
     const help = LAYERS.find((l) => l.id === id)!.help + gaps;
-    if (id === 'photo' || id === 'infrared' || id === 'fire') return { help };
+    if (id === 'photo' || id === 'infrared' || id === 'fire' || id === 'map') return { help };
     const ramp = id === 'elevation' ? this.heights() : ix.RAMPS[id];
     const mark = (v: number) => (id === 'elevation' ? `${Math.round(v).toLocaleString('en')} m` : id === 'slope' ? (v >= 40 ? '40°+' : `${v}°`)
       : id === 'change' ? (v < 0 ? 'Less green' : v > 0 ? 'Greener' : 'Same') : String(+v.toFixed(2)));

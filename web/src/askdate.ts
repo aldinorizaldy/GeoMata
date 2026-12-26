@@ -8,12 +8,12 @@ export interface DateQuestion {
   days: string[];
   /** Whether the map on show has dates that could be kept. */
   dated: boolean;
-  /** Name of the map on show. */
-  from: string;
+  /** Name of the map on show, and of the one its dates belong to. */
+  from: string; of: string;
   /** Which of the days have a photo here. */
   taken: () => Promise<string[]>;
 }
-export function askDate({ days, dated, from, taken }: DateQuestion): Promise<DateChoice> {
+export function askDate({ days, dated, from, of, taken }: DateQuestion): Promise<DateChoice> {
   const many = days.length > 1, list = days.map(longDate).join(' and '), s = many ? 's' : '';
   return new Promise((done) => {
     const box = el('dialog', { id: 'ask-date' }), end = (c: DateChoice) => { box.close(); box.remove(); done(c); };
@@ -25,7 +25,7 @@ export function askDate({ days, dated, from, taken }: DateQuestion): Promise<Dat
     keep.b.disabled = true;
     const title = el('h2', { id: 'ask-date-title', textContent: dated ? 'Change the date?' : 'Which date?' });
     box.setAttribute('aria-labelledby', title.id);
-    box.append(title, el('p', { textContent: dated ? `You are looking at ${list}. Photos are usually taken on other days than radar, and cloud can hide the ground.` : `The ${from} map has no exact date. The map you chose is made from a photo, so it needs one.` }),
+    box.append(title, el('p', { textContent: dated ? `Your date${s} on ${of}: ${list}. Photos are usually taken on other days than radar, and cloud can hide the ground.` : `${from === 'Map' ? 'The street map' : `The ${from} map`} has no exact date. The map you chose is made from a photo, so it needs one.` }),
       el('div', { className: 'choices' }, find.b, ...(dated ? [keep.b] : []), own.b), el('button', { type: 'button', textContent: `Stay on ${from}`, onclick: () => end('') }));
     box.oncancel = (e) => { e.preventDefault(); end(''); };
     // A press outside the box is on the dialog itself.

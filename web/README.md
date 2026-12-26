@@ -84,6 +84,12 @@ A custom map adds `formula=`, `range=` (the two ends of its colours) and `above=
 above, only when it was changed). A formula from a link is read by the same strict reader as a typed one, and is never
 run as code. When it does not work, the photo opens and the formula box says what is wrong.
 
+## The street map
+
+The layer "Map" is OpenStreetMap data in the coloured "Liberty" style of OpenFreeMap. It shares its data, letters and icons
+with the pale map under the photos, so choosing it loads one small file (about 43 KB) and no satellite image. The place and
+the dates stay as they were, and reports go on using photos.
+
 ## Radar
 
 Radar sees through cloud and smoke, by day and night. The layer shows the echo strength (VV, gamma0, -21 to -1 dB).

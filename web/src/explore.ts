@@ -16,7 +16,7 @@ import { dateForm } from './dateform';
 import { nearestPass, trackOf } from './lib/passes';
 import { isoDay, spanAround } from './lib/scenes';
 import { FIRST_DAY, fromHash, isDay, toHash, today, type Dated } from './link';
-import { addStreets, BLANK } from './map';
+import { addStreets, BLANK, readyMap, streetMap } from './map';
 import type { Plots } from './plots';
 import type { Area } from './area';
 import type { Finder } from './finder';
@@ -51,7 +51,7 @@ interface Place {
 const PLOT_FILES = '.kml,.kmz,.geojson,.json,.zip,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,application/geo+json,application/zip';
 /** The layers as they stand in their menu, each with a few words. */
 const GROUPS: [string, [MapLayer, string][]][] = [
-  ['Satellite', [['photo', 'As the eye sees it'], ['radar', 'Sees through cloud'], ['infrared', 'Plants in red'], ['change', 'Between the two dates']]],
+  ['Map and satellite', [['map', 'Streets and place names'], ['photo', 'As the eye sees it'], ['radar', 'Sees through cloud'], ['infrared', 'Plants in red'], ['change', 'Between the two dates']]],
   ['Land', [['ndvi', 'How green it is'], ['cover', 'Trees, crops, towns'], ['ndwi', 'Open water'], ['ndbi', 'Built and bare ground']]],
   ['Fire and ground', [['fire', 'Heat and burn marks'], ['elevation', 'Height'], ['slope', 'Steepness'], ['custom', 'Ready or own formula']]],
 ];
@@ -77,7 +77,7 @@ const linked = linkedPlace(), start = linked ?? OPENING, phone = innerWidth <= 7
 const still = { maxZoom: 18, dragRotate: false, pitchWithRotate: false, touchPitch: false, attributionControl: false as const, maxTileCacheSize: phone ? 40 : 150 };
 // Before the map, which takes a moment to start. What the first view needs can load meanwhile.
 const engine = new Engine(phone ? 96e6 : 300e6, phone ? 50e6 : 200e6);
-if (!start.layer || !['cover', 'elevation', 'slope'].includes(start.layer)) engine.ask({ type: 'soon', layer: start.layer ?? 'photo', date: start.date ?? '', near: start.near ?? today(), today: today(), lon: start.lon, lat: start.lat, res: coarseRes(start.zoom, start.lat) });
+if (!start.layer || !['map', 'cover', 'elevation', 'slope'].includes(start.layer)) engine.ask({ type: 'soon', layer: start.layer ?? 'photo', date: start.date ?? '', near: start.near ?? today(), today: today(), lon: start.lon, lat: start.lat, res: coarseRes(start.zoom, start.lat) });
 const map = new GlMap({ container: 'map', style: BLANK, center: [start.lon, start.lat], zoom: start.zoom, ...still });
 map.touchZoomRotate.disableRotation();
 map.keyboard.disableRotation();
@@ -101,14 +101,18 @@ const blank = (): Shown => ({ day: '', mode: 'clearest', asked: '', clear: null,
 let keepExact = false;
 
 let layer: MapLayer = 'photo';
+/** What was on show before the street map. Its dates wait there, and reports go on with it. */
+let under: MapLayer = 'photo';
+const onMap = () => layer === 'map';
+const beneath = () => (onMap() ? under : layer);
 /** Radar flies on other days than the photo satellite, so it has dates of its own. The photo dates wait here meanwhile. */
-const radar = () => layer === 'radar';
+const radar = () => beneath() === 'radar';
 let photos: { now: Shown; then: Shown | null; /** The radar dates that belong to them. */ with: string } | null = null;
 const daysNow = () => `${now.day}|${then?.day ?? ''}`;
 /** The photo dates, also while radar is on show. Reports and possible fires are made from photos. */
 const photoDates = (): { now: Shown; then: Shown | null } => (!radar() ? { now, then } : photos && (photos.with ? photos.with === daysNow() : searching || !now.day) ? photos : { now: { day: '', mode: 'clearest', asked: now.day || now.asked, clear: null, hazy: false }, then: null });
 /** Maps of the ground itself. They need no photo and no date. */
-const onGround = (l = layer) => l === 'cover' || l === 'elevation' || l === 'slope';
+const onGround = (l = layer) => l === 'map' || l === 'cover' || l === 'elevation' || l === 'slope';
 let years: number[] = [], year = 0;
 /** Lowest and highest height of the colours. Set once per place, so they do not shift while dragging. */
 let heights: [number, number] | null = null;
@@ -160,6 +164,9 @@ function placeSlider() {
   over?.photo.look(first ? 0 : split, first ? split : 1);
 }
 
+/** The coloured street map is there only while it is chosen. */
+const streets = () => void streetMap(map, onMap()).catch((e) => { console.warn(e); if (onMap()) notice('The coloured map did not load. Check your connection and choose Map again.'); });
+const FAR = 'Zoom in, or tap a place, to see satellite images';
 /** Puts the chosen map on screen. Nothing of the others is loaded. */
 async function draw() {
   drawing?.abort();
@@ -170,6 +177,9 @@ async function draw() {
   base.hide(); over?.photo.hide();
   placeSlider();
   if (!searching) say();
+  streets();
+  if (onMap()) { legend(); return; }
+  if (map.getZoom() < MIN_ZOOM && !searching) say(FAR);
   if (!onGround() && !now.day) { legend(); return; }
   base.begin(l);
   try {
@@ -209,7 +219,7 @@ function legend(text = '') {
   const box = $('key'), info = LAYERS.find((x) => x.id === layer);
   $('to-layers').querySelector('span')!.textContent = info?.name ?? (formula ? titleOf(formula).name : 'Custom');
   $('maps').querySelectorAll('button').forEach((b) => { b.setAttribute('aria-pressed', String(b.dataset.id === layer)); if (b.dataset.id === 'change') { const p = photoDates(); b.hidden = !(p.then?.day && p.now.day); } });
-  box.hidden = layer === 'photo' || (!text && !drawn);
+  box.hidden = layer === 'photo' || onMap() || (!text && !drawn);
   if (text) { box.replaceChildren(el('p', { textContent: text })); return; }
   if (layer === 'cover') {
     const pick = document.createElement('select');
@@ -221,7 +231,7 @@ function legend(text = '') {
   }
   if (layer === 'custom') { if (drawn && range) box.replaceChildren(...customKey()); return; }
   const kids: Node[] = [];
-  if (layer !== 'infrared' && layer !== 'photo' && layer !== 'fire') {
+  if (layer !== 'infrared' && layer !== 'photo' && layer !== 'fire' && layer !== 'map') {
     const r = layer === 'elevation' ? { ...RAMPS.elevation, min: heights![0], max: heights![1] } : RAMPS[layer], bar = el('i');
     bar.style.background = cssRamp(r);
     const mark = (v: number) => (layer === 'elevation' ? `${Math.round(v).toLocaleString('en')} m` : layer === 'slope' ? (v >= 40 ? '40°+' : `${v}°`)
@@ -238,7 +248,7 @@ function legend(text = '') {
     const more = layer === 'slope' ? (map.getZoom() < 11.5 ? ' From this far out slopes look gentler than they are. Zoom in.' : '') : ['ndvi', 'ndwi', 'ndbi'].includes(layer) ? ' Grey is cloud or shadow.' : '';
     kids.push(el('p', { textContent: info!.help + more }));
   }
-  if (radar() && then?.day && now.track && then.track && now.track !== then.track) kids.push(el('p', { className: 'warn', textContent: 'These two images look from different sides, so hills and buildings differ without real change.' }));
+  if (layer === 'radar' && then?.day && now.track && then.track && now.track !== then.track) kids.push(el('p', { className: 'warn', textContent: 'These two images look from different sides, so hills and buildings differ without real change.' }));
   if (layer === 'fire') {
     const days = then?.day ? [now.day, then.day].sort() : [now.day];
     kids.push(el('div', { className: 'finds' }, ...days.map((d) => el('button', { type: 'button', textContent: `Find possible fires on this screen${days.length > 1 ? `, ${shortDate(d)}` : ''}`, onclick: () => void findFires(d) }))));
@@ -338,9 +348,10 @@ async function swap(l: MapLayer) {
 }
 
 /** Asks which photo dates to take, when the map on show has none that can be used. */
-function askPhotos(): Promise<DateChoice> {
+function askPhotos(from: MapLayer): Promise<DateChoice> {
   const dated = radar() && !!now.day, days = [...new Set((dated ? [now.day, then?.day] : [now.asked]).filter((d): d is string => !!d))].sort(), here = middle();
-  return askDate({ days, dated, from: LAYERS.find((x) => x.id === layer)!.name, taken: async () => (await Promise.all(days.map((d) => engine.question({ what: 'days', from: d, to: d, ...here })))).flat() });
+  const name = (l: MapLayer) => LAYERS.find((x) => x.id === l)?.name ?? 'Custom';
+  return askDate({ days, dated, from: name(from), of: name(layer), taken: async () => (await Promise.all(days.map((d) => engine.question({ what: 'days', from: d, to: d, ...here })))).flat() });
 }
 
 /** Goes to a map made from photos, on the very dates of the map on show, or with the date box open and nothing chosen yet. */
@@ -368,12 +379,28 @@ async function choose(l: MapLayer): Promise<boolean> {
   toggleCustom(false);
   if (phone) menu();
   if (l === layer) return true;
+  if (l === 'map') {
+    // Everything stays as it is beneath, so that the way back needs no search.
+    turn++; search?.abort(); searching = false; hideIntro(); notice();
+    under = layer; layer = l;
+    begin('New map'); void draw(); drawDate();
+    return true;
+  }
+  const from = layer;
+  layer = beneath();
+  if (l === layer && (now.day || onGround() || radar())) {
+    begin('New map');
+    if (now.day || onGround()) { void draw(); if (l !== 'fire') checkSoon(); } else { streets(); legend(); editing = 'now'; void findClearest(now.asked); }
+    drawDate();
+    return true;
+  }
   // The date never changes to another photo without asking.
   if (l !== 'radar' && !onGround(l) && (radar() ? !photoDates().now.day : !now.day && !searching)) {
-    const how = await askPhotos();
-    if (!how) return false;
-    if (how !== 'find') { takeDates(l, how); return true; }
+    const how = await askPhotos(from);
+    if (!how) { layer = from; return false; }
+    if (how !== 'find') { takeDates(l, how); streets(); return true; }
   }
+  if (from === 'map') void streetMap(map, false);
   if (l === 'radar' || radar()) { await swap(l); return true; }
   const was = onGround();
   layer = l;
@@ -431,7 +458,7 @@ function notice(text = '', button = '', act = () => {}) {
 
 /** What the report needs to know, for a box as for a plot. */
 const reportHooks: FullHooks = {
-  showing: () => { const p = photoDates(); return { radar: radar(), day: p.now.day, asked: p.now.asked, then: p.then?.day || undefined, layer: radar() ? 'photo' : layer, year, own: formula && { formula, ends: range, above } }; },
+  showing: () => { const p = photoDates(); return { radar: radar(), day: p.now.day, asked: p.now.asked, then: p.then?.day || undefined, layer: radar() ? 'photo' : beneath(), year, own: formula && { formula, ends: range, above } }; },
   above: (v) => { above = v; remember(); },
   link: () => linkNow(),
   go: (lng, lat) => { map.easeTo({ center: [lng, lat], zoom: Math.max(14, map.getZoom()), padding: roomBeside($($('plots').hidden ? 'area' : 'plots')) }); },
@@ -543,7 +570,9 @@ const hideIntro = () => { $('intro-line').hidden = true; remember(); };
 /** The address of exactly this view. */
 function hashNow(): string {
   const dated = (d: Shown): Dated => ({ day: d.day || undefined, near: d.mode === 'clearest' || !d.day ? d.asked || undefined : undefined });
-  return toHash({ ...middle(), zoom: map.getZoom(), now: dated(now), then: then ? dated(then) : undefined, layer, track: now.track, year, formula: formula?.text, range: range ?? undefined, above: above ?? undefined, box: area?.aoi ?? undefined });
+  // Radar dates under the street map would be read as photo dates.
+  const hidden = onMap() && radar();
+  return toHash({ ...middle(), zoom: map.getZoom(), now: hidden ? { near: now.day || now.asked } : dated(now), then: then && !hidden ? dated(then) : undefined, layer, track: now.track, year, formula: formula?.text, range: range ?? undefined, above: above ?? undefined, box: area?.aoi ?? undefined });
 }
 const linkNow = () => new URL(`./${hashNow()}`, location.href).href;
 
@@ -557,6 +586,7 @@ function remember() {
 /** What the date box says under one of its dates. */
 function aboutDate(which: 'now' | 'then'): string {
   const s = at(which);
+  if (onMap()) return 'The street map does not depend on a date.';
   if (onGround()) return 'The map on show is of the ground itself. It does not depend on a date.';
   if (searching && editing === which) return radar() ? 'Finding a radar image…' : 'Finding a clear image…';
   if (!s.day) return s.mode === 'exact' ? 'Choose one of these days.' : `Choose a day. The ${radar() ? 'nearest radar' : 'clearest'} image is found for you.`;
@@ -567,7 +597,7 @@ function aboutDate(which: 'now' | 'then'): string {
 function drawDate() {
   const both = !!then, line = (text: string) => el('span', { textContent: text });
   // The earlier date comes first, as on the map.
-  const days = then?.day && now.day ? [now.day, then.day].sort() : [];
+  const days = then?.day && now.day && !onGround() ? [now.day, then.day].sort() : [];
   $('to-date').querySelector('span')!.replaceChildren(...(days.length ? days.map((d) => line(shortDate(d))) : [line(onGround() ? 'No date needed' : now.day ? shortDate(now.day) : searching ? 'Finding…' : 'Choose a date')]));
   $('to-date').classList.toggle('two', days.length > 0);
   for (const which of ['now', 'then'] as const) forms[which].draw({ mode: at(which).mode, asked: at(which).asked, info: aboutDate(which), most: most[which], radar: radar(), busy: searching && editing !== which });
@@ -728,6 +758,7 @@ function stopComparing() {
   then = null; editing = 'now'; most.then = 0;
   closeOver();
   hideIntro(); notice(); menu();
+  if (under === 'change') under = 'photo';
   if (layer === 'change') { layer = 'photo'; begin('New map'); void draw(); } else { placeSlider(); legend(); }
   drawDate(); checkSoon();
 }
@@ -758,6 +789,9 @@ async function openHere(p: Place) {
   heights = null; closed.clear(); toggleCustom(false);
   if (p.layer) layer = p.layer;
   if (p.year) year = p.year;
+  // A link to the street map does not say what was beneath it.
+  if (p.layer === 'map') under = 'photo';
+  if (under === 'change' && !p.compare) under = 'photo';
   if (layer === 'change' && !p.compare) layer = 'photo';
   let broken = '';
   if (p.layer === 'custom') {
@@ -777,7 +811,7 @@ async function openHere(p: Place) {
   // The last photo belongs to another place, so it goes while the search runs.
   else {
     now = { day: '', mode: 'clearest', asked: p.near ?? (now.mode === 'clearest' ? now.asked : today()), clear: null, hazy: false };
-    base.hide(); drawn = false; placeSlider();
+    base.hide(); drawn = false; placeSlider(); streets();
     if (onGround()) { base.place('', p.lon, p.lat); giveStills(p); drawDate(); void draw(); } else { legend(); await findClearest(now.asked, undefined, p.box?.size); }
   }
   // An old link can hold a date to compare with whose image still has to be found.
@@ -906,6 +940,7 @@ function menu(name: typeof opened = '') {
   placeMenu();
   $(name).scrollTop = 0;
   if (name === 'more') void drawSaved();
+  if (name === 'layers') void readyMap().catch(() => {});
 }
 /** Under its own button, where there is room. On a phone it comes up from below. */
 function placeMenu() {
@@ -1032,9 +1067,9 @@ map.once('style.load', () => {
   void addStreets(map);
   map.on('moveend', (e) => {
     const far = map.getZoom() < MIN_ZOOM;
-    map.getCanvas().style.cursor = far ? 'crosshair' : '';
+    map.getCanvas().style.cursor = far && !onMap() ? 'crosshair' : '';
     if (far) { checking?.abort(); clearTimeout(timer); notice(); } else checkSoon();
-    if (far && !searching) say('Zoom in, or tap a place, to see satellite images');
+    if (far && !searching && !onMap()) say(FAR);
     else if (/^Zoom/.test($('status').textContent!)) say();
     placeSlider(); drawDate();
     if (layer === 'slope' && drawn) legend();
@@ -1042,7 +1077,7 @@ map.once('style.load', () => {
     if ((e as { originalEvent?: Event }).originalEvent) { begin('Moving'); if (!far) { void drawMonth('now'); void drawMonth('then'); } }
   });
   // Close in, a tap could change the date by accident, so it only opens places from far out.
-  map.on('click', (e) => { if (opened) return menu(); if (finder?.tapped(e.point) || plots?.tapped(e)) return; if (map.getZoom() < MIN_ZOOM) { const p = e.lngLat.wrap(); openPlace({ lat: p.lat, lon: p.lng, zoom: CLOSE }); } });
+  map.on('click', (e) => { if (opened) return menu(); if (finder?.tapped(e.point) || plots?.tapped(e)) return; if (map.getZoom() < MIN_ZOOM && !onMap()) { const p = e.lngLat.wrap(); openPlace({ lat: p.lat, lon: p.lng, zoom: CLOSE }); } });
   map.on('render', measure);
   // The credits open for a few seconds, then stay one tap away. Where they would cover the buttons, they start folded.
   const fold = () => document.querySelector('#map .maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
