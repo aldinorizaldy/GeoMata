@@ -89,7 +89,9 @@ run as code. When it does not work, the photo opens and the formula box says wha
 Radar sees through cloud and smoke, by day and night. The layer shows the echo strength (VV, gamma0, -21 to -1 dB).
 
 - **Dates:** radar flies on other days than the photo satellite, so the layer has its own dates. It takes the image nearest
-  to the date on show. Going back to a photo layer brings back the photo dates.
+  to the date on show. Going back to a photo layer brings back the photo dates. When there are none, the page asks first:
+  find the clearest photo, keep the date (if a photo was taken that day) or choose one. It asks the same when going from a
+  map of the ground, such as land cover, to a photo.
 - **Comparing:** both dates come from the same path (`track` in the link) where possible, so that the satellite looks from
   the same side. If not, the legend says so.
 - **Reading it:** calm water and flooded land are dark blue. Wet fields, runways and smooth bare ground can be dark too, and

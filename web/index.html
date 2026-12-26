@@ -66,29 +66,16 @@
     <div id="places" class="cards"></div>
   </section>
   <section id="dates" class="menu" aria-labelledby="dates-title" hidden>
-    <h2 id="dates-title"></h2>
+    <h2 id="dates-title">Which date?</h2>
     <button class="shut" type="button" aria-label="Close">×</button>
-    <div id="sides" role="group" aria-label="Which of the two dates to change" hidden>
-      <button id="day-then" type="button"></button>
-      <button id="day" type="button"></button>
+    <div id="date-now"></div>
+    <div id="compare">
+      <h2>Compare</h2>
+      <p class="note">Compare with another date, side by side on the map.</p>
+      <div id="before" class="three" role="group" aria-label="Compare with a date this long before"></div>
+      <div id="date-then" hidden><h3>Second date</h3></div>
+      <button id="uncompare" type="button" hidden>Stop comparing</button>
     </div>
-    <div id="modes" role="group" aria-label="How to choose the image">
-      <button type="button" data-mode="clearest">Clearest</button>
-      <button type="button" data-mode="exact">Exact date</button>
-    </div>
-    <label class="field" for="date"><span id="date-label"></span><input id="date" type="date" /></label>
-    <div id="limit">
-      <h3 id="limit-title">Most cloud allowed</h3>
-      <div id="limits" class="three" role="group" aria-labelledby="limit-title"></div>
-    </div>
-    <div id="month" hidden>
-      <div id="month-bar"><button id="earlier" type="button" aria-label="Month before">‹</button><b></b><button id="later" type="button" aria-label="Month after">›</button></div>
-      <div id="days" aria-live="polite"></div>
-    </div>
-    <p id="date-info" class="note"></p>
-    <h3>Compare with an earlier date</h3>
-    <div id="before" class="three"></div>
-    <button id="uncompare" type="button" hidden>Stop comparing</button>
   </section>
   <section id="layers" class="menu" aria-labelledby="layers-title" hidden>
     <h2 id="layers-title">Layers</h2>

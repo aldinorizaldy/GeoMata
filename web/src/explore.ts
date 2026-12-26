@@ -11,6 +11,8 @@ import { MAX_LAT, type Aoi } from './lib/grid';
 import { cssRamp, RAMPS } from './lib/indices';
 import { CLASSES } from './lib/landcover';
 import { clearSaved, savedBytes } from './lib/saved';
+import { askDate, type DateChoice } from './askdate';
+import { dateForm } from './dateform';
 import { nearestPass, trackOf } from './lib/passes';
 import { isoDay, spanAround } from './lib/scenes';
 import { FIRST_DAY, fromHash, isDay, toHash, today, type Dated } from './link';
@@ -92,7 +94,9 @@ let now: Shown = { day: '', mode: 'clearest', asked: today(), clear: null, hazy:
 let then: Shown | null = null;
 /** The date the panel is about. */
 let editing: 'now' | 'then' = 'now';
-const side = () => (editing === 'then' && then ? then : now);
+const at = (which: 'now' | 'then') => (which === 'then' && then ? then : now);
+const side = () => at(editing);
+const blank = (): Shown => ({ day: '', mode: 'clearest', asked: '', clear: null, hazy: false });
 /** True once the visitor asks for exact dates. Examples have a fixed day without changing this. */
 let keepExact = false;
 
@@ -281,8 +285,9 @@ function showFormula(text: string, ends?: [number, number]): string {
   if (typeof f === 'string') return f;
   toggleCustom(false);
   if (layer === 'custom' && formula?.text === f.text && !ends) return '';
+  const last = [formula, range, ownRange, above] as const;
   formula = f; range = ends ?? null; ownRange = !!ends; above = null;
-  if (layer === 'custom') { begin('New map'); void draw(); } else void choose('custom');
+  if (layer === 'custom') { begin('New map'); void draw(); } else void choose('custom').then((ok) => { if (!ok) [formula, range, ownRange, above] = last; });
   return '';
 }
 
@@ -324,17 +329,52 @@ async function swap(l: MapLayer) {
     then = left; editing = 'then';
     await findClearest(left.asked);
     if (me !== turn) return;
-    if (!then?.day) { then = null; closeOver(); }
+    const alone = !then?.day;
+    if (alone) { then = null; closeOver(); }
     editing = 'now'; drawDate();
+    if (alone && !radar()) notice(`Only one clear photo was found near both dates, ${longDate(now.day)}. To compare, choose a second date.`, 'Choose a second date', askSecond);
   }
   if (me === turn && radar() && photos) photos.with = daysNow();
 }
 
-async function choose(l: MapLayer) {
+/** Asks which photo dates to take, when the map on show has none that can be used. */
+function askPhotos(): Promise<DateChoice> {
+  const dated = radar() && !!now.day, days = [...new Set((dated ? [now.day, then?.day] : [now.asked]).filter((d): d is string => !!d))].sort(), here = middle();
+  return askDate({ days, dated, from: LAYERS.find((x) => x.id === layer)!.name, taken: async () => (await Promise.all(days.map((d) => engine.question({ what: 'days', from: d, to: d, ...here })))).flat() });
+}
+
+/** Goes to a map made from photos, on the very dates of the map on show, or with the date box open and nothing chosen yet. */
+function takeDates(l: MapLayer, how: 'keep' | 'own') {
+  turn++;
+  search?.abort(); searching = false; say(); notice();
+  begin('New map');
+  const [a, b] = [now, then];
+  photos = null; layer = l; editing = 'now';
+  if (how === 'keep') {
+    if (b?.day) setDay('then', exactly(b.day)); else { then = null; closeOver(); }
+    setDay('now', exactly(a.day));
+    drawDate(); void draw(); if (l !== 'fire') checkSoon();
+    return;
+  }
+  const open = (s: Shown): Shown => ({ ...exactly(''), asked: s.day || s.asked });
+  now = open(a); then = b?.day ? open(b) : null;
+  closeOver(); base.hide(); drawn = false; placeSlider(); legend();
+  notice('Choose a date to see this map.');
+  togglePanel(true, 'now');
+}
+
+/** Shows another map. Answers false when the visitor stays on the one that is there. */
+async function choose(l: MapLayer): Promise<boolean> {
   toggleCustom(false);
   if (phone) menu();
-  if (l === layer) return;
-  if (l === 'radar' || radar()) return swap(l);
+  if (l === layer) return true;
+  // The date never changes to another photo without asking.
+  if (l !== 'radar' && !onGround(l) && (radar() ? !photoDates().now.day : !now.day && !searching)) {
+    const how = await askPhotos();
+    if (!how) return false;
+    if (how !== 'find') { takeDates(l, how); return true; }
+  }
+  if (l === 'radar' || radar()) { await swap(l); return true; }
   const was = onGround();
   layer = l;
   begin('New map');
@@ -344,6 +384,7 @@ async function choose(l: MapLayer) {
   // Fire view does not ask for a clearer date, and the other maps do.
   if (l === 'fire') notice(); else if (!onGround()) checkSoon();
   drawDate();
+  return true;
 }
 
 // Times since the page opened, a place was chosen or a drag ended. Shown when the address has "?speed".
@@ -384,6 +425,8 @@ function notice(text = '', button = '', act = () => {}) {
   box.hidden = !text;
   box.querySelector('p')!.textContent = text;
   b.hidden = !button; b.textContent = button; b.onclick = act;
+  // On a phone the open date box covers the message, so it says it as well.
+  if (text && phone && opened === 'dates') forms[editing].info.textContent = text;
 }
 
 /** What the report needs to know, for a box as for a plot. */
@@ -407,7 +450,7 @@ async function report(at?: Aoi, make = false) {
       ...reportHooks,
       found: (d, clear, hazy) => { if (radar()) { photos = { now: { ...photoDates().now, day: d, clear, hazy }, then: null, with: daysNow() }; drawDate(); return; } const { lon, lat } = middle(); now = { ...now, day: d, clear, hazy }; base.place(d, lon, lat); drawDate(); },
       moved: () => { remember(); if (!area?.aoi) checkSoon(); },
-      compare: () => { if (radar()) void choose('photo').then(() => { if (!then?.day) askSecond(); }); else askSecond(); },
+      compare: () => { if (radar()) void choose('photo').then((ok) => { if (ok && !then?.day && opened !== 'dates') askSecond(); }); else askSecond(); },
     });
   }
   area.open(at);
@@ -459,7 +502,7 @@ function analyse() {
 }
 
 /** Opens the choice of a second date. */
-function askSecond() { then ??= { day: '', mode: 'clearest', asked: '', clear: null, hazy: false }; hideIntro(); togglePanel(true, 'then'); }
+function askSecond() { then ??= blank(); hideIntro(); togglePanel(true, 'then'); }
 
 /** "My plots". Its code loads when first asked for. */
 let plots: Plots | undefined;
@@ -511,25 +554,26 @@ function remember() {
   writing = window.setTimeout(() => { if ($('intro-line').hidden) history.replaceState(null, '', location.pathname + location.search + hashNow()); }, 400);
 }
 
+/** What the date box says under one of its dates. */
+function aboutDate(which: 'now' | 'then'): string {
+  const s = at(which);
+  if (onGround()) return 'The map on show is of the ground itself. It does not depend on a date.';
+  if (searching && editing === which) return radar() ? 'Finding a radar image…' : 'Finding a clear image…';
+  if (!s.day) return s.mode === 'exact' ? 'Choose one of these days.' : `Choose a day. The ${radar() ? 'nearest radar' : 'clearest'} image is found for you.`;
+  if (s.mode === 'exact') return `On show: ${longDate(s.day)}.`;
+  return radar() ? `On show: ${longDate(s.day)}, the radar image nearest to ${longDate(s.asked)}.` : `On show: ${longDate(s.day)}, the clearest near ${longDate(s.asked)}${s.clear === null ? '' : `, ${percent(s.clear)} clear`}.`;
+}
+
 function drawDate() {
-  const s = side(), both = !!then, line = (text: string) => el('span', { textContent: text });
+  const both = !!then, line = (text: string) => el('span', { textContent: text });
   // The earlier date comes first, as on the map.
   const days = then?.day && now.day ? [now.day, then.day].sort() : [];
   $('to-date').querySelector('span')!.replaceChildren(...(days.length ? days.map((d) => line(shortDate(d))) : [line(onGround() ? 'No date needed' : now.day ? shortDate(now.day) : searching ? 'Finding…' : 'Choose a date')]));
   $('to-date').classList.toggle('two', days.length > 0);
-  $('sides').hidden = !both;
-  for (const [id, d, which] of [['day', now, 'now'], ['day-then', then, 'then']] as const) { $(id).textContent = d?.day ? shortDate(d.day) : which === 'now' ? 'Choose a date' : 'Second date'; $(id).setAttribute('aria-pressed', String(which === editing)); }
-  $('day-then').style.order = days.length && then!.day > now.day ? '1' : '-1';
-  $('uncompare').hidden = !both;
-  $('dates-title').textContent = editing === 'then' ? 'Compare with which date?' : 'Which date?';
-  $('date-info').textContent = onGround() ? 'The map on show is of the ground itself. It does not depend on a date.' : !s.day ? '' : s.mode === 'exact' ? `On show: ${longDate(s.day)}.` : radar() ? `On show: ${longDate(s.day)}, the radar image nearest to ${longDate(s.asked)}.` : `On show: ${longDate(s.day)}, the clearest near ${longDate(s.asked)}${s.clear === null ? '' : `, ${percent(s.clear)} clear`}.`;
-  $('limit').hidden = s.mode === 'exact' || radar();
-  $('modes').querySelector('[data-mode=clearest]')!.textContent = radar() ? 'Nearest' : 'Clearest';
-  $('limits').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.most) === most)));
-  $('modes').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === s.mode)));
-  $('date-label').textContent = s.mode === 'exact' ? 'Day' : 'Closest to';
-  $<HTMLInputElement>('date').value = s.asked;
-  $('month').hidden = s.mode !== 'exact';
+  for (const which of ['now', 'then'] as const) forms[which].draw({ mode: at(which).mode, asked: at(which).asked, info: aboutDate(which), most: most[which], radar: radar(), busy: searching && editing !== which });
+  $('date-then').hidden = $('uncompare').hidden = !both;
+  const year = then && now.day ? [1, 3, 5].find((n) => yearsBefore(now.day, n) === then!.asked) : undefined;
+  $('before').querySelectorAll('button').forEach((b) => { b.disabled = !now.day || searching; b.setAttribute('aria-pressed', String(both && b.dataset.years === String(year ?? ''))); });
   syncReport();
   const p = photoDates();
   finder?.sync([p.now.day, p.then?.day ?? '']);
@@ -563,7 +607,9 @@ function shown() {
   searching = false;
   say(); notice(); drawDate();
   void draw();
-  void drawMonth(side().day.slice(0, 7));
+  void drawMonth(editing, side().day.slice(0, 7));
+  // The other calendar marks this day as taken.
+  void drawMonth(editing === 'now' ? 'then' : 'now');
   checkSoon();
 }
 
@@ -571,12 +617,13 @@ let search: AbortController | undefined, searching = false;
 /** The most likely image, as day and satellite, while the search still checks it. */
 let guessed = '';
 /** The share of cloud that is allowed, or 0 to weigh clear against near by itself. */
-let most = 0;
+const most = { now: 0, then: 0 };
 
 /** Finds the clearest image near a date at the middle of the map, or one clearer than the share `above`. The photo on show stays until then. */
 async function findClearest(near: string, above?: number, size?: number) {
   if (radar()) return findPass(near);
   search?.abort();
+  const which = editing, limit = most[which];
   let s = side();
   const stop = search = new AbortController(), had = s.day, other = editing === 'then' ? now.day : then?.day;
   searching = true; guessed = '';
@@ -584,12 +631,12 @@ async function findClearest(near: string, above?: number, size?: number) {
   notice(); drawDate();
   say('Finding a clear image…', true);
   try {
-    const f = await engine.question({ what: 'find', date: near, today: today(), ...middle(), above, size, most: above === undefined && most ? most : undefined }, stop.signal, () => say('Cloudy near this date. Looking further…', true), (day, platform) => {
+    const f = await engine.question({ what: 'find', date: near, today: today(), ...middle(), above, size, most: above === undefined && limit ? limit : undefined }, stop.signal, () => say('Cloudy near this date. Looking further…', true), (day, platform) => {
       // With nothing on show yet, the likely image comes at once. It changes only if the check finds a better one.
-      if (had || most || stop.signal.aborted || !searching || day === other) return;
+      if (had || limit || stop.signal.aborted || !searching || day === other) return;
       guessed = `${day} ${platform}`;
-      setDay(editing, { day, mode: 'clearest', asked: near, clear: null, hazy: false }, platform);
-      s = side();
+      setDay(which, { day, mode: 'clearest', asked: near, clear: null, hazy: false }, platform);
+      s = at(which);
       drawDate(); void draw().then(() => { if (searching && !stop.signal.aborted) say('Checking for the clearest image…', true); });
     });
     if (stop.signal.aborted) return;
@@ -600,8 +647,8 @@ async function findClearest(near: string, above?: number, size?: number) {
     if (!f) return notice(`No clear image within six months of ${longDate(near)}. Try another date.`);
     if (f.date === other) return notice(`The clearest image near that date is ${longDate(f.date)}, already on show. Pick a date further away.`);
     // Nothing is as clear as asked. With a photo on show, the visitor decides about the next best one.
-    if (most && above === undefined && (f.clear < 1 - most || f.hazy)) {
-      const best = () => showDay({ day: f.date, mode: 'clearest', asked: near, clear: f.clear, hazy: f.hazy }, f.platform), says = `No image within six months has at most ${percent(most)} cloud and no haze here. The best is ${longDate(f.date)}, ${percent(f.clear)} clear${f.hazy ? ' but hazy' : ''}.`;
+    if (limit && above === undefined && (f.clear < 1 - limit || f.hazy)) {
+      const best = () => { editing = which; showDay({ day: f.date, mode: 'clearest', asked: near, clear: f.clear, hazy: f.hazy }, f.platform); }, says = `No image within six months has at most ${percent(limit)} cloud and no haze here. The best is ${longDate(f.date)}, ${percent(f.clear)} clear${f.hazy ? ' but hazy' : ''}.`;
       if (had && had !== f.date) return notice(says, `Show ${longDate(f.date)}`, best);
       if (had) { s.clear = f.clear; s.hazy = f.hazy; drawDate(); } else best();
       // The look at the clouds would take this message away again.
@@ -610,18 +657,19 @@ async function findClearest(near: string, above?: number, size?: number) {
     }
     if (guessed === `${f.date} ${f.platform}`) {
       s.clear = f.clear; s.hazy = f.hazy;
-      notice(); drawDate(); void drawMonth(f.date.slice(0, 7)); checkSoon();
+      notice(); drawDate(); void drawMonth(which, f.date.slice(0, 7)); checkSoon();
       if (!sharp) { say('Loading…', true); settle(); }
       return;
     }
     if (f.date === had) { s.clear = f.clear; s.hazy = f.hazy; drawDate(); return notice('This is the clearest image near this date.'); }
+    editing = which;
     showDay({ day: f.date, mode: 'clearest', asked: near, clear: f.clear, hazy: f.hazy }, f.platform);
   } catch (e) {
     if (stop.signal.aborted) return;
     console.error(e);
     searching = false;
     say();
-    notice('The satellite archive is not answering. Check your connection and try again.', 'Try again', () => void findClearest(near, above, size));
+    notice('The satellite archive is not answering. Check your connection and try again.', 'Try again', () => { editing = which; void findClearest(near, above, size); });
   }
 }
 
@@ -649,7 +697,7 @@ async function findPass(near: string) {
     if (stop.signal.aborted) return;
     console.error(e);
     searching = false; say(); drawDate();
-    notice('The radar archive is not answering. Check your connection and try again.', 'Try again', () => void findPass(near));
+    notice('The radar archive is not answering. Check your connection and try again.', 'Try again', () => { editing = which; void findPass(near); });
   }
 }
 
@@ -677,7 +725,7 @@ function stopComparing() {
   if (!then) return;
   turn++;
   if (editing === 'then' && searching) { search?.abort(); searching = false; say(); }
-  then = null; editing = 'now';
+  then = null; editing = 'now'; most.then = 0;
   closeOver();
   hideIntro(); notice(); menu();
   if (layer === 'change') { layer = 'photo'; begin('New map'); void draw(); } else { placeSlider(); legend(); }
@@ -777,27 +825,59 @@ async function check() {
   } catch (e) { if (!stop.signal.aborted) console.warn(e); }
 }
 
-let month = '', listing: AbortController | undefined;
+const month = { now: '', then: '' }, listing: { now?: AbortController; then?: AbortController } = {};
 /** The days of a month with an image over the middle of the map. */
-async function drawMonth(m = month) {
-  month = m;
-  if ($('dates').hidden || side().mode !== 'exact') return;
-  listing?.abort();
-  const stop = listing = new AbortController(), box = $('days'), last = isoDay(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5)), 0));
-  $('month-bar').querySelector('b')!.textContent = new Date(m).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
-  $<HTMLButtonElement>('earlier').disabled = m <= FIRST_DAY.slice(0, 7);
-  $<HTMLButtonElement>('later').disabled = m >= today().slice(0, 7);
+async function drawMonth(which: 'now' | 'then', m = '') {
+  const s = at(which), f = forms[which], box = f.days;
+  if ($('dates').hidden || s.mode !== 'exact' || (which === 'then' && !then)) return;
+  m = month[which] = m || month[which] || (s.day || s.asked || yearsBefore(now.day || today(), 1)).slice(0, 7);
+  listing[which]?.abort();
+  const stop = listing[which] = new AbortController(), last = isoDay(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5)), 0));
+  f.title.textContent = new Date(m).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  f.earlier.disabled = m <= FIRST_DAY.slice(0, 7);
+  f.later.disabled = m >= today().slice(0, 7);
   box.replaceChildren(el('span', { className: 'note', textContent: 'Finding days with an image here…' }));
   try {
     const span = { from: `${m}-01`, to: last > today() ? today() : last, ...middle() };
     const days = radar() ? [...new Set((await engine.question({ what: 'passes', ...span }, stop.signal)).map((p) => p.day))].sort() : await engine.question({ what: 'days', ...span }, stop.signal);
+    const other = which === 'then' ? now.day : then?.day;
     box.replaceChildren(...(days.length ? days.map((d) => {
-      const b = el('button', { type: 'button', textContent: String(Number(d.slice(8))), ariaLabel: longDate(d), onclick: () => pickDay(d) });
-      b.setAttribute('aria-pressed', String(d === side().day));
+      const b = el('button', { type: 'button', textContent: String(Number(d.slice(8))), ariaLabel: d === other ? `${longDate(d)}, already the other date` : longDate(d), disabled: d === other, onclick: () => { editing = which; pickDay(d); } });
+      b.setAttribute('aria-pressed', String(d === at(which).day));
       return b;
     }) : [el('span', { className: 'note', textContent: 'No images here this month.' })]));
   } catch { if (!stop.signal.aborted) box.replaceChildren(el('span', { className: 'note', textContent: 'The days could not be loaded. Try again.' })); }
 }
+
+/** The two dates of the date box. Each has all the controls. */
+const formOf = (which: 'now' | 'then') => dateForm(which === 'now' ? 'first date' : 'second date', {
+  mode: (to) => {
+    const s = at(which);
+    if (to === s.mode) return;
+    editing = which;
+    if (which === 'now') keepExact = to === 'exact';
+    if (to === 'clearest' && s.asked) { begin('New date'); void findClearest(s.asked); return; }
+    if (searching) { search?.abort(); searching = false; say(); }
+    s.mode = to;
+    if (to === 'exact') s.asked = s.day || s.asked;
+    month[which] = '';
+    drawDate(); void drawMonth(which);
+  },
+  date: (day) => {
+    if (!isDay(day)) return;
+    editing = which;
+    if (at(which).mode === 'exact' || layer === 'fire') { pickDay(day); return; }
+    hideIntro(); begin('New date'); void findClearest(day);
+  },
+  most: (v) => {
+    if (v === most[which]) return;
+    editing = which;
+    most[which] = v; drawDate();
+    if (side().asked) { hideIntro(); begin('New date'); void findClearest(side().asked); }
+  },
+  month: (n) => { const [y, m] = month[which].split('-').map(Number); void drawMonth(which, isoDay(Date.UTC(y, m - 1 + n, 1)).slice(0, 7)); },
+});
+const forms = { now: formOf('now'), then: formOf('then') };
 
 function pickDay(d: string) {
   if (d === (editing === 'then' ? now.day : then?.day)) return notice('That date is already on show. Pick another one.');
@@ -834,16 +914,21 @@ function placeMenu() {
   m.style.left = `${Math.max(12, Math.min(at, innerWidth - m.offsetWidth - 12))}px`;
 }
 
-/** Opens or closes the choice of a date, for one of the two sides. */
-function togglePanel(open: boolean, which = editing) {
-  editing = which;
+/** Opens or closes the date box. For the second date it goes down to that one. */
+function togglePanel(open: boolean, which: 'now' | 'then' = 'now') {
+  // A search that runs belongs to the date it was started for.
+  if (!searching) editing = which;
   if (!open) { menu(); drawDate(); return; }
   if (opened !== 'dates') menu('dates');
+  for (const w of ['now', 'then'] as const) {
+    const s = at(w);
+    // The clearest image skips smoke, and so the fires. In Fire view the day that is picked is the day on show.
+    if (layer === 'fire' && !searching && s.mode === 'clearest' && s.day) { s.mode = 'exact'; s.asked = s.day; s.clear = null; }
+    month[w] = '';
+  }
   drawDate();
-  const s = side();
-  // The clearest image skips smoke, and so the fires. In Fire view the day that is picked is the day on show.
-  if (layer === 'fire' && !searching && s.mode === 'clearest' && s.day) { s.mode = 'exact'; s.asked = s.day; s.clear = null; drawDate(); }
-  void drawMonth((s.day || s.asked || yearsBefore(now.day || today(), 1)).slice(0, 7));
+  void drawMonth('now'); void drawMonth('then');
+  if (which === 'then') $('dates').scrollTo({ top: $('compare').offsetTop - 12, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 }
 
 /** How much satellite data this device keeps, with a way to remove it. */
@@ -895,7 +980,7 @@ function bind() {
   bindSlider();
   $('saved-clear').onclick = () => void removeSaved();
   $('to-place').onclick = () => { menu(opened === 'where' ? '' : 'where'); if (opened && !phone) $('q').focus(); };
-  $('to-date').onclick = () => togglePanel(opened !== 'dates', then ? editing : 'now');
+  $('to-date').onclick = () => togglePanel(opened !== 'dates');
   $('to-layers').onclick = () => { toggleCustom(false); menu(opened === 'layers' ? '' : 'layers'); };
   $('to-more').onclick = () => menu(opened === 'more' ? '' : 'more');
   $('to-analyse').onclick = analyse;
@@ -904,8 +989,7 @@ function bind() {
   // The row can take two lines on a narrow screen. What hangs under it moves along.
   new ResizeObserver(() => { document.body.style.setProperty('--bar', `${$('bar').offsetTop + $('bar').offsetHeight}px`); placeMenu(); }).observe($('bar'));
   addEventListener('resize', placeMenu);
-  $('day').onclick = () => togglePanel(true, 'now');
-  $('day-then').onclick = () => togglePanel(true, 'then');
+  $('date-now').append(forms.now.root); $('date-then').append(forms.then.root);
   $('uncompare').onclick = stopComparing;
   keepSheet($('hub'));
   $('hub-close').onclick = closeHub;
@@ -929,41 +1013,15 @@ function bind() {
     setTimeout(() => { says.textContent = ''; }, 2500);
   };
   $('intro-close').onclick = () => { hideIntro(); checkSoon(); };
-  $('modes').querySelectorAll('button').forEach((b) => { b.onclick = () => {
-    const s = side(), to = b.dataset.mode as Shown['mode'];
-    if (to === s.mode) return;
-    if (editing === 'now') keepExact = to === 'exact';
-    if (to === 'clearest' && s.asked) { begin('New date'); void findClearest(s.asked); return; }
-    if (searching) { search?.abort(); searching = false; say(); }
-    s.mode = to;
-    if (to === 'exact') s.asked = s.day || s.asked;
-    togglePanel(true);
-  }; });
-  const input = $<HTMLInputElement>('date');
-  Object.assign(input, { min: FIRST_DAY, max: today() });
-  input.onchange = () => {
-    if (!isDay(input.value)) return;
-    if (side().mode === 'exact' || layer === 'fire') { pickDay(input.value); return; }
-    hideIntro(); begin('New date'); void findClearest(input.value);
-  };
   // The same day of an earlier year keeps the season equal, so real change stands out.
-  $('before').append(...[1, 3, 5].map((n) => el('button', { type: 'button', textContent: `${n} year${n > 1 ? 's' : ''}`, onclick: () => {
-    if (!now.day) return notice('Choose a first date before you compare.');
+  $('before').append(...[1, 3, 5].map((n) => { const b = el('button', { type: 'button', textContent: `${n} year${n > 1 ? 's' : ''}`, onclick: () => {
     const d = yearsBefore(now.day, n);
-    if (editing === 'now' && searching) { search?.abort(); searching = false; say(); }
-    then ??= { day: '', mode: 'clearest', asked: '', clear: null, hazy: false };
+    then ??= blank();
     editing = 'then';
     hideIntro(); if (phone) menu();
     begin('New date'); void findClearest(d < FIRST_DAY ? FIRST_DAY : d);
-  } })), el('button', { type: 'button', textContent: 'Other', onclick: askSecond }));
-  $('limits').append(...[0, 0.1, 0.2, 0.4].map((v) => { const b = el('button', { type: 'button', textContent: v ? percent(v) : 'Auto', onclick: () => {
-    if (v === most) return;
-    most = v; drawDate();
-    if (side().asked) { hideIntro(); begin('New date'); void findClearest(side().asked); }
-  } }); b.dataset.most = String(v); return b; }));
-  const step = (n: number) => { const [y, m] = month.split('-').map(Number); void drawMonth(isoDay(Date.UTC(y, m - 1 + n, 1)).slice(0, 7)); };
-  $('earlier').onclick = () => step(-1);
-  $('later').onclick = () => step(1);
+  } }); b.dataset.years = String(n); return b; }), el('button', { type: 'button', textContent: 'Other', onclick: askSecond }));
+  ($('before').lastElementChild as HTMLElement).dataset.years = '';
 }
 
 bind();
@@ -981,7 +1039,7 @@ map.once('style.load', () => {
     placeSlider(); drawDate();
     if (layer === 'slope' && drawn) legend();
     if (home.name && (far || Math.hypot(middle().lon - home.lon, middle().lat - home.lat) > 0.3)) nameHome({ ...home, name: undefined });
-    if ((e as { originalEvent?: Event }).originalEvent) { begin('Moving'); if (!far) void drawMonth(); }
+    if ((e as { originalEvent?: Event }).originalEvent) { begin('Moving'); if (!far) { void drawMonth('now'); void drawMonth('then'); } }
   });
   // Close in, a tap could change the date by accident, so it only opens places from far out.
   map.on('click', (e) => { if (opened) return menu(); if (finder?.tapped(e.point) || plots?.tapped(e)) return; if (map.getZoom() < MIN_ZOOM) { const p = e.lngLat.wrap(); openPlace({ lat: p.lat, lon: p.lng, zoom: CLOSE }); } });
