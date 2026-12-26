@@ -7,6 +7,10 @@ let most = 200;
 /** How many files stay open, each with the parts of it that were read. */
 export const keepFiles = (n: number) => { most = n; };
 
+/** Adds what an archive wants to see with each request. See `radar.ts`. */
+let sign = (url: string) => url;
+export const signWith = (how: typeof sign) => { sign = how; };
+
 /**
  * Browsers allow six downloads at a time per host. The satellite bucket answers on two addresses, so
  * its files are split between them to load twice as many at once. Pieces of one file are split too, by
@@ -14,7 +18,7 @@ export const keepFiles = (n: number) => { most = n; };
  */
 export function spread(url: string, turn = 0): string {
   const odd = ([...url].reduce((n, c) => n + c.charCodeAt(0), 0) + turn) % 2;
-  return odd ? url.replace('https://sentinel-cogs.s3.us-west-2.amazonaws.com/', 'https://s3.us-west-2.amazonaws.com/sentinel-cogs/') : url;
+  return sign(odd ? url.replace('https://sentinel-cogs.s3.us-west-2.amazonaws.com/', 'https://s3.us-west-2.amazonaws.com/sentinel-cogs/') : url);
 }
 
 class Answer extends BaseResponse {
@@ -27,14 +31,14 @@ class Answer extends BaseResponse {
 class Client extends BaseClient {
   async request({ headers, signal }: RequestInit = {}) {
     const range = new Headers(headers).get('range') ?? '';
-    return new Answer(await fetch(this.url, { headers, signal, cache: /^bytes=0-/.test(range) ? 'default' : 'no-store' }));
+    return new Answer(await fetch(spread(this.url), { headers, signal, cache: /^bytes=0-/.test(range) ? 'default' : 'no-store' }));
   }
 }
 
 export function tiff(url: string): Promise<GeoTIFF> {
   let t = open.get(url);
   if (!t) {
-    t = fromCustomClient(new Client(spread(url)), { blockSize: 16384, cacheSize: 200 } as object);
+    t = fromCustomClient(new Client(url), { blockSize: 16384, cacheSize: 200 } as object);
     t.catch(() => open.delete(url));
     open.set(url, t);
     if (open.size > most) open.delete(open.keys().next().value!);

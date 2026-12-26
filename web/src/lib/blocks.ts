@@ -4,9 +4,10 @@
  */
 import { getDecoder } from 'geotiff';
 import { spread, tiff } from './raster';
+import { toStored } from './echo';
 import { save, saved } from './saved';
 
-interface Level { /** Metres per pixel. */ res: number; w: number; h: number; block: number; across: number; /** Where a block starts and its size in the file. */ find: (i: number) => Promise<[number, number]>; bits: number; /** Numbers per pixel: 3 in the colour file, 1 in all others. */ per: number; packing: number; steps: boolean }
+interface Level { /** Metres per pixel. */ res: number; w: number; h: number; block: number; across: number; /** Where a block starts and its size in the file. */ find: (i: number) => Promise<[number, number]>; bits: number; /** Numbers per pixel: 3 in the colour file, 1 in all others. */ per: number; packing: number; steps: boolean; /** Radar echo as decimal numbers. They are kept as whole ones, see `toStored`. */ echo?: boolean }
 export interface Cog { url: string; /** Top-left corner in metres. */ x0: number; y1: number; levels: Level[] }
 
 const DEFLATE = new Set([8, 32946]), LZW = 5;
@@ -27,7 +28,8 @@ export function openCog(url: string): Promise<Cog> {
         const img = await t.getImage(i), d = img.fileDirectory;
         const [bits, packing, predictor, planes] = await Promise.all((['BitsPerSample', 'Compression', 'Predictor', 'PlanarConfiguration'] as const).map((k) => (d.hasTag(k) ? d.loadValue(k) : 1)));
         if (!DEFLATE.has(packing as number) && packing !== LZW) throw new Error('This image is packed in an unknown way.');
-        if (predictor !== 1 && predictor !== 2) throw new Error('This image is stored in an unknown way.');
+        const depth = (bits as ArrayLike<number>)[0] ?? (bits as unknown as number), echo = depth === 32 && predictor === 3;
+        if (!echo && ((predictor !== 1 && predictor !== 2) || depth > 16)) throw new Error('This image is stored in an unknown way.');
         const per = img.getSamplesPerPixel();
         if (per > 1 && planes !== 1) throw new Error('This image is stored in an unknown way.');
         const w = img.getWidth(), h = img.getHeight(), block = img.getTileWidth(), across = Math.ceil(w / block);
@@ -39,7 +41,7 @@ export function openCog(url: string): Promise<Cog> {
           const pair = all ? (await all).map((v) => v[n]) : await Promise.all([d.loadValueIndexed('TileOffsets', n), d.loadValueIndexed('TileByteCounts', n)]);
           return [Number(pair[0] ?? 0), Number(pair[1] ?? 0)];
         };
-        return { res: (box[2] - box[0]) / w, w, h, block, across, find, bits: (bits as ArrayLike<number>)[0] ?? (bits as unknown as number), per, packing: packing as number, steps: predictor === 2 };
+        return { res: (box[2] - box[0]) / w, w, h, block, across, find, bits: depth, per, packing: packing as number, steps: predictor === 2, echo };
       }));
       return { url, x0: box[0], y1: box[3], levels };
     })();
@@ -54,6 +56,17 @@ export function openCog(url: string): Promise<Cog> {
 export function undoSteps(v: Uint16Array | Uint8Array, width: number, per = 1) {
   for (let r = 0; r < v.length; r += width * per) for (let i = r + per; i < r + width * per; i++) v[i] += v[i - per];
   return v;
+}
+
+/** Undoes the storage trick for decimal numbers: the four bytes of all numbers in a row are kept apart, each as the step from its left neighbour. */
+export function readEcho(b: Uint8Array, width: number): Uint16Array {
+  const n = b.length / 4, whole = new Uint32Array(n), out = new Uint16Array(n), v = new Float32Array(whole.buffer), row = width * 4;
+  for (let s = 0, o = 0; s < b.length; s += row, o += width) {
+    for (let i = s + 1; i < s + row; i++) b[i] += b[i - 1];
+    for (let x = 0, p = s; x < width; x++, p++) whole[o + x] = (b[p] << 24) | (b[p + width] << 16) | (b[p + 2 * width] << 8) | b[p + 3 * width];
+  }
+  for (let i = 0; i < n; i++) out[i] = toStored(v[i]);
+  return out;
 }
 
 type Pixels = Uint16Array | Uint8Array;
@@ -107,6 +120,7 @@ async function download(c: Cog, level: number, i: number, signal: AbortSignal): 
   const plain = l.packing === LZW
     ? await (await getDecoder(LZW, { tileWidth: l.block, tileHeight: l.block, predictor: 1, bitsPerSample: l.bits, planarConfiguration: 1 } as never)).decodeBlock(packed) as ArrayBuffer
     : await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();
+  if (l.echo) return readEcho(new Uint8Array(plain), l.block);
   return l.steps ? undoSteps(make(plain), l.block, l.per) : make(plain);
 }
 

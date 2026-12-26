@@ -12,7 +12,7 @@
     // Without a link, the opening pictures are needed first.
     if (!location.hash) for (const day of ['2019-02-27', '2026-04-21']) document.head.append(Object.assign(document.createElement('link'), { rel: 'preload', as: 'fetch', crossOrigin: 'anonymous', href: `./opening/${day}-${innerWidth <= 760 ? 'phone' : 'wide'}.webp?3` }));
     // With one, twelve downloads from the archive are. Opening the way for each takes about half a second.
-    else if (/at=/.test(location.hash)) for (let i = 0; i < 12; i++) fetch(`https://${i % 2 ? 's3.us-west-2.amazonaws.com/sentinel-cogs' : 'sentinel-cogs.s3.us-west-2.amazonaws.com/'}?list-type=2&max-keys=0&n=${i}`, { cache: 'no-store', priority: 'low' }).catch(() => {});
+    else if (/at=/.test(location.hash) && !/layer=radar/.test(location.hash)) for (let i = 0; i < 12; i++) fetch(`https://${i % 2 ? 's3.us-west-2.amazonaws.com/sentinel-cogs' : 'sentinel-cogs.s3.us-west-2.amazonaws.com/'}?list-type=2&max-keys=0&n=${i}`, { cache: 'no-store', priority: 'low' }).catch(() => {});
   </script>
   <link rel="preconnect" href="https://sentinel-cogs.s3.us-west-2.amazonaws.com" crossorigin />
   <link rel="preconnect" href="https://s3.us-west-2.amazonaws.com" crossorigin />
@@ -106,7 +106,7 @@
     <button id="forget" type="button" class="if-plots" hidden>Forget my plots</button>
     <h3>About GeoMata</h3>
     <p>Free satellite maps of any place on Earth, from open data. No account, and nothing to install.</p>
-    <p class="note">Images are from Sentinel-2, which passes every 5 days or so and sees details of about 10 m. Cloud and smoke can hide the ground. This is a first look. It does not replace a field survey or a legal boundary check.</p>
+    <p class="note">Images are from Sentinel-2, which passes every 5 days or so and sees details of about 10 m. Cloud and smoke can hide the ground. The Radar layer is from Sentinel-1, which sees through both. This is a first look. It does not replace a field survey or a legal boundary check.</p>
     <p class="note">The sources of all data are behind the i on the map. The code is open on <a href="https://github.com/aldinorizaldy/GeoMata" target="_blank" rel="noopener">GitHub</a>.</p>
   </section>
   <div id="bottom">

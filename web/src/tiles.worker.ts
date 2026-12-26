@@ -12,6 +12,9 @@ import { paintClasses, yearsFor } from './lib/landcover';
 import { boxAround, boxOf, inside, latOf, levelFor, lonOf, mesh, metresPerPixel, needed, squaresFor, xOf, yOf, type Box, type Ring } from './lib/mosaic';
 import { daysBetween, FAR, findClear, findClearer, findListed, findWithin, hints, isHidden, isoDay, listScenes, maskFrom, once, pixelShift, quickHaze, ranked, resolveTile, sceneMeta, shareOf, SNOW, spanAround, usePrepared, WATER, type Helper, type Hint, type Scene } from './lib/scenes';
 import { at, filesFor as filesOf, filesSoon, spotsIn, type File } from './lib/files';
+import { paintEcho } from './lib/echo';
+import { nearestPass, trackOf } from './lib/passes';
+import { allow, passesAt, passesIn, type Seen } from './lib/radar';
 import { spread } from './lib/raster';
 import { saveUpTo } from './lib/saved';
 import { openWater } from './lib/surface';
@@ -21,7 +24,7 @@ import type { LayerId } from './link';
 export type MapLayer = LayerId;
 export type Ask =
   | { type: 'start'; memory: number; /** Most bytes to keep on this device. */ disk: number }
-  | { type: 'place'; key: string; date: string; lon: number; lat: number; /** Metres per pixel of the coarse photo, which also sets the brightness. */ res: number; /** The satellite to prefer, when known. */ first?: string }
+  | { type: 'place'; key: string; date: string; lon: number; lat: number; /** Metres per pixel of the coarse photo, which also sets the brightness. */ res: number; /** The satellite to prefer, when known. For radar its path, such as "r143". */ first?: string }
   /** The page will soon show this place. Loads what that needs, before the map is ready. Without a date, only what the search for a clear one needs. */
   | { type: 'soon'; layer: MapLayer; date: string; near: string; today: string; lon: number; lat: number; res: number }
   | { type: 'tile'; id: number; /** Made of the tiny preview of the image, while the rest loads. */ quick?: boolean; key: string; layer: MapLayer; /** Land cover year, the lowest and highest height as "0_500", the colour ends and formula as "0_1_B08 / B04", or the place key of the date to compare with. */ extra: string; coarse: boolean; /** Pixels along one side. Fewer means coarser data. */ size: number; z: number; x: number; y: number }
@@ -38,6 +41,8 @@ export type Question =
   | { what: 'here'; date: string; lon: number; lat: number; size: number }
   /** Days with an image over a point, between two dates. */
   | { what: 'days'; from: string; to: string; lon: number; lat: number }
+  /** Radar images over a point, between two dates. */
+  | { what: 'passes'; from: string; to: string; lon: number; lat: number }
   | { what: 'nearest'; date: string; today: string; lon: number; lat: number }
   /** The clearest image near a date. With `above`, one that shows clearly more than that share, even if further away. */
   | { what: 'find'; date: string; today: string; lon: number; lat: number; above?: number; /** Share of the area that may be under cloud. The nearest such image wins. Without one, the clearest is found as usual. */ most?: number; /** Metres across the area to judge, 10 km unless told. */ size?: number }
@@ -53,6 +58,7 @@ export interface Replies {
   years: number[];
   here: { covered: boolean; clear: number };
   days: string[];
+  passes: Seen[];
   nearest: string | null;
   find: { date: string; platform: string; clear: number; hazy: boolean } | 'no images' | null;
 }
@@ -69,7 +75,7 @@ usePrepared(tableFor, isEmpty);
 countBytes((bytes) => send({ type: 'bytes', bytes }));
 
 /** One date, with the brightness and the satellite that stay the same while dragging. */
-interface Look { date: string; /** Both are worked out only when a map needs them. */ first: () => Promise<string>; stretch: () => Promise<Stretch>; /** The small colour file, or the full bands where it would be too bright to show. Known once `stretch` is. */ from: string[]; /** Stops the brightness step. It starts again if a map asks. */ stop: () => void; /** Whether ESA maps snow on at least 5% of the ground around the place. */ snowy: () => Promise<boolean>; /** Brightness for the tiny preview, close to the real one. */ rough: () => Promise<Stretch>; /** True once a piece of the preview was shown. */ quick: boolean; onQuick: (() => void)[] }
+interface Look { date: string; /** Both are worked out only when a map needs them. */ first: () => Promise<string>; stretch: () => Promise<Stretch>; /** The small colour file, or the full bands where it would be too bright to show. Known once `stretch` is. */ from: string[]; /** Stops the brightness step. It starts again if a map asks. */ stop: () => void; /** Whether ESA maps snow on at least 5% of the ground around the place. */ snowy: () => Promise<boolean>; /** Brightness for the tiny preview, close to the real one. */ rough: () => Promise<Stretch>; /** True once a piece of the preview was shown. */ quick: boolean; onQuick: (() => void)[]; /** The path of the radar satellite. */ track: () => Promise<number> }
 const looks = new Map<string, Look>();
 
 /** Anything in UTM that can fill part of a map piece. */
@@ -224,7 +230,7 @@ function lookFor(date: string, lon: number, lat: number, res: number, wish = '')
     if (shareOf(mask) < 0.7) mask = maskFrom((await ofDay(wide, 40, date, ['SCL'], await first(), new AbortController().signal)).data[0]);
     return stretchFor(data.map((d) => Float32Array.from(d, (v) => (v ? v / 10_000 : NaN))), mask);
   });
-  const look: Look = { date, first, stretch, from: BANDS, snowy, stop: () => going.abort(), rough, quick: false, onQuick: [] };
+  const look: Look = { date, first, stretch, from: BANDS, snowy, stop: () => going.abort(), rough, quick: false, onQuick: [], track: lazy(async () => trackOf(await passesAt(lon, lat, date, date), Number(wish.slice(1)) || 0)) };
   return look;
 }
 
@@ -277,6 +283,13 @@ async function paint(look: Look, layer: MapLayer, extra: string, z: number, x: n
   if (layer === 'cover') {
     const { data: [v] } = await read(box, size, ['cover'], await coverFor(box, Number(extra)), signal, true);
     return { px: paintClasses(v), w: size, seen: [...new Set(v)] };
+  }
+  if (layer === 'radar') {
+    const [track, passes] = await Promise.all([look.track(), passesIn(box, look.date), allow()]);
+    // Another path on the same day looks from another side, so it does not fill the gaps.
+    const files = passes.filter((p) => p.track === (track || trackOf(passes))).map((p) => ({ ...p, url: () => p.url, shift: async () => 0 }));
+    const { data: [v] } = files.length ? await read(box, size, ['VV'], files, signal) : { data: [new Uint16Array(size * size)] };
+    return { px: paintEcho(v), w: size };
   }
   if (layer === 'custom') {
     const [min, max] = extra.split('_', 2).map(Number), { values, hidden } = await formulaOver(look, box, size, extra.split('_').slice(2).join('_'), signal);
@@ -434,6 +447,7 @@ async function answer(q: Question, signal: AbortSignal, cloudy: () => void, gues
   }
   if (q.what === 'years') return [...(await yearsFor(gzd(tileAt(q.lon, q.lat)))).keys()].sort((a, b) => a - b);
   const { lon, lat } = q;
+  if (q.what === 'passes') return passesAt(lon, lat, q.from, q.to);
   if (q.what === 'days') return daysAt(lon, lat, q.from, q.to);
   if (q.what === 'nearest') {
     for (const days of [12, 60]) {
@@ -513,7 +527,12 @@ self.onmessage = async ({ data: m }: MessageEvent<Ask>) => {
     // The page itself has opened the downloads.
     warmed = Date.now();
     const photo = m.layer === 'photo' || m.layer === 'infrared';
-    if (m.date && !photo) void soonFor(boxAround(m.lon, m.lat, 100), m.date, '', NEEDS[m.layer] ?? ['SCL']).catch(() => {});
+    if (m.layer === 'radar') {
+      void allow().catch(() => {});
+      // The same questions as the search and the map will ask, so their answers are here by then.
+      const passes = m.date ? passesIn(boxAround(m.lon, m.lat, 100), m.date) : passesAt(m.lon, m.lat, ...spanAround(m.near, 15, m.today)).then((l) => { const p = nearestPass(l, m.near); return p ? passesIn(boxAround(m.lon, m.lat, 100), p.day) : []; });
+      void passes.then(async (l) => { await allow(); for (const p of l) void openCog(p.url).catch(() => {}); }).catch(() => {});
+    } else if (m.date && !photo) void soonFor(boxAround(m.lon, m.lat, 100), m.date, '', NEEDS[m.layer] ?? ['SCL']).catch(() => {});
     else if (m.date) begin(m.date, m.lon, m.lat, m.res);
     else {
       const aoi = { lon: m.lon, lat: m.lat, size: 10_000 };

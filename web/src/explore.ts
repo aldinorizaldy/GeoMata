@@ -11,7 +11,8 @@ import { MAX_LAT, type Aoi } from './lib/grid';
 import { cssRamp, RAMPS } from './lib/indices';
 import { CLASSES } from './lib/landcover';
 import { clearSaved, savedBytes } from './lib/saved';
-import { isoDay } from './lib/scenes';
+import { nearestPass, trackOf } from './lib/passes';
+import { isoDay, spanAround } from './lib/scenes';
 import { FIRST_DAY, fromHash, isDay, toHash, today, type Dated } from './link';
 import { addStreets, BLANK } from './map';
 import type { Plots } from './plots';
@@ -31,6 +32,8 @@ interface Place {
   date?: string; near?: string;
   compare?: string; compareNear?: string;
   layer?: MapLayer; year?: number;
+  /** The path of the radar satellite. */
+  track?: number;
   /** Of a custom map. */
   formula?: string; range?: [number, number]; above?: number;
   /** The report box to open with. */
@@ -46,7 +49,7 @@ interface Place {
 const PLOT_FILES = '.kml,.kmz,.geojson,.json,.zip,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,application/geo+json,application/zip';
 /** The layers as they stand in their menu, each with a few words. */
 const GROUPS: [string, [MapLayer, string][]][] = [
-  ['Satellite', [['photo', 'As the eye sees it'], ['infrared', 'Plants in red'], ['change', 'Between the two dates']]],
+  ['Satellite', [['photo', 'As the eye sees it'], ['radar', 'Sees through cloud'], ['infrared', 'Plants in red'], ['change', 'Between the two dates']]],
   ['Land', [['ndvi', 'How green it is'], ['cover', 'Trees, crops, towns'], ['ndwi', 'Open water'], ['ndbi', 'Built and bare ground']]],
   ['Fire and ground', [['fire', 'Heat and burn marks'], ['elevation', 'Height'], ['slope', 'Steepness'], ['custom', 'Ready or own formula']]],
 ];
@@ -56,7 +59,7 @@ const below = (lat: number, top: number | undefined, height: number) => (top ===
 /** The middle longitude of an example, for a screen this many pixels wide. */
 const across = (x: Example, width: number) => (width <= 760 ? x.lon : Math.max(x.view ?? x.lon, x.left ? x.left.edge + ((width / 2) * 360) / (512 * 2 ** CLOSE) : -180));
 const PLACES: Place[] = EXAMPLES.map((x) => ({
-  name: x.name, theme: x.theme, thumb: x.thumb, lat: below(x.lat, x.top, innerHeight), lon: across(x, innerWidth), zoom: CLOSE, date: x.date, compare: x.compare, layer: x.layer,
+  name: x.name, theme: x.theme, thumb: x.thumb, lat: below(x.lat, x.top, innerHeight), lon: across(x, innerWidth), zoom: CLOSE, date: x.date, compare: x.compare, layer: x.layer, track: x.track,
   picture: { wide: below(x.lat, x.top, 1080), phone: below(x.lat, x.top, 932), lon: x.left?.still }, still: x.still, stillYear: x.stillYear,
 }));
 /** Near Palangka Raya, during the fires of October 2026. */
@@ -77,13 +80,13 @@ const map = new GlMap({ container: 'map', style: BLANK, center: [start.lon, star
 map.touchZoomRotate.disableRotation();
 map.keyboard.disableRotation();
 map.addControl(new ScaleControl({}), 'bottom-left');
-map.addControl(new AttributionControl({ compact: true, customAttribution: ['Contains modified Copernicus Sentinel data, hosted by Element 84', 'Land cover: Impact Observatory, Microsoft, Esri, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>', 'Tree loss: <a href="https://developers.google.com/earth-engine/datasets/catalog/UMD_hansen_global_forest_change_2025_v1_13" target="_blank" rel="noopener">Hansen, University of Maryland</a>, CC BY 4.0', 'Elevation: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Terrain Tiles</a>, SRTM and others', 'A first look, not a survey', '<a href="https://github.com/aldinorizaldy/GeoMata" target="_blank" rel="noopener">Source code</a>'] }), 'bottom-right');
+map.addControl(new AttributionControl({ compact: true, customAttribution: ['Contains modified Copernicus Sentinel data, hosted by Element 84', 'Land cover: Impact Observatory, Microsoft, Esri, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>', 'Tree loss: <a href="https://developers.google.com/earth-engine/datasets/catalog/UMD_hansen_global_forest_change_2025_v1_13" target="_blank" rel="noopener">Hansen, University of Maryland</a>, CC BY 4.0', 'Radar: Sentinel-1 RTC by <a href="https://planetarycomputer.microsoft.com/dataset/sentinel-1-rtc" target="_blank" rel="noopener">Microsoft Planetary Computer</a>, CC BY 4.0', 'Elevation: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Terrain Tiles</a>, SRTM and others', 'A first look, not a survey', '<a href="https://github.com/aldinorizaldy/GeoMata" target="_blank" rel="noopener">Source code</a>'] }), 'bottom-right');
 if (!phone) map.addControl(new NavigationControl({ showCompass: false }), 'bottom-right');
 
 const base = new Satellite(map, engine);
 
 /** One date on show. Only the visitor's own choice changes it, never a drag. */
-interface Shown { day: string; mode: 'clearest' | 'exact'; /** The date to look near, or the exact day. */ asked: string; clear: number | null; hazy: boolean }
+interface Shown { day: string; mode: 'clearest' | 'exact'; /** The date to look near, or the exact day. */ asked: string; clear: number | null; hazy: boolean; /** The path of the radar satellite, once known. */ track?: number }
 let now: Shown = { day: '', mode: 'clearest', asked: today(), clear: null, hazy: false };
 /** The date to compare with, once Compare is open. */
 let then: Shown | null = null;
@@ -94,6 +97,12 @@ const side = () => (editing === 'then' && then ? then : now);
 let keepExact = false;
 
 let layer: MapLayer = 'photo';
+/** Radar flies on other days than the photo satellite, so it has dates of its own. The photo dates wait here meanwhile. */
+const radar = () => layer === 'radar';
+let photos: { now: Shown; then: Shown | null; /** The radar dates that belong to them. */ with: string } | null = null;
+const daysNow = () => `${now.day}|${then?.day ?? ''}`;
+/** The photo dates, also while radar is on show. Reports and possible fires are made from photos. */
+const photoDates = (): { now: Shown; then: Shown | null } => (!radar() ? { now, then } : photos && (photos.with ? photos.with === daysNow() : searching || !now.day) ? photos : { now: { day: '', mode: 'clearest', asked: now.day || now.asked, clear: null, hazy: false }, then: null });
 /** Maps of the ground itself. They need no photo and no date. */
 const onGround = (l = layer) => l === 'cover' || l === 'elevation' || l === 'slope';
 let years: number[] = [], year = 0;
@@ -195,7 +204,7 @@ async function draw() {
 function legend(text = '') {
   const box = $('key'), info = LAYERS.find((x) => x.id === layer);
   $('to-layers').querySelector('span')!.textContent = info?.name ?? (formula ? titleOf(formula).name : 'Custom');
-  $('maps').querySelectorAll('button').forEach((b) => { b.setAttribute('aria-pressed', String(b.dataset.id === layer)); if (b.dataset.id === 'change') b.hidden = !(then?.day && now.day); });
+  $('maps').querySelectorAll('button').forEach((b) => { b.setAttribute('aria-pressed', String(b.dataset.id === layer)); if (b.dataset.id === 'change') { const p = photoDates(); b.hidden = !(p.then?.day && p.now.day); } });
   box.hidden = layer === 'photo' || (!text && !drawn);
   if (text) { box.replaceChildren(el('p', { textContent: text })); return; }
   if (layer === 'cover') {
@@ -212,6 +221,7 @@ function legend(text = '') {
     const r = layer === 'elevation' ? { ...RAMPS.elevation, min: heights![0], max: heights![1] } : RAMPS[layer], bar = el('i');
     bar.style.background = cssRamp(r);
     const mark = (v: number) => (layer === 'elevation' ? `${Math.round(v).toLocaleString('en')} m` : layer === 'slope' ? (v >= 40 ? '40°+' : `${v}°`)
+      : layer === 'radar' ? (v === r.min ? 'Calm water' : v === r.max ? 'Buildings' : '')
       : layer === 'change' ? (v < 0 ? 'Less green' : v > 0 ? 'Greener' : 'Same') : String(+v.toFixed(2)));
     kids.push(el('div', { className: 'scale' }, bar, ...[r.min, (r.min + r.max) / 2, r.max].map((v) => el('span', { textContent: mark(v) }))));
   }
@@ -224,6 +234,7 @@ function legend(text = '') {
     const more = layer === 'slope' ? (map.getZoom() < 11.5 ? ' From this far out slopes look gentler than they are. Zoom in.' : '') : ['ndvi', 'ndwi', 'ndbi'].includes(layer) ? ' Grey is cloud or shadow.' : '';
     kids.push(el('p', { textContent: info!.help + more }));
   }
+  if (radar() && then?.day && now.track && then.track && now.track !== then.track) kids.push(el('p', { className: 'warn', textContent: 'These two images look from different sides, so hills and buildings differ without real change.' }));
   if (layer === 'fire') {
     const days = then?.day ? [now.day, then.day].sort() : [now.day];
     kids.push(el('div', { className: 'finds' }, ...days.map((d) => el('button', { type: 'button', textContent: `Find possible fires on this screen${days.length > 1 ? `, ${shortDate(d)}` : ''}`, onclick: () => void findFires(d) }))));
@@ -271,14 +282,59 @@ function showFormula(text: string, ends?: [number, number]): string {
   toggleCustom(false);
   if (layer === 'custom' && formula?.text === f.text && !ends) return '';
   formula = f; range = ends ?? null; ownRange = !!ends; above = null;
-  if (layer === 'custom') { begin('New map'); void draw(); } else choose('custom');
+  if (layer === 'custom') { begin('New map'); void draw(); } else void choose('custom');
   return '';
 }
 
-function choose(l: MapLayer) {
+/** Counts the changes of place, map and date, so that a longer step can tell that it is out of date. */
+let turn = 0;
+/** Goes to radar or away from it. The dates change with it, as the two satellites fly on different days. */
+async function swap(l: MapLayer) {
+  const me = ++turn, from = photoDates();
+  search?.abort(); searching = false; say(); notice();
+  begin('New map');
+  const near = (s: Shown): Shown => ({ day: '', mode: 'clearest', asked: s.day || s.asked, clear: null, hazy: false });
+  let left: Shown | null;
+  if (l === 'radar') {
+    photos = { ...from, with: '' };
+    layer = l;
+    left = then?.day ? near(then) : null;
+    now = near(now);
+  } else {
+    // Radar dates that were not changed lead back to the same photos.
+    const back = from.now.day ? from : null;
+    left = back || !then?.day ? null : near(then);
+    const was = now;
+    photos = null; layer = l; editing = 'now';
+    if (!back?.then) { then = null; closeOver(); }
+    if (back) {
+      if (back.then) setDay('then', back.then);
+      setDay('now', back.now);
+      drawDate(); void draw(); if (l !== 'fire') checkSoon();
+      return;
+    }
+    now = near(was);
+  }
+  then = null; closeOver(); editing = 'now';
+  base.hide(); drawn = false; placeSlider(); legend(); drawDate();
+  // The ground needs no date. It is looked for when a map asks for one.
+  if (onGround()) { base.place('', middle().lon, middle().lat); void draw(); return; }
+  await findClearest(now.asked);
+  if (me === turn && left && now.day) {
+    then = left; editing = 'then';
+    await findClearest(left.asked);
+    if (me !== turn) return;
+    if (!then?.day) { then = null; closeOver(); }
+    editing = 'now'; drawDate();
+  }
+  if (me === turn && radar() && photos) photos.with = daysNow();
+}
+
+async function choose(l: MapLayer) {
   toggleCustom(false);
   if (phone) menu();
   if (l === layer) return;
+  if (l === 'radar' || radar()) return swap(l);
   const was = onGround();
   layer = l;
   begin('New map');
@@ -332,7 +388,7 @@ function notice(text = '', button = '', act = () => {}) {
 
 /** What the report needs to know, for a box as for a plot. */
 const reportHooks: FullHooks = {
-  showing: () => ({ day: now.day, asked: now.asked, then: then?.day || undefined, layer, year, own: formula && { formula, ends: range, above } }),
+  showing: () => { const p = photoDates(); return { radar: radar(), day: p.now.day, asked: p.now.asked, then: p.then?.day || undefined, layer: radar() ? 'photo' : layer, year, own: formula && { formula, ends: range, above } }; },
   above: (v) => { above = v; remember(); },
   link: () => linkNow(),
   go: (lng, lat) => { map.easeTo({ center: [lng, lat], zoom: Math.max(14, map.getZoom()), padding: roomBeside($($('plots').hidden ? 'area' : 'plots')) }); },
@@ -349,9 +405,9 @@ async function report(at?: Aoi, make = false) {
     const { Area: Made } = await import('./area');
     area ??= new Made(map, {
       ...reportHooks,
-      found: (d, clear, hazy) => { const { lon, lat } = middle(); now = { ...now, day: d, clear, hazy }; base.place(d, lon, lat); drawDate(); },
+      found: (d, clear, hazy) => { if (radar()) { photos = { now: { ...photoDates().now, day: d, clear, hazy }, then: null, with: daysNow() }; drawDate(); return; } const { lon, lat } = middle(); now = { ...now, day: d, clear, hazy }; base.place(d, lon, lat); drawDate(); },
       moved: () => { remember(); if (!area?.aoi) checkSoon(); },
-      compare: askSecond,
+      compare: () => { if (radar()) void choose('photo').then(() => { if (!then?.day) askSecond(); }); else askSecond(); },
     });
   }
   area.open(at);
@@ -390,9 +446,9 @@ function closeHub() {
   checkSoon();
 }
 function drawHub() {
-  const days = [now.day, then?.day].filter((d): d is string => !!d).sort();
+  const p = photoDates(), days = [p.now.day, p.then?.day].filter((d): d is string => !!d).sort();
   $('hub-fires').replaceChildren(...(days.length ? days.map((d) => el('button', { type: 'button', onclick: () => void findFires(d) }, el('b', { textContent: 'Find possible fires' }), el('span', { textContent: longDate(d) })))
-    : [note('Choose a date first to look for possible fires.')]));
+    : [note(radar() ? 'Possible fires are found in photos, not in radar. Choose the Photo or Fire view layer first.' : 'Choose a date first to look for possible fires.')]));
 }
 /** Goes on where the visitor was: with their plots, or else with the choice of land. */
 function analyse() {
@@ -426,7 +482,8 @@ async function myPlots(): Promise<Plots> {
       begin('Opening');
       // The slider goes to the middle of the plot, not under the panel.
       split = (padding.left + map.getContainer().clientWidth - padding.right) / 2 / map.getContainer().clientWidth;
-      if (onGround() || layer === 'change') layer = 'photo';
+      if (onGround() || layer === 'change' || radar()) layer = 'photo';
+      photos = null; turn++;
       const { before } = images;
       if (before) setDay('then', exactly(before.date), before.platform); else if (then) { then = null; closeOver(); placeSlider(); }
       editing = 'now';
@@ -443,7 +500,7 @@ const hideIntro = () => { $('intro-line').hidden = true; remember(); };
 /** The address of exactly this view. */
 function hashNow(): string {
   const dated = (d: Shown): Dated => ({ day: d.day || undefined, near: d.mode === 'clearest' || !d.day ? d.asked || undefined : undefined });
-  return toHash({ ...middle(), zoom: map.getZoom(), now: dated(now), then: then ? dated(then) : undefined, layer, year, formula: formula?.text, range: range ?? undefined, above: above ?? undefined, box: area?.aoi ?? undefined });
+  return toHash({ ...middle(), zoom: map.getZoom(), now: dated(now), then: then ? dated(then) : undefined, layer, track: now.track, year, formula: formula?.text, range: range ?? undefined, above: above ?? undefined, box: area?.aoi ?? undefined });
 }
 const linkNow = () => new URL(`./${hashNow()}`, location.href).href;
 
@@ -465,15 +522,17 @@ function drawDate() {
   $('day-then').style.order = days.length && then!.day > now.day ? '1' : '-1';
   $('uncompare').hidden = !both;
   $('dates-title').textContent = editing === 'then' ? 'Compare with which date?' : 'Which date?';
-  $('date-info').textContent = onGround() ? 'The map on show is of the ground itself. It does not depend on a date.' : !s.day ? '' : s.mode === 'exact' ? `On show: ${longDate(s.day)}.` : `On show: ${longDate(s.day)}, the clearest near ${longDate(s.asked)}${s.clear === null ? '' : `, ${percent(s.clear)} clear`}.`;
-  $('limit').hidden = s.mode === 'exact';
+  $('date-info').textContent = onGround() ? 'The map on show is of the ground itself. It does not depend on a date.' : !s.day ? '' : s.mode === 'exact' ? `On show: ${longDate(s.day)}.` : radar() ? `On show: ${longDate(s.day)}, the radar image nearest to ${longDate(s.asked)}.` : `On show: ${longDate(s.day)}, the clearest near ${longDate(s.asked)}${s.clear === null ? '' : `, ${percent(s.clear)} clear`}.`;
+  $('limit').hidden = s.mode === 'exact' || radar();
+  $('modes').querySelector('[data-mode=clearest]')!.textContent = radar() ? 'Nearest' : 'Clearest';
   $('limits').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.most) === most)));
   $('modes').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === s.mode)));
   $('date-label').textContent = s.mode === 'exact' ? 'Day' : 'Closest to';
   $<HTMLInputElement>('date').value = s.asked;
   $('month').hidden = s.mode !== 'exact';
   syncReport();
-  finder?.sync([now.day, then?.day ?? '']);
+  const p = photoDates();
+  finder?.sync([p.now.day, p.then?.day ?? '']);
   if (!$('hub').hidden) drawHub();
   remember();
 }
@@ -486,6 +545,8 @@ function setDay(which: 'now' | 'then', s: Shown, platform?: string) {
   if (which === 'now') { now = s; base.place(s.day, lon, lat, platform); } else { then = s; openOver().photo.place(s.day, lon, lat, platform); }
   closed.delete(s.day);
 }
+/** How the path of the radar satellite is told to the map. */
+const path = (track?: number) => (track ? `r${track}` : undefined);
 
 const exactly = (day: string): Shown => ({ day, mode: 'exact', asked: day, clear: null, hazy: false });
 /** A date from a link. */
@@ -514,6 +575,7 @@ let most = 0;
 
 /** Finds the clearest image near a date at the middle of the map, or one clearer than the share `above`. The photo on show stays until then. */
 async function findClearest(near: string, above?: number, size?: number) {
+  if (radar()) return findPass(near);
   search?.abort();
   let s = side();
   const stop = search = new AbortController(), had = s.day, other = editing === 'then' ? now.day : then?.day;
@@ -563,9 +625,57 @@ async function findClearest(near: string, above?: number, size?: number) {
   }
 }
 
+/** Finds the radar image nearest to a date. Cloud does not matter to radar. */
+async function findPass(near: string) {
+  search?.abort();
+  const s = side(), stop = search = new AbortController(), other = editing === 'then' ? now : then, which = editing;
+  searching = true; guessed = '';
+  s.mode = 'clearest'; s.asked = near;
+  notice(); drawDate();
+  say('Finding a radar image…', true);
+  try {
+    let p: { day: string; track: number } | undefined;
+    for (const days of [15, 60]) {
+      const [from, to] = spanAround(near, days, today());
+      p = nearestPass(await engine.question({ what: 'passes', from, to, ...middle() }, stop.signal), near, other?.track, other?.day);
+      if (p || stop.signal.aborted) break;
+    }
+    if (stop.signal.aborted) return;
+    searching = false; say(); drawDate();
+    if (!p) return notice(`No radar image here within two months of ${longDate(near)}. Try another date.`);
+    editing = which;
+    showDay({ day: p.day, mode: 'clearest', asked: near, clear: null, hazy: false, track: p.track }, path(p.track));
+  } catch (e) {
+    if (stop.signal.aborted) return;
+    console.error(e);
+    searching = false; say(); drawDate();
+    notice('The radar archive is not answering. Check your connection and try again.', 'Try again', () => void findPass(near));
+  }
+}
+
+/** Offers another radar image where the one on show does not reach. */
+async function checkPasses(stop: AbortController) {
+  const at = middle();
+  for (const which of ['now', 'then'] as const) {
+    const s = which === 'now' ? now : then;
+    if (!s?.day) continue;
+    const here = await engine.question({ what: 'passes', from: s.day, to: s.day, ...at }, stop.signal);
+    if (!s.track && here.length) { s.track = trackOf(here, (which === 'now' ? then : now)?.track); legend(); remember(); }
+    if (here.some((p) => p.track === s.track)) continue;
+    const [from, to] = spanAround(s.day, 60, today()), other = which === 'now' ? then : now;
+    const p = here[0] ?? nearestPass(await engine.question({ what: 'passes', from, to, ...at }, stop.signal), s.day, other?.track, other?.day);
+    $('notice-close').onclick = () => notice();
+    if (!p) return notice('No radar images here around this date.');
+    return notice(`The radar image of ${longDate(s.day)} does not reach here.${p.day === s.day ? '' : ` Nearest: ${longDate(p.day)}.`}`, p.day === s.day ? 'Show the one that does' : `Show ${longDate(p.day)}`, () => { editing = which; turn++; begin('New date'); showDay({ ...exactly(p.day), track: p.track }, path(p.track)); });
+  }
+  if (now.track && then?.track) legend();
+  notice();
+}
+
 /** Ends the comparison. The second date's downloads stop, and the first one stays as it is. */
 function stopComparing() {
   if (!then) return;
+  turn++;
   if (editing === 'then' && searching) { search?.abort(); searching = false; say(); }
   then = null; editing = 'now';
   closeOver();
@@ -593,6 +703,7 @@ function giveStills(p: Place) {
 let opening = 0;
 async function openHere(p: Place) {
   const me = ++opening;
+  turn++; photos = null;
   nameHome(p);
   search?.abort(); searching = false; say(); notice(); menu();
   area?.close(); finder?.close(); closeHub();
@@ -608,9 +719,10 @@ async function openHere(p: Place) {
   if (!p.compare) { then = null; closeOver(); }
   editing = 'now';
   if (p.date) {
-    if (p.compare) setDay('then', dated(p.compare, p.compareNear));
+    const way = radar() && p.track ? { track: p.track } : {};
+    if (p.compare) setDay('then', { ...dated(p.compare, p.compareNear), ...way }, path(way.track));
     editing = 'now';
-    setDay('now', dated(p.date, p.near));
+    setDay('now', { ...dated(p.date, p.near), ...way }, path(way.track));
     giveStills(p);
     shown();
   } else if (keepExact && !p.near) showDay(exactly(now.day || now.asked));
@@ -625,7 +737,7 @@ async function openHere(p: Place) {
     then = { ...exactly(''), mode: 'clearest', asked: p.compareNear };
     editing = 'then';
     await findClearest(p.compareNear, undefined, p.box?.size);
-    if (me === opening && p.layer === 'change' && then?.day) choose('change');
+    if (me === opening && p.layer === 'change' && then?.day) void choose('change');
   }
   // The link's formula does not work. Its box says why, and lets it be mended.
   if (me === opening && broken) { toggleCustom(true); offerFormula(broken); }
@@ -641,6 +753,7 @@ function checkSoon() { checking?.abort(); clearTimeout(timer); timer = window.se
 async function check() {
   if (!now.day || searching || onGround() || map.getZoom() < MIN_ZOOM) return;
   const stop = checking = new AbortController(), at = middle(), b = map.getBounds();
+  if (radar()) { await checkPasses(stop).catch((e) => { if (!stop.signal.aborted) console.warn(e); }); return; }
   const width = (b.getEast() - b.getWest()) * 111_320 * Math.cos((at.lat * Math.PI) / 180);
   try {
     for (const which of ['now', 'then'] as const) {
@@ -676,7 +789,8 @@ async function drawMonth(m = month) {
   $<HTMLButtonElement>('later').disabled = m >= today().slice(0, 7);
   box.replaceChildren(el('span', { className: 'note', textContent: 'Finding days with an image here…' }));
   try {
-    const days = await engine.question({ what: 'days', from: `${m}-01`, to: last > today() ? today() : last, ...middle() }, stop.signal);
+    const span = { from: `${m}-01`, to: last > today() ? today() : last, ...middle() };
+    const days = radar() ? [...new Set((await engine.question({ what: 'passes', ...span }, stop.signal)).map((p) => p.day))].sort() : await engine.question({ what: 'days', ...span }, stop.signal);
     box.replaceChildren(...(days.length ? days.map((d) => {
       const b = el('button', { type: 'button', textContent: String(Number(d.slice(8))), ariaLabel: longDate(d), onclick: () => pickDay(d) });
       b.setAttribute('aria-pressed', String(d === side().day));
@@ -690,8 +804,9 @@ function pickDay(d: string) {
   if (editing === 'now') keepExact = true;
   hideIntro();
   if (phone) menu();
-  begin('New date');
-  showDay(exactly(d));
+  begin('New date'); turn++;
+  // The path is known once the check has seen which one flew here that day.
+  showDay(exactly(d), radar() ? path((editing === 'then' ? now : then)?.track) : undefined);
 }
 
 /** The menus of the top row. Only one is open at a time. */
@@ -768,7 +883,7 @@ function bind() {
   const [first, ...others] = PLACES;
   $('places').append(...[first, FIRES, ...others].map((p) => card(p.thumb!, p.theme!, p.name!, () => openPlace(p))), card('plots', 'Example plots', 'Invented, to try the plot tools', () => void myPlots().then((p) => p.examples())));
   $('maps').append(...GROUPS.map(([name, ids]) => el('div', {}, el('h3', { textContent: name }), el('div', { className: 'cards' }, ...ids.map(([id, what]) => {
-    const own = id === 'custom', b = card(id === 'fire' ? 'firelayer' : id, own ? 'Custom' : LAYERS.find((l) => l.id === id)!.name, what, () => (own ? toggleCustom(true) : choose(id)));
+    const own = id === 'custom', b = card(id === 'fire' ? 'firelayer' : id, own ? 'Custom' : LAYERS.find((l) => l.id === id)!.name, what, () => { if (own) toggleCustom(true); else void choose(id); });
     b.dataset.id = id;
     return b;
   })))));

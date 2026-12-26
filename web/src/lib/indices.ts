@@ -39,6 +39,8 @@ export const RAMPS = {
   ndbi: ramp(-0.5, 0.3, '#f7f3ea', '#ecd3b8', '#dba57f', '#bf7053', '#8f4038', '#561b27'),
   slope: ramp(0, 40, '#f7f2e8', '#f1d3a4', '#e39f63', '#c0643f', '#843236', '#43162b'),
   elevation: ramp(0, 1, '#25453f', '#4f7a5c', '#94a873', '#cfc290', '#e6dcc3', '#ffffff'),
+  // Decibels. Smooth water is far below the rest, so it gets the blue.
+  radar: ramp(-21, -1, '#081c3a', '#264868', '#808680', '#d6d0c0', '#ffffff'),
   custom: ramp(0, 1, '#f6f1e8', '#dccbe0', '#b79bc9', '#8c69ad', '#5f3d88', '#33195a'),
   change: ramp(-0.5, 0.5, '#8c2d19', '#cf7a55', '#ecebe6', '#5fa8a0', '#0f5f63'),
 } satisfies Record<string, Ramp>;

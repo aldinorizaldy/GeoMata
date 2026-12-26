@@ -18,7 +18,7 @@ const COVER = 'Land cover: Impact Observatory, Microsoft and Esri, CC BY 4.0, ht
 const GROUND = 'Elevation: Terrain Tiles on AWS, from SRTM and others, https://github.com/tilezen/joerd/blob/master/docs/attribution.md';
 const rightsOf = (id: Kind) => (id === 'cover' ? COVER : id === 'elevation' || id === 'slope' ? GROUND : SENTINEL);
 const shareOfGaps = ({ bands: [b], empty }: Pick<Tiff, 'bands' | 'empty'>) => (b as Uint8Array).reduce((n, v) => n + (v === empty ? 1 : 0), 0) / b.length;
-const mapOf = (l: LayerId): Kind => (l === 'infrared' ? 'photo' : l);
+const mapOf = (l: LayerId): Kind => (l === 'infrared' || l === 'radar' ? 'photo' : l);
 const megabytes = (b: number) => (b < 1e5 ? 'under 0.1 MB' : `about ${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`);
 const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
 

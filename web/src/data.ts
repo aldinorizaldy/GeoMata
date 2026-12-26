@@ -16,6 +16,7 @@ import type { Picture } from './map';
 /** The maps with a button of their own. A custom map gets its name from its formula. */
 export const LAYERS: { id: LayerId; name: string; help: string }[] = [
   { id: 'photo', name: 'Photo', help: 'Natural colour, as the eye would see it.' },
+  { id: 'radar', name: 'Radar', help: 'Radar echo (Sentinel-1, VV). It sees through cloud and smoke, by day and night. Dark blue is usually calm water or flooded land. Wet fields, runways and smooth bare ground can be dark too, and wind makes water brighter.' },
   { id: 'change', name: 'Change', help: 'Change in NDVI from the earlier to the later date.' },
   { id: 'infrared', name: 'Infrared', help: 'Healthy plants glow red. Water is dark. Bare soil and buildings are blue-green to white.' },
   { id: 'ndvi', name: 'Vegetation', help: 'NDVI. Darker green means denser, healthier plants.' },

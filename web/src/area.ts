@@ -101,7 +101,8 @@ export class Area {
     $('area-make').hidden = several || this.made;
     $<HTMLButtonElement>('area-make').disabled = this.ways === 'two' && !s.then;
     $('area-two').hidden = several || this.made || (this.ways === 'one' && !s.day);
-    $('area-two').textContent = this.ways === 'one' ? `The image of ${longDate(s.day || today())}, as on the map.` : s.then ? `${longDate(s.day < s.then ? s.day : s.then)} and ${longDate(s.day < s.then ? s.then : s.day)}, as on the map.` : 'Choose the second date under the date button.';
+    const on = s.radar ? '. Reports use photos, not radar.' : ', as on the map.';
+    $('area-two').textContent = this.ways === 'one' ? s.day ? `The image of ${longDate(s.day)}${on}` : `The clearest image near ${longDate(s.asked || today())}${s.radar ? on : '.'}` : s.then ? `${longDate(s.day < s.then ? s.day : s.then)} and ${longDate(s.day < s.then ? s.then : s.day)}${on}` : 'Choose the second date under the date button.';
     if (this.aoi && !several && (this.ways === 'one' || s.then)) { const g = boxGrid(this.aoi), n = this.ways === 'one' ? 1 : 2; $('area-two').append(` About ${mb(megabytesForReport(g, n) + n * megabytesPerDate(g, { plants: false, fire: true }))} MB of data.`); }
   }
 

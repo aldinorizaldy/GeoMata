@@ -18,7 +18,7 @@ import { SeriesPanel } from './series';
 import { TrendPanel } from './trend-panel';
 
 /** What the map shows now. */
-export interface Showing { day: string; /** The date to search near when no photo was chosen yet. */ asked: string; then?: string; layer: LayerId; year: number; own: Own | null }
+export interface Showing { /** The map shows radar, so these are not its dates. */ radar?: boolean; day: string; /** The date to search near when no photo was chosen yet. */ asked: string; then?: string; layer: LayerId; year: number; own: Own | null }
 
 export interface FullHooks {
   showing(): Showing;

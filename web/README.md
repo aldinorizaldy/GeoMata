@@ -21,6 +21,7 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 |---|---|
 | Street map | OpenFreeMap, OpenMapTiles, OpenStreetMap contributors |
 | Satellite images | Copernicus Sentinel-2 L2A, 10 m, `sentinel-cogs` bucket on AWS (Element 84) |
+| Radar images | Copernicus Sentinel-1 RTC (VV), 10 m, [Microsoft Planetary Computer](https://planetarycomputer.microsoft.com/dataset/sentinel-1-rtc), CC BY 4.0. No account or key |
 | List of images | Earth Search by Element 84, free and without a key |
 | Land cover | Impact Observatory, Microsoft and Esri, 10 m, yearly from 2017, CC BY 4.0, `io-10m-annual-lulc` bucket on AWS |
 | Tree loss, for My plots | Hansen Global Forest Change 2000-2025 v1.13, University of Maryland, about 30 m, CC BY 4.0 |
@@ -75,13 +76,28 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 
 ## Links
 
-`#at=lat,lon&zoom=&date=&near=&compare=&comparenear=&layer=&year=&box=lat,lon,km`. Fire view is `layer=fire`. `near` is the date someone
+`#at=lat,lon&zoom=&date=&near=&compare=&comparenear=&layer=&track=&year=&box=lat,lon,km`. Fire view is `layer=fire`. `near` is the date someone
 asked for when the clearest image near it was found. Links of the first version (`km=`, `image=`, `with=`)
 still open, with the same box, images and numbers. `site.html` and `explore.html` only pass old links on.
 
 A custom map adds `formula=`, `range=` (the two ends of its colours) and `above=` (the value hectares are counted
 above, only when it was changed). A formula from a link is read by the same strict reader as a typed one, and is never
 run as code. When it does not work, the photo opens and the formula box says what is wrong.
+
+## Radar
+
+Radar sees through cloud and smoke, by day and night. The layer shows the echo strength (VV, gamma0, -21 to -1 dB).
+
+- **Dates:** radar flies on other days than the photo satellite, so the layer has its own dates. It takes the image nearest
+  to the date on show. Going back to a photo layer brings back the photo dates.
+- **Comparing:** both dates come from the same path (`track` in the link) where possible, so that the satellite looks from
+  the same side. If not, the legend says so.
+- **Reading it:** calm water and flooded land are dark blue. Wet fields, runways and smooth bare ground can be dark too, and
+  wind makes water brighter. Flood under trees is often not visible. It is a picture, not a flood map.
+- **Reports and possible fires** always use photos, never radar.
+- **Files:** they need a short-lived token, which the browser gets from Microsoft without an account (`src/lib/radar.ts`).
+
+The example "Flood 2025" shows Aceh Utara on 16 and 28 November 2025, before and after Cyclone Senyar came ashore.
 
 ## The report
 

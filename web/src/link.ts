@@ -4,7 +4,7 @@ import { parseLatLon, type Aoi } from './lib/grid';
 
 export const FIRST_DAY = '2017-01-01';
 
-export const LAYER_IDS = ['photo', 'change', 'infrared', 'ndvi', 'ndwi', 'ndbi', 'fire', 'cover', 'elevation', 'slope', 'custom'] as const;
+export const LAYER_IDS = ['photo', 'radar', 'change', 'infrared', 'ndvi', 'ndwi', 'ndbi', 'fire', 'cover', 'elevation', 'slope', 'custom'] as const;
 export type LayerId = (typeof LAYER_IDS)[number];
 
 /** A date on show. `near` is the date someone asked for when the clearest image near it was found. */
@@ -16,6 +16,8 @@ export interface View {
   /** The date to compare with. */
   then?: Dated;
   layer: LayerId;
+  /** The path of the radar satellite. */
+  track?: number;
   /** Land cover year. */
   year?: number;
   /** Of the custom map: the formula as it was typed, the two ends of its colours, and the value of "hectares above". */
@@ -32,12 +34,13 @@ export const isDay = (v: string | null | undefined): v is string =>
 
 const place = (lat: number, lon: number) => `${lat.toFixed(5)},${lon.toFixed(5)}`;
 
-export function toHash({ lat, lon, zoom, now, then, layer, year, formula, range, above, box }: View): string {
+export function toHash({ lat, lon, zoom, now, then, layer, track, year, formula, range, above, box }: View): string {
   const parts = [`at=${place(lat, lon)}`, `zoom=${+zoom.toFixed(2)}`];
   const add = (key: string, value?: string | number) => { if (value) parts.push(`${key}=${value}`); };
   add('date', now.day); add('near', now.near);
   add('compare', then?.day); add('comparenear', then?.near);
   if (layer !== 'photo') add('layer', layer);
+  if (layer === 'radar') add('track', track);
   if (layer === 'cover') add('year', year);
   if (layer === 'custom' && formula) {
     add('formula', encodeURIComponent(formula)); add('range', range?.join(','));
@@ -72,6 +75,6 @@ export function fromHash(hash: string): View | null {
   return {
     ...at, zoom: zoom >= 1 && zoom <= 18 ? zoom : 12, now: { day: day('date'), near: day('near') },
     ...(day('compare') || day('comparenear') ? { then: { day: day('compare'), near: day('comparenear') } } : {}),
-    layer, ...own, ...(year ? { year } : {}), ...(spot && size ? { box: { ...spot, size } } : {}),
+    layer, ...own, ...(layer === 'radar' && Number(p.get('track')) ? { track: Number(p.get('track')) } : {}), ...(year ? { year } : {}), ...(spot && size ? { box: { ...spot, size } } : {}),
   };
 }
