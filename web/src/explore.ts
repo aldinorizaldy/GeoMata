@@ -61,7 +61,7 @@ const below = (lat: number, top: number | undefined, height: number) => (top ===
 /** The middle longitude of an example, for a screen this many pixels wide. */
 const across = (x: Example, width: number) => (width <= 760 ? x.lon : Math.max(x.view ?? x.lon, x.left ? x.left.edge + ((width / 2) * 360) / (512 * 2 ** CLOSE) : -180));
 const PLACES: Place[] = EXAMPLES.map((x) => ({
-  name: x.name, theme: x.theme, thumb: x.thumb, lat: below(x.lat, x.top, innerHeight), lon: across(x, innerWidth), zoom: CLOSE, date: x.date, compare: x.compare, layer: x.layer, track: x.track,
+  name: x.name, theme: x.theme, thumb: x.thumb, lat: below(x.lat, x.top, innerHeight), lon: across(x, innerWidth), zoom: x.zoom ?? CLOSE, date: x.date, compare: x.compare, layer: x.layer, track: x.track,
   picture: { wide: below(x.lat, x.top, 1080), phone: below(x.lat, x.top, 932), lon: x.left?.still }, still: x.still, stillYear: x.stillYear,
 }));
 /** Near Palangka Raya, during the fires of October 2026. */
