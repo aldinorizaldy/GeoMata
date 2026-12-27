@@ -21,6 +21,9 @@ export const PARTS: PartInfo[] = [
   { id: 'trend', name: 'Vegetation over time', about: 'Chart of the last year, reads more images', maps: [] },
 ];
 
+/** Parts without a picture for every date. */
+export const STILL: Part[] = ['change', 'cover', 'ground', 'loss', 'trend'];
+
 /** Change needs two dates, and a custom map needs a formula. */
 export const canHave = (id: Part, dates: number, custom: boolean) => (id === 'change' ? dates > 1 : id === 'custom' ? custom : true);
 /** What was ticked and is possible, in the order of the report. */

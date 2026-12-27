@@ -54,6 +54,10 @@ export class SiteData {
   /** Radar images near the photos, earlier first. Undefined until all are read. */
   echoes?: Echo[];
   /** The radar images on the map, when the report is made from there. */
+  /** Years of the land cover to show, for a report of many dates. Null compares the first and the last. */
+  coverSpan: [number, number] | null = null;
+  /** The years in the report. */
+  coverYears: number[] = [];
   onMap: { day: string; track?: number }[] = [];
   grid?: Grid;
   now?: Shot;
@@ -90,7 +94,7 @@ export class SiteData {
       this.masks.clear();
       this.grid = grid;
       this.then = undefined;
-      this.terrain = undefined; this.years = []; this.year = 0; this.cover.clear(); this.failed.clear();
+      this.terrain = undefined; this.years = []; this.coverYears = []; this.year = 0; this.cover.clear(); this.failed.clear();
       if (grid && load.terrain) void this.loadTerrain(grid);
       if (grid && load.cover) void this.loadCover(grid);
     }
@@ -276,8 +280,11 @@ export class SiteData {
       if (this.grid !== grid) return;
       if (!years.length) throw new Error('No land cover here');
       this.years = years;
-      this.year = years[years.length - 1];
-      await Promise.all([...new Set([years[0], this.year])].map((y) => this.loadYear(grid, y)));
+      const last = years[years.length - 1], span = this.coverSpan;
+      // A period after the newest map gets that map, and one before the oldest gets the oldest.
+      this.coverYears = !span ? [...new Set([years[0], last])] : (() => { const some = years.filter((y) => y >= span[0] && y <= span[1]); return some.length ? some : [span[0] > last ? last : years[0]]; })();
+      this.year = this.coverYears[this.coverYears.length - 1];
+      await Promise.all(this.coverYears.map((y) => this.loadYear(grid, y)));
     } catch (e) {
       if (this.grid !== grid) return;
       console.warn(e);
@@ -330,12 +337,12 @@ export class SiteData {
   }
 
   /** The pictures of a layer: two while comparing, earlier first. Null while the data is not here yet. */
-  shown(id = this.id): { pics: Picture[]; dates: string[]; grid: Grid } | null {
+  shown(id = this.id, year = this.year): { pics: Picture[]; dates: string[]; grid: Grid } | null {
     const { terrain: t, grid: g } = this;
     if (!g) return null;
     if (id === 'cover') {
-      const v = this.cover.get(this.year);
-      return v ? { pics: [{ w: g.w, h: g.h, px: paintClasses(v), smooth: false }], dates: [String(this.year)], grid: g } : null;
+      const v = this.cover.get(year);
+      return v ? { pics: [{ w: g.w, h: g.h, px: paintClasses(v), smooth: false }], dates: [String(year)], grid: g } : null;
     }
     if (id === 'elevation' || id === 'slope') {
       if (!t) return null;
@@ -364,12 +371,12 @@ export class SiteData {
       && (!this.want.includes('radar') || !!this.echoes || this.failed.has('radar'))
       && (!this.want.includes('cover') || this.failed.has('cover') || this.cover.has(this.year))
       && (!!this.terrain || this.failed.has('terrain'))
-      && (this.failed.has('cover') || (this.years.length > 0 && [this.years[0], this.years[this.years.length - 1]].every((y) => this.cover.has(y))));
+      && (this.failed.has('cover') || (this.coverYears.length > 0 && this.coverYears.every((y) => this.cover.has(y))));
   }
 
   /** What the colours of a loaded layer mean. */
-  key(id: LayerId): { classes?: LcClass[]; ramp?: ix.Ramp; marks?: string[]; help: string } {
-    if (id === 'cover') { const seen = classShares(this.only(this.cover.get(this.year)!)); return { classes: CLASSES.filter((c) => seen.has(c.id)), help: '' }; }
+  key(id: LayerId, year = this.year): { classes?: LcClass[]; ramp?: ix.Ramp; marks?: string[]; help: string } {
+    if (id === 'cover') { const seen = classShares(this.only(this.cover.get(year)!)); return { classes: CLASSES.filter((c) => seen.has(c.id)), help: '' }; }
     if (id === 'custom') {
       const [min, max] = this.ownEnds(), { formula } = this.own!, t = titleOf(formula);
       return { ramp: { ...ix.RAMPS.custom, min, max }, marks: [min, (min + max) / 2, max].map((v) => String(+v.toPrecision(3))), help: `${t.what ? `${t.what} ` : ''}Formula: ${formula.text}. Gaps are cloud, shadow or no data.` };

@@ -79,7 +79,7 @@ export const warn = (text: string) => el('p', { className: 'warn', textContent: 
 
 function change(l: SiteData): Node | null {
   if (!l.now) return null;
-  if (!l.comparing) return block('Change', note('Change needs two dates. Choose "Two dates" or "Several dates" to see it.'));
+  if (!l.comparing) return block('Change', note('Change needs two dates. Choose "Two dates" or "Multiple dates" to see it.'));
   const pair = l.pair();
   if (!pair) return block('Change', note('Measuring…'));
   const [a, b] = pair.map((s) => s.photo), [from, to] = [a.scene.date, b.scene.date];
@@ -143,14 +143,16 @@ function custom(l: SiteData): Node | null {
 
 function cover(l: SiteData): Node {
   if (l.failed.has('cover')) return block('Land cover', note('Land cover could not be loaded for this place.'));
-  const first = l.years[0], last = l.years[l.years.length - 1], from = l.cover.get(first), to = l.cover.get(last);
-  if (!from || !to) return block('Land cover', note('Loading…'));
-  const { res } = l.grid!, a = l.only(from), b = l.only(to), inside = l.inside(l.grid!), whole = ((inside ? inside.reduce((n, v) => n + v, 0) : a.length) * res * res) / 10_000, ha = (v: ArrayLike<number>, id: number) => area(v, res, (x) => x === id).ha;
-  const found = CLASSES.map((c) => ({ c, from: ha(a, c.id), to: ha(b, c.id) })).filter((r) => r.from || r.to).sort((x, y) => y.to - x.to);
+  const years = l.coverYears, maps = years.map((y) => l.cover.get(y));
+  if (!years.length || maps.some((m) => !m)) return block('Land cover', note('Loading…'));
+  const { res } = l.grid!, seen = maps.map((m) => l.only(m!)), inside = l.inside(l.grid!), whole = ((inside ? inside.reduce((n, v) => n + v, 0) : seen[0].length) * res * res) / 10_000, ha = (v: ArrayLike<number>, id: number) => area(v, res, (x) => x === id).ha;
+  const found = CLASSES.map((c) => ({ c, ha: seen.map((v) => ha(v, c.id)) })).filter((r) => r.ha.some((v) => v)).sort((x, y) => y.ha.at(-1)! - x.ha.at(-1)!);
   if (!found.length) return block('Land cover', note('This place is not on the land cover map.'));
-  for (const r of found) for (const [year, v] of new Map([[first, r.from], [last, r.to]])) keep('Land cover', String(year))(r.c.name, v, 'ha', v / whole);
+  for (const r of found) years.forEach((y, i) => keep('Land cover', String(y))(r.c.name, r.ha[i], 'ha', r.ha[i] / whole));
+  const newest = l.years[l.years.length - 1], late = !!l.coverSpan && l.coverSpan[1] > newest;
   return block('Land cover',
-    table(found.map((r) => [el('span', {}, swatch(r.c.color), r.c.name), hectares(r.from), hectares(r.to)]), ['Class', String(first), String(last)]),
+    table(found.map((r) => [el('span', {}, swatch(r.c.color), r.c.name), ...r.ha.map(hectares)]), ['Class', ...years.map(String)]),
+    ...(late ? [note(`There is no land cover map after ${newest} yet.`)] : []),
     note('A yearly map made by a computer model. Small shifts between years are often map noise, and oil palm can count as trees or crops.'));
 }
 
@@ -158,7 +160,7 @@ function terrain(l: SiteData): Node {
   const t = l.terrain;
   if (!t) return block('Terrain', note(l.failed.has('terrain') ? 'Elevation could not be loaded.' : 'Loading…'));
   // The elevation data holds sea-floor depths offshore, so water is left out.
-  const map = l.cover.get(l.years[l.years.length - 1]);
+  const map = l.cover.get(l.coverYears[l.coverYears.length - 1]);
   const g = l.grid!;
   const inside = l.inside(g), land = (v: Float32Array) => sampleOn(g, t.grid, v).map((x, i) => (map?.[i] === 1 || inside?.[i] === 0 ? NaN : x));
   const e = stats(land(t.elevation)), slope = land(t.slope), s = stats(slope);

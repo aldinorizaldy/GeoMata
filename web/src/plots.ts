@@ -44,7 +44,7 @@ interface Hooks extends FullHooks {
 
 /** How many dates one plot is looked at. */
 type Ways = 'one' | 'two' | 'several';
-const WAYS: Record<Ways, string> = { one: 'One date', two: 'Two dates', several: 'Several dates' };
+const WAYS: Record<Ways, string> = { one: 'One date', two: 'Two dates', several: 'Multiple dates' };
 
 /** Set in localStorage only after "Remember on this device", so that the page knows to look. */
 export const REMEMBER = 'geomata-plots';
@@ -87,9 +87,9 @@ export class Plots {
     this.lines.onCorners = () => this.drawSoFar();
     const opened = () => this.plots.find((p) => p.id === this.view);
     this.full = fullReport(hooks);
-    this.ticks = new Checklist({ dates: () => (this.ways === 'two' ? 2 : 1), own: () => hooks.showing().own?.formula ?? null, changed: () => this.ready() });
+    this.ticks = new Checklist({ dates: () => (this.ways === 'two' ? 2 : 1), own: () => hooks.showing().own?.formula ?? null, changed: () => this.ready(), fires: hooks.fires });
     this.series = new SeriesPanel({
-      aoi: () => { const p = opened(); return p?.shape && measurable(p) ? squareOf(boundsOf(p.shape.flat())) : null; }, shape: () => opened()?.shape ?? null, name: () => opened()?.name ?? '', formula: () => hooks.showing().own?.formula ?? null, hectares: () => opened()?.hectares ?? 0,
+      aoi: () => { const p = opened(); return p?.shape && measurable(p) ? squareOf(boundsOf(p.shape.flat())) : null; }, shape: () => opened()?.shape ?? null, name: () => opened()?.name ?? '', own: () => hooks.showing().own, fires: hooks.fires, hectares: () => opened()?.hectares ?? 0,
       go: hooks.go, changed: (s) => { const p = opened(); if (p && s.done) void this.full.several(this.landOf(p), s); else if (this.ways === 'several') this.full.reset(); },
     });
     $('plots-close').onclick = () => this.close();

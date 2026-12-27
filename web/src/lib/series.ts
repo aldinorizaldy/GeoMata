@@ -49,12 +49,31 @@ export function blocksOf(g: Grid): number {
   return span(x) * span(y);
 }
 
-/** What to read. The photo and ESA's cloud map always come along. */
-export interface Wants { plants: boolean; fire: boolean }
+/** Layers that have a picture for every date. */
+export type View = 'photo' | 'infrared' | 'radar' | 'ndvi' | 'ndwi' | 'ndbi' | 'custom' | 'fire';
+export const DATED: View[] = ['photo', 'infrared', 'radar', 'ndvi', 'ndwi', 'ndbi', 'custom', 'fire'];
+
+/** What to read, besides ESA's cloud map. */
+export interface Wants {
+  /** Numbers of plants and water. */
+  plants: boolean; fire: boolean;
+  /** Pictures to make of every date. */
+  maps?: View[];
+  /** Bands of the visitor's formula. */
+  bands?: string[];
+  /** Maps at the full detail of the square. */
+  fine?: boolean;
+}
+/** True when photos have to be read. Radar comes from other files. */
+export const needsPhotos = (w: Wants) => w.plants || w.fire || (w.maps ?? []).some((m) => m !== 'radar');
+/** Bands that the maps are made of. The photo has a file of its own. */
+export const bandsFor = (w: Wants): string[] => [...new Set((w.maps ?? []).flatMap((m) => ({ infrared: ['B08', 'B04', 'B03'], ndvi: ['B08', 'B04'], ndwi: ['B03', 'B08'], ndbi: ['B11', 'B08'], custom: w.bands ?? [] } as Partial<Record<View, string[]>>)[m] ?? []))];
 /** Megabytes for one date, from real ones in Indonesia. `fine` is the photo at 10 m. */
 export const megabytesPerDate = (g: Grid, w: Wants) => {
-  const photo = g.res <= 10 ? 1.7 : 0.45;
-  return 0.25 + blocksOf(g) * (photo + 0.35 + 0.35 + (w.plants ? 0.75 : 0) + (w.fire ? 1.05 : 0));
+  if (!needsPhotos(w)) return w.maps?.includes('radar') ? 2 : 0;
+  const has = new Set(['B02', 'B04', ...(w.plants ? ['B03', 'B08'] : []), ...(w.fire ? ['B8A', 'B11', 'B12'] : [])]), sharp = w.fine && g.res <= 10;
+  const more = bandsFor(w).reduce((n, b) => n + (sharp && ['B02', 'B03', 'B04', 'B08'].includes(b) ? 1.3 : has.has(b) ? 0 : 0.35), 0);
+  return 0.25 + blocksOf(g) * ((w.maps?.includes('photo') ? (g.res <= 10 ? 1.7 : 0.45) : 0) + 0.7 + (w.plants ? 0.75 : 0) + (w.fire ? 1.05 : 0) + more) + (w.maps?.includes('radar') ? 2 : 0);
 };
 
 /** Megabytes for what is only read when it is ticked: a year of images for the chart, and radar. */
@@ -79,6 +98,8 @@ export interface Day {
   ndvi: { mean: number; p10: number; p90: number } | null;
   /** Hectares of the ground in sight. Null like the NDVI. */
   cover: { green: number; water: number; snow: number } | null;
+  /** Values of the visitor's formula, and hectares above theirs. Null when nothing is in sight. */
+  custom?: { mean: number; min: number; max: number; above: number } | null;
   /** Null when fire was not asked for. */
   fires: Fire[] | null;
   /** Hectares that burned since the last clear date. Null when there is none to compare with, or nothing in sight. */
@@ -97,6 +118,9 @@ export function pictured(days: Day[], most = MOST_PICTURES): Day[] {
   return Array.from({ length: most }, (_, i) => days.slice(Math.round((i * days.length) / most), Math.round(((i + 1) * days.length) / most)).reduce((a, b) => (worth(b) > worth(a) ? b : a)));
 }
 
+/** The same for pictures that all tell as much: evenly spread, with the first and the last. */
+export const spread = <T>(all: T[], most = MOST_PICTURES): T[] => (all.length <= most ? all : Array.from({ length: most }, (_, i) => all[Math.round((i * (all.length - 1)) / (most - 1))]));
+
 export const FIRE_NOTE = 'Shows what the satellite saw when it passed. It does not show who or what started a fire. Many fires are missed between passes or under thick smoke.';
 export const BURN_NOTE = 'Possibly burned: the burn index NBR fell by 0.27 or more since the last clear date, and the ground is now dark like charcoal. Harvest, ploughing or drying land can look the same. Water and flooded land are not counted.';
 
@@ -105,8 +129,10 @@ const round = (v: number | null | undefined, n: number) => (v === null || v === 
 /** One line per date. */
 export function seriesCsv(days: Day[], about: [string, string][]): string {
   const head = ['date', 'quality', 'clear_percent', 'ground_visible_percent', 'haze_blue_reflectance', 'hazy', 'average_ndvi', 'ndvi_p10', 'ndvi_p90', 'green_vegetation_ha', 'open_water_ha', 'snow_ha', 'possible_active_fires', 'possible_active_fire_ha', 'uncertain_hot_places', 'possibly_burned_since_last_clear_date_ha', 'possibly_burned_at_least_once_ha', 'image_id'];
+  const own = days.some((d) => d.custom !== undefined);
+  if (own) head.push('custom_average', 'custom_lowest', 'custom_highest', 'custom_above_ha');
   return csvOf([head, ...days.map((d) => [d.date, QUALITIES[d.quality], round(d.clear * 100, 1), round(d.visible * 100, 1), d.haze ? round(d.haze, 4) : undefined, d.hazy ? 'yes' : 'no', round(d.ndvi?.mean, 4), round(d.ndvi?.p10, 4), round(d.ndvi?.p90, 4), round(d.cover?.green, 2), round(d.cover?.water, 2), round(d.cover?.snow, 2),
-    d.fires ? sureFires(d).length : undefined, d.fires ? round(hectaresOnFire(d), 2) : undefined, d.fires ? d.fires.length - sureFires(d).length : undefined, round(d.burned, 2), d.fires ? round(d.total, 2) : undefined, d.id]), [], ...about]);
+    d.fires ? sureFires(d).length : undefined, d.fires ? round(hectaresOnFire(d), 2) : undefined, d.fires ? d.fires.length - sureFires(d).length : undefined, round(d.burned, 2), d.fires ? round(d.total, 2) : undefined, d.id, ...(own ? [round(d.custom?.mean, 4), round(d.custom?.min, 4), round(d.custom?.max, 4), round(d.custom?.above, 2)] : [])]), [], ...about]);
 }
 
 export const firesCsv = (fires: Fire[], about: string[]) =>

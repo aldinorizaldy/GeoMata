@@ -1,16 +1,15 @@
 /** The full report of one piece of land, the same for a box and for a boundary, and for one, two and many dates. Only the land itself is counted. */
 import { readPhoto, SiteData, type Own } from './data';
 import { $, el, note } from './dom';
-import { hectares, longDate, percent, shortDate } from './format';
+import { hectares, longDate, percent } from './format';
 import { figure } from './figure';
 import { boxRes } from './lib/box';
 import { findImages } from './lib/catalogue';
 import type { DayImage } from './lib/days';
 import { corners, isSouth, makeGrid, tileAt, toUtm, withRes, type Aoi, type Grid, type MgrsTile } from './lib/grid';
-import { mapsOf, namesOf, PARTS, type Part } from './lib/parts';
+import { mapsOf, namesOf, PARTS, STILL, type Part } from './lib/parts';
 import { SMALL_PLOT, type Shown } from './lib/plots';
 import { FAR, imagesFor, listScenes, lookAt, resolveTile, sceneMeta, shareOf, spanAround, type Look, type Wanted } from './lib/scenes';
-import { QUALITIES, type Day } from './lib/series';
 import { boundsOf, type Shape } from './lib/shape';
 import { lossIn, readLoss } from './lib/treeloss';
 import { today, type LayerId } from './link';
@@ -29,6 +28,8 @@ export interface FullHooks {
   above(v: number): void;
   /** Shows a spot on the map. */
   go(lon: number, lat: number): void;
+  /** Dates on the map that can be searched for possible fires on the whole screen. */
+  fires(): { day: string; open(): void }[];
 }
 
 /** The land to report. The name and the boundary never leave this device. */
@@ -61,14 +62,13 @@ export class Full {
   private own: SeriesPanel;
   /** Many dates, read by the panel that chose them. */
   private many: SeriesPanel | null = null;
-  private chooser: HTMLElement | null = null;
   private drawing = 0;
 
   constructor(private hooks: FullHooks) {
-    this.own = new SeriesPanel({ aoi: () => this.land?.aoi ?? null, shape: () => this.land?.shape ?? null, name: () => this.name, formula: () => hooks.showing().own?.formula ?? null, hectares: () => this.land?.hectares ?? 0, go: hooks.go, changed: () => this.soon() }, true);
+    this.own = new SeriesPanel({ aoi: () => this.land?.aoi ?? null, shape: () => this.land?.shape ?? null, name: () => this.name, own: () => hooks.showing().own, hectares: () => this.land?.hectares ?? 0, go: hooks.go, changed: () => this.soon() }, true);
     $('report-series').append(this.own.box);
     this.save = new Save(this.data, this.trend, {
-      land: () => (this.made ? this.land : null), fresh: () => { this.follow(); this.render(); }, name: () => this.name, link: hooks.link, parts: () => this.parts, ready: () => this.ready, series: () => this.many ?? this.own,
+      land: () => (this.made ? this.land : null), fresh: () => { this.follow(); this.render(); }, name: () => this.name, link: hooks.link, parts: () => this.parts, still: () => this.still, ready: () => this.ready, series: () => this.many ?? this.own,
     });
     this.data.onAbove = (v) => { hooks.above(v); this.follow(); };
     $('choose-again').onclick = () => this.again();
@@ -89,7 +89,7 @@ export class Full {
   reset() {
     this.run++;
     this.made = false;
-    this.land = null; this.at = undefined; this.loss = undefined; this.many = null; this.chooser = null;
+    this.land = null; this.at = undefined; this.loss = undefined; this.many = null; this.data.coverSpan = null;
     this.parts = []; this.data.want = [];
     this.trend.stop();
     this.data.comparing = false;
@@ -108,18 +108,21 @@ export class Full {
   private soon() { this.drawing ||= window.setTimeout(() => this.render(), 120); }
   private render() {
     clearTimeout(this.drawing); this.drawing = 0;
-    const { data, ready } = this, sections = renderReport(data, this.loss, this.parts), maps = mapsOf(this.parts);
+    const { data, ready } = this, sections = renderReport(data, this.loss, this.still), maps = mapsOf(this.still), years = this.many ? data.coverYears : [undefined];
     // A picture is made once, and again only when what it shows is another.
-    const key = !ready ? '' : [...maps, data.now?.photo.scene.id, data.then?.photo.scene.id, data.shownYear, maps.includes('custom') && [data.own?.formula.text, data.own?.ends]].join('|');
+    const key = !ready ? '' : [...maps, data.now?.photo.scene.id, data.then?.photo.scene.id, data.shownYear, ...years, maps.includes('custom') && [data.own?.formula.text, data.own?.ends]].join('|');
     if (key !== this.drawn) {
       this.drawn = key;
       this.figures.clear();
-      if (ready) for (const id of maps) { const c = figure(data, id, 1.8); if (c) this.figures.set(id, el<'figure'>('figure', {}, el('figcaption', { textContent: data.nameOf(id) }), el('img', { src: c.toDataURL('image/jpeg', 0.88), alt: `${data.nameOf(id)}, map` }))); }
+      if (ready) for (const id of maps) {
+        const pics = (id === 'cover' ? years : [undefined]).flatMap((y) => { const c = figure(data, id, 1.8, y); return c ? [el('img', { src: c.toDataURL('image/jpeg', 0.88), alt: `${data.nameOf(id)}, map${y ? ` of ${y}` : ''}` })] : []; });
+        if (pics.length) this.figures.set(id, el<'figure'>('figure', {}, el('figcaption', { textContent: data.nameOf(id) }), ...(pics.length > 1 ? [el('ul', { className: 'shots', tabIndex: 0 }, ...pics.map((p) => el('li', {}, p)))] : pics)));
+      }
     }
     $('report').replaceChildren(...PARTS.flatMap((p) => {
       const n = sections.get(p.id);
       if (n) n.dataset.part = p.id;
-      return !this.parts.includes(p.id) ? [] : [...p.maps.flatMap((m) => this.figures.get(m) ?? (ready ? [data.missing(m)].filter((t) => !!t).map((t) => el('p', { className: 'warn', textContent: t! })) : [])), ...(n ? [n] : [])];
+      return !this.still.includes(p.id) ? [] : [...p.maps.flatMap((m) => this.figures.get(m) ?? (ready ? [data.missing(m)].filter((t) => !!t).map((t) => el('p', { className: 'warn', textContent: t! })) : [])), ...(n ? [n] : [])];
     }));
     // The numbers of a check make way for a report that holds them all.
     document.body.classList.toggle('full-ready', ready && (['change', 'loss', 'cover'] as Part[]).every((p) => this.parts.includes(p)));
@@ -141,6 +144,9 @@ export class Full {
     if (id === 'ndbi') data.shown();
   }
 
+  /** Parts that come from here. With many dates, the other panel shows a row of pictures for each layer. */
+  private get still() { return this.many ? this.parts.filter((p) => STILL.includes(p)) : this.parts; }
+
   /** Opens the report for a piece of land. The answer tells whether something else was asked for since. */
   start(land: Land, text: string, parts: Part[], radar: SiteData['onMap'] = []): () => boolean {
     this.reset();
@@ -152,6 +158,7 @@ export class Full {
     this.data.onMap = radar;
     this.own.only(parts.includes('fire'));
     $('in-report').textContent = `In this report: ${namesOf(parts)}.`;
+    $('chosen').hidden = false;
     $('trend').hidden = !parts.includes('trend');
     const s = this.hooks.showing();
     this.data.id = s.layer;
@@ -164,7 +171,7 @@ export class Full {
   private say(text: string) { const p = note(text); p.classList.add('busy'); p.setAttribute('role', 'status'); $('image').querySelector('.busy')?.remove(); $('image').append(p); }
 
   fail(text: string, again: () => void) {
-    $('image').replaceChildren(...(this.chooser ? [this.chooser] : []), el('p', { className: 'warn', textContent: text }), el('button', { type: 'button', textContent: 'Try again', onclick: again }));
+    $('image').replaceChildren(el('p', { className: 'warn', textContent: text }), el('button', { type: 'button', textContent: 'Try again', onclick: again }));
   }
 
   /** Looks for the images of one or two dates, then reports them. */
@@ -196,32 +203,22 @@ export class Full {
     } catch (e) { if (!stale()) { console.error(e); this.fail('The report could not be loaded. Check your connection and try again.', again); } }
   }
 
-  /** Reports a series: all of its dates, and everything else for two of them. */
+  /** The rest of a report of many dates: change between the first and the last clear one, land cover of these years, and what has no date. */
   async several(land: Land, series: SeriesPanel) {
     const all = series.dates, tile = series.tile, from = series.grid;
     if (!all.length || !tile || !from) return;
     // Clear dates tell most. Without two of them, others that show some ground are used.
-    const good = [(d: Day) => d.quality === 'clear' && d.clear >= 0.9, (d: Day) => d.quality === 'clear', (d: Day) => d.quality !== 'hidden', () => true].map((ok) => all.filter((x) => ok(x.day))).find((a, i) => a.length > 1 || (i === 3 && a.length))!;
-    let later = good.at(-1)!, earlier: (typeof all)[number] | undefined = good.length > 1 ? good[0] : undefined;
-    this.reset();
-    const grid = withRes(from, landRes(land));
+    const quality = (d: (typeof all)[number]) => d.day?.quality ?? 'clear', clear = (d: (typeof all)[number]) => d.day?.clear ?? d.image.clear;
+    const good = [(d: (typeof all)[number]) => quality(d) === 'clear' && clear(d) >= 0.9, (d: (typeof all)[number]) => quality(d) === 'clear' && clear(d) >= 0.7, (d: (typeof all)[number]) => quality(d) !== 'hidden', () => true].map((ok) => all.filter(ok)).find((a, i) => a.length > 1 || (i === 3 && a.length))!;
+    const later = good.at(-1)!, earlier = series.parts.includes('change') && good.length > 1 ? good[0] : undefined, grid = withRes(from, landRes(land));
     const go = async () => {
-      const keep = this.made && this.land === land;
-      // The ground stays the same when only a date changes.
-      const me = keep ? ++this.run : 0, stale = keep ? () => me !== this.run : this.start(land, 'Loading the images…', series.parts);
+      const stale = this.start(land, 'Loading the rest…', series.parts);
       this.many = series;
-      const pick = (label: string, value: string, some: typeof all, none: string, set: (v: (typeof all)[number] | undefined) => void) => {
-        const s = el('select', {}, ...(none ? [new Option(none, '', false, !value)] : []), ...some.map((x) => new Option(`${shortDate(x.day.date)}, ${QUALITIES[x.day.quality].toLowerCase()}`, x.day.id, false, x.day.id === value)));
-        s.onchange = () => { set(all.find((x) => x.day.id === s.value)); void go(); };
-        return el('label', { className: 'field' }, label, s);
-      };
-      const at = all.indexOf(later);
-      this.chooser = el('div', { className: 'checker' }, el('b', { textContent: 'The full report' }), note('Land cover, height and tree loss do not depend on the date. Vegetation, water and change are of these two dates, measured with finer pixels than the list of all dates, so they can differ a little.'),
-        ...[pick('Earlier date', earlier?.day.id ?? '', all.slice(0, at), 'None', (v) => { earlier = v; }), pick('Later date', later.day.id, all, '', (v) => { later = v!; if (earlier && all.indexOf(earlier) >= all.indexOf(later)) earlier = all[all.indexOf(later) - 1]; })]);
-      $('image').replaceChildren(this.chooser);
-      this.say('Loading the images…');
+      this.data.want = mapsOf(this.still);
+      this.data.coverSpan = [Number(all[0].image.scene.date.slice(0, 4)), Number(all.at(-1)!.image.scene.date.slice(0, 4))];
+      $('chosen').hidden = true;
       try {
-        const looks = await Promise.all([later, ...(earlier ? [earlier] : [])].map(async ({ day, image }): Promise<Look> => { const scene = await sceneMeta(image.scene); if (!scene) throw new Error('A scene file did not load.'); return { scene, clear: day.clear, hazy: day.hazy, sure: day.sure }; }));
+        const looks = await Promise.all([later, ...(earlier ? [earlier] : [])].map(async ({ day, image }): Promise<Look> => { const scene = await sceneMeta(image.scene); if (!scene) throw new Error('A scene file did not load.'); return { scene, clear: day?.clear ?? image.clear, hazy: day?.hazy ?? false, sure: day?.sure ?? true }; }));
         if (!stale()) await this.show({ tile, grid }, looks, stale, () => void go());
       } catch (e) { if (!stale()) { console.error(e); this.fail('The report could not be loaded. Check your connection and try again.', () => void go()); } }
     };
@@ -271,7 +268,7 @@ export class Full {
   /** `seen` holds the shares of the land in sight. Before it is known, those of the square around it are not told. */
   private describe(looks: Look[], seen?: number[]) {
     const { land, at } = this, small = !!land && land.hectares < SMALL_PLOT;
-    $('image').replaceChildren(...(this.chooser ? [this.chooser] : []), ...looks.map((l, i) => ({ l, clear: land?.shape ? seen?.[i] : l.clear })).sort((a, b) => a.l.scene.date.localeCompare(b.l.scene.date)).flatMap(({ l, clear }) => [
+    $('image').replaceChildren(...(this.many ? [] : looks).map((l, i) => ({ l, clear: land?.shape ? seen?.[i] : l.clear })).sort((a, b) => a.l.scene.date.localeCompare(b.l.scene.date)).flatMap(({ l, clear }) => [
       el('h3', { textContent: longDate(l.scene.date) }),
       note(`${clear === undefined ? '' : `${percent(clear)} of the area is clear · `}${at!.grid.res} m per pixel`),
       ...[

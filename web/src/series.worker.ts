@@ -8,17 +8,19 @@ import { findImages } from './lib/catalogue';
 import { clearestOf, eachDay, squareFor, type DayImage } from './lib/days';
 import { filesFor, spotsIn, type File } from './lib/files';
 import { DOUBTS, FIRE_RES, FIRE_VIEW, hotPixels, judge, near, paintFire, SAME_PLACE, type Judged } from './lib/fire';
-import { detailOf, readFormula, runFormula, titleOf, type Formula, type FormulaBand } from './lib/formula';
+import { detailOf, rangeOf, readFormula, runFormula, titleOf, type Formula, type FormulaBand } from './lib/formula';
 import { asWhole, epsgOf, NO_DATA, withoutGaps, writeTiff } from './lib/geotiff';
 import { toLonLat, toUtm, withRes, type Aoi, type Grid, type MgrsTile } from './lib/grid';
-import { hazeOf, HAZY, masked, normDiff, paintRgb, stats, stretchFor, type Stretch } from './lib/indices';
+import { echoOn, radarSeries } from './lib/radar';
+import { paintEcho } from './lib/echo';
+import { hazeOf, HAZY, masked, normDiff, paintRamp, paintRgb, RAMPS, stats, stretchFor, type Stretch } from './lib/indices';
 import { landcoverYears, readLandcover } from './lib/landcover';
 import { GAPS, kindOf, OUTSIDE, SENTINEL, type Kind } from './lib/mapkinds';
 import { countBytes } from './lib/meter';
 import { inside, xOf, yOf, type Box } from './lib/mosaic';
 import { keepFiles, letGo, readSamples } from './lib/raster';
-import { isoDay, lookRes, maskFrom, pixelShift, readBand, readClasses, sceneMeta, shareOf, SNOW, withSnow, type Scene, type SceneMeta } from './lib/scenes';
-import { monthsIn, qualityOf, visibleShare, type Day, type Fire, type Wants } from './lib/series';
+import { isoDay, lookRes, maskFrom, pixelShift, readBand, readClasses, sceneMeta, shareOf, SNOW, WATER, withSnow, type Scene, type SceneMeta } from './lib/scenes';
+import { monthsIn, needsPhotos, qualityOf, visibleShare, type Day, type Fire, type View, type Wants } from './lib/series';
 import { cutOff, maskOn, type Shape } from './lib/shape';
 import { area, openWater, sampleOn } from './lib/surface';
 import { readTerrain } from './lib/terrain';
@@ -28,14 +30,18 @@ export interface Place { grid: Grid; tile: MgrsTile }
 export type Task =
   /** The dates of a period, with small pictures, or with the clearest of each month picked. */
   | { type: 'list'; aoi: Aoi; from: string; to: string; res: number; pictures: boolean; monthly: boolean }
-  | { type: 'load'; grid: Grid; days: DayImage[]; wants: Wants; shape?: Shape; /** Dates read at the same time. */ lanes: number }
+  | { type: 'load'; grid: Grid; days: DayImage[]; wants: Wants; shape?: Shape; today: string; /** The visitor's own map: its formula, the ends of its colours and the value to count above, where chosen. */ own?: { text: string; ends: [number, number] | null; above: number | null }; /** Dates read at the same time. */ lanes: number }
   | { type: 'files'; grid: Grid; days: DayImage[]; kinds: Kind[]; formula?: string; shape?: Shape }
   | { type: 'search'; west: number; south: number; east: number; north: number; date: string };
 export type Told =
   | { type: 'bytes'; bytes: number }
   | { type: 'place'; place: Place }
   | { type: 'found'; day: DayImage; small?: Blob }
-  | { type: 'day'; day: Day; photo: Blob; fire?: Blob; /** Land that burned since the last clear date. */ marks?: Blob }
+  | { type: 'day'; day: Day; pics: Partial<Record<View, Blob>>; /** Land that burned since the last clear date. */ marks?: Blob }
+  /** A radar image, and how many there will be. */
+  | { type: 'echo'; day: string; track: number; pic: Blob; of: number }
+  /** Colours of the visitor's own map, the same on every date. */
+  | { type: 'scale'; ends: [number, number]; above: number }
   | { type: 'skipped'; date: string }
   | { type: 'file'; kind: Kind; short: string; date: string; id: string; data: Blob; crc: number; about: string; rights: string }
   | { type: 'fires'; fires: Fire[]; checked: string[]; built: boolean; part: number }
@@ -94,6 +100,10 @@ const fireAt = (g: Grid, date: string) => (q: Judged): Fire => {
 async function load(t: Extract<Task, { type: 'load' }>) {
   const { grid, wants, shape } = t, days = [...t.days].sort((a, b) => a.scene.date.localeCompare(b.scene.date));
   const land = withRes(grid, Math.max(FIRE_RES, grid.res)), heat = withRes(grid, FIRE_RES), n = heat.w * heat.h;
+  const maps = wants.maps ?? [], has = (v: View) => maps.includes(v), fine = wants.fine ? grid : land;
+  const read1 = t.own ? readFormula(t.own.text) : null, formula = has('custom') && read1 && typeof read1 !== 'string' ? read1 : null, onFine = maskOn(shape, fine);
+  let ends: [number, number] = t.own?.ends ?? [0, 1], above = 0;
+  if (!needsPhotos(wants)) { await echoes(t); return send({ type: 'end' }); }
   const onLand = maskOn(shape, land), onHeat = maskOn(shape, heat), of = (v: Float32Array) => (onLand ? v.filter((_, i) => onLand[i]) : v), classesOf = (v: Uint16Array) => (onLand ? v.filter((_, i) => onLand[i]) : v);
   const [slope, built, tone] = await Promise.all([
     // Without elevation data, water is judged by the other tests alone, as in the report.
@@ -103,6 +113,13 @@ async function load(t: Extract<Task, { type: 'load' }>) {
     (async (): Promise<Stretch> => {
       const { scene } = days.reduce((a, b) => (b.clear > a.clear ? b : a)), g = withRes(grid, lookRes(grid));
       const [rgb, classes] = await twice(() => Promise.all([colour(scene, g), readClasses(scene, g)]));
+      if (formula) {
+        const m = (await sceneMeta(scene))!, v = await twice(() => Promise.all(formula.bands.map((b) => readBand(m, b, g)))), all = masked(runFormula(formula, v), maskFrom(classes));
+        // As on the map, water does not set the colours of plant maps.
+        if (!t.own!.ends) ends = (titleOf(formula).plants ? rangeOf(all.map((x, i) => (classes[i] === WATER ? NaN : x))) : null) ?? rangeOf(all) ?? [0, 1];
+        above = t.own!.above ?? Number(((ends[0] + ends[1]) / 2).toPrecision(3));
+        send({ type: 'scale', ends, above });
+      }
       const mask = maskFrom(classes), brightest = fromColour(255) / 10_000;
       // Nothing but smoke or cloud: its own brightness would paint the ground black, so a usual one is taken.
       if (shareOf(mask) < 0.1) return { lo: 0, hi: brightest };
@@ -114,13 +131,19 @@ async function load(t: Extract<Task, { type: 'load' }>) {
   const read = async ({ scene }: DayImage) => {
     const m = await sceneMeta(scene);
     if (!m) throw new Error('The scene file did not load.');
-    const band = (b: FormulaBand, g: Grid) => readBand(m, b, g);
-    // The same file is asked for once, also when both parts need it.
-    const same = land.res === heat.res, blue = band('B02', land), red = band('B04', land), classes = readClasses(m, land);
+    // The same file is asked for once, also when several maps need it.
+    const asked = new Map<string, Promise<Float32Array>>(), band = (b: FormulaBand, g: Grid) => { const k = `${b} ${g.res} ${g.w}`; if (!asked.has(k)) asked.set(k, readBand(m, b, g)); return asked.get(k)!; };
+    const same = land.res === heat.res, sameFine = land.res === fine.res, blue = band('B02', land), red = band('B04', land), classes = readClasses(m, land);
     return Promise.all([
-      m, pixelShift(m), colour(m, grid), classes, blue, red,
+      m, pixelShift(m), has('photo') ? colour(m, grid) : null, classes, blue, red,
       wants.plants ? Promise.all([band('B03', land), band('B08', land)]) : null,
       wants.fire ? Promise.all([band('B8A', heat), band('B11', heat), band('B12', heat), same ? blue : band('B02', heat), same ? red : band('B04', heat), same ? classes : readClasses(m, heat)]) : null,
+      Promise.all([
+        has('infrared') ? Promise.all([band('B08', fine), band('B04', fine), band('B03', fine)]) : null,
+        ...([['ndvi', 'B08', 'B04'], ['ndwi', 'B03', 'B08'], ['ndbi', 'B11', 'B08']] as const).map(([v, a, b]) => (has(v) ? Promise.all([band(a, fine), band(b, fine)]) : null)),
+        formula ? Promise.all(formula.bands.map((b) => band(b, fine))) : null,
+      ] as const),
+      maps.some((v) => v === 'ndvi' || v === 'ndwi' || v === 'ndbi' || v === 'custom') ? (sameFine ? classes : readClasses(m, fine)) : null,
     ]);
   };
   const burn = wants.fire ? new BurnSeries(heat.w, heat.h) : null;
@@ -132,7 +155,7 @@ async function load(t: Extract<Task, { type: 'load' }>) {
     for (let j = k; j < Math.min(days.length, k + t.lanes); j++) if (!next[j]) { next[j] = twice(() => read(days[j])); next[j]!.catch(() => {}); }
     const { scene } = days[k];
     try {
-      const [, shift, rgb, classes, blue, red, plants, hot] = await next[k]!, mask = maskFrom(classes);
+      const [, shift, rgb, classes, blue, red, plants, hot, made, fineClasses] = await next[k]!, mask = maskFrom(classes);
       const nir = plants?.[1] ?? (hot && land.res === heat.res ? hot[0] : null);
       const seen = shareOf(onLand ? mask.filter((_, i) => onLand[i]) : mask);
       const haze = nir ? hazeOf(blue, red, nir, mask) : 0, visible = visibleShare(of(blue), of(red), classesOf(classes));
@@ -144,7 +167,8 @@ async function load(t: Extract<Task, { type: 'load' }>) {
         cover = { green: ha(green, (v) => v > 0.4), water: ha(wet, (v) => v === 1), snow: ha(classesOf(all), (v) => v === SNOW) };
         ndvi = s && { mean: s.mean, p10: s.p10, p90: s.p90 };
       }
-      let fires: Fire[] | null = null, burned: number | null = null, view: Blob | undefined, marks: Blob | undefined;
+      let fires: Fire[] | null = null, burned: number | null = null, marks: Blob | undefined;
+      const pics: Partial<Record<View, Blob>> = {};
       if (hot && burn) {
         const [b8a, b11, b12, b02, b04, scl] = hot, on = hotPixels(b8a, b11, b12), known = b02.some((_, i) => burn.known(i) && (!onHeat || !!onHeat[i])), state = burn.add({ b02, b8a, b11, b12, classes: scl });
         const groups = judge(on, heat.w, heat.h, built, before).filter((g) => !onHeat || g.cells.some((i) => onHeat[i]));
@@ -158,17 +182,41 @@ async function load(t: Extract<Task, { type: 'load' }>) {
         burned = known && (fresh || inSight >= 0.1 * inside) ? (fresh * heat.res ** 2) / 10_000 : null;
         const px = new Uint8ClampedArray(n * 4);
         for (let i = 0; i < n; i++) if (isNew[i] && (!onHeat || onHeat[i])) px.set([255, 208, 0, 140], i * 4);
-        [view, marks] = await Promise.all([jpeg(paintFire([b12, b8a, b04]), heat.w, heat.h), fresh ? jpeg(px, heat.w, heat.h, 'image/png') : undefined]);
+        [pics.fire, marks] = await Promise.all([jpeg(paintFire([b12, b8a, b04]), heat.w, heat.h), fresh ? jpeg(px, heat.w, heat.h, 'image/png') : undefined]);
+      }
+      const [red4, ...others] = made as [Float32Array[] | null, ...(Float32Array[] | null)[]], own = others[3], open = fineClasses && maskFrom(fineClasses), W = fine.w, H = fine.h;
+      if (rgb) pics.photo = await jpeg(paintRgb(rgb, tone), grid.w, grid.h);
+      // Plants reflect far more infrared than visible light, so it is toned down to match.
+      if (red4) pics.infrared = await jpeg(paintRgb([red4[0].map((v) => v * 0.45), red4[1], red4[2]], tone), W, H);
+      for (const [i, v] of (['ndvi', 'ndwi', 'ndbi'] as const).entries()) { const p = others[i]; if (p) pics[v] = await jpeg(paintRamp(masked(normDiff(p[0], p[1]), open!), RAMPS[v]), W, H); }
+      let custom: Day['custom'];
+      if (own && formula) {
+        const v = masked(runFormula(formula, own), open!), mine = onFine ? v.filter((_, i) => onFine[i]) : v, s = stats(mine);
+        custom = s && { mean: s.mean, min: s.min, max: s.max, above: area(mine, fine.res, (x) => x > above).ha };
+        pics.custom = await jpeg(paintRamp(v, { ...RAMPS.custom, min: ends[0], max: ends[1] }), W, H);
       }
       const clear = shape ? seen : days[k].clear;
-      const day: Day = { id: scene.id, date: scene.date, clear, visible, haze: haze || (nir ? hazeOf(blue, red, nir, maskFrom(classes, (c) => c === 0)) : 0), hazy: haze > HAZY, sure: shift !== null, quality: qualityOf(clear, visible, haze > HAZY), ndvi, cover, fires, burned, total };
-      send({ type: 'day', day, photo: await jpeg(paintRgb(rgb, tone), grid.w, grid.h), fire: view, marks });
+      const day: Day = { id: scene.id, date: scene.date, clear, visible, haze: haze || (nir ? hazeOf(blue, red, nir, maskFrom(classes, (c) => c === 0)) : 0), hazy: haze > HAZY, sure: shift !== null, quality: qualityOf(clear, visible, haze > HAZY), ndvi, cover, ...(custom === undefined ? {} : { custom }), fires, burned, total };
+      send({ type: 'day', day, pics, marks });
     } catch (e) { console.warn(e); send({ type: 'skipped', date: scene.date }); }
     // Only a few dates are ever in memory.
     next[k] = null;
     letGo(scene.url);
   }
+  if (has('radar')) await echoes(t);
   send({ type: 'end' });
+}
+
+/** Radar images near the dates. They are extra, so a failure does not end the rest. */
+async function echoes({ grid, days, today }: Extract<Task, { type: 'load' }>) {
+  const list = await twice(() => radarSeries(grid, days.map((d) => d.scene.date), today)).catch((e) => { console.warn(e); return null; });
+  if (!list) return send({ type: 'skipped', date: 'radar' });
+  for (const { day, track } of list) {
+    try {
+      const v = await twice(() => echoOn(grid, day, track));
+      if (v.some((x) => x > 0)) send({ type: 'echo', day, track, pic: await jpeg(paintEcho(v), grid.w, grid.h), of: list.length });
+    } catch (e) { console.warn(e); send({ type: 'skipped', date: day }); }
+  }
 }
 
 /** What a map needs, and how its pixels are made. Photo and Fire view keep their clouds, as everywhere on the site. */

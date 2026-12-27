@@ -22,7 +22,7 @@ interface Hooks extends FullHooks {
 }
 
 type Ways = 'one' | 'two' | 'several';
-const WAYS: Record<Ways, string> = { one: 'One date', two: 'Two dates', several: 'Several dates' };
+const WAYS: Record<Ways, string> = { one: 'One date', two: 'Two dates', several: 'Multiple dates' };
 
 /** Two dates are on the map, of photos or of radar. */
 const pairOn = (s: Showing) => !!s.then || s.radar?.length === 2;
@@ -43,10 +43,10 @@ export class Area {
   constructor(private map: GlMap, private hooks: Hooks) {
     this.full = fullReport(hooks);
     this.series = new SeriesPanel({
-      aoi: () => this.aoi, shape: () => null, name: () => this.full.name, formula: () => hooks.showing().own?.formula ?? null, hectares: () => (this.aoi ? this.aoi.size ** 2 / 10_000 : 0),
+      aoi: () => this.aoi, shape: () => null, name: () => this.full.name, own: () => hooks.showing().own, fires: hooks.fires, hectares: () => (this.aoi ? this.aoi.size ** 2 / 10_000 : 0),
       go: hooks.go, changed: (p) => { if (p.done) void this.full.several(this.land(), p); else this.full.reset(); this.showWays(); },
     });
-    this.list = new Checklist({ dates: () => (this.ways === 'two' && pairOn(hooks.showing()) ? 2 : 1), own: () => hooks.showing().own?.formula ?? null, changed: () => this.showWays() });
+    this.list = new Checklist({ dates: () => (this.ways === 'two' && pairOn(hooks.showing()) ? 2 : 1), own: () => hooks.showing().own?.formula ?? null, changed: () => this.showWays(), fires: hooks.fires });
     $('area-parts').append(this.list.box);
     $('area-series').append(this.series.box);
     $('area-ways').append(...(Object.keys(WAYS) as Ways[]).map((w) => { const b = el('button', { type: 'button', textContent: WAYS[w], onclick: () => this.choose(w) }); b.dataset.way = w; return b; }));

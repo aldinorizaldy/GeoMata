@@ -2,7 +2,7 @@
 import '@fontsource-variable/instrument-sans';
 import './style.css';
 import { AttributionControl, Map as GlMap, NavigationControl, ScaleControl } from 'maplibre-gl';
-import { $, el, note } from './dom';
+import { $, el } from './dom';
 import { EXAMPLES, FIRE_PLACE, type Example } from './examples';
 import { longDate, percent, shortDate } from './format';
 import { swatch, LAYERS } from './data';
@@ -463,6 +463,7 @@ const reportHooks: FullHooks = {
   showing: () => { const p = photoDates(); return { radar: radar() ? [now, then].flatMap((s) => (s?.day ? [{ day: s.day, track: s.track }] : [])) : undefined, day: p.now.day, asked: p.now.asked, then: p.then?.day || undefined, layer: radar() ? 'photo' : beneath(), year, own: formula && { formula, ends: range, above } }; },
   above: (v) => { above = v; remember(); },
   link: () => linkNow(),
+  fires: () => (radar() ? [] : [now.day, then?.day].filter((d): d is string => !!d).sort().map((day) => ({ day, open: () => void findFires(day) }))),
   go: (lng, lat) => { map.easeTo({ center: [lng, lat], zoom: Math.max(14, map.getZoom()), padding: roomBeside($($('plots').hidden ? 'area' : 'plots')) }); },
 };
 /** The report follows the map that is on show. */
@@ -500,13 +501,12 @@ function nameHome(p: typeof home) {
   $('to-place').querySelector('span')!.textContent = p.name ?? 'Search or upload';
 }
 
-/** The start of Analyse: which land, or the fires on this screen. */
+/** The start of Analyse: which land. */
 function openHub() {
   hideIntro(); notice(); menu(); toggleCustom(false);
   area?.close(); plots?.close(); finder?.close();
   $('hub').hidden = false;
   document.body.classList.add('reporting');
-  drawHub();
   $('hub').scrollTop = 0;
   $('hub-title').focus();
 }
@@ -515,11 +515,6 @@ function closeHub() {
   $('hub').hidden = true;
   document.body.classList.remove('reporting');
   checkSoon();
-}
-function drawHub() {
-  const p = photoDates(), days = [p.now.day, p.then?.day].filter((d): d is string => !!d).sort();
-  $('hub-fires').replaceChildren(...(days.length ? days.map((d) => el('button', { type: 'button', onclick: () => void findFires(d) }, el('b', { textContent: 'Find possible fires' }), el('span', { textContent: longDate(d) })))
-    : [note(radar() ? 'Possible fires are found in photos, not in radar. Choose the Photo or Fire view layer first.' : 'Choose a date first to look for possible fires.')]));
 }
 /** Goes on where the visitor was: with their plots, or else with the choice of land. */
 function analyse() {
@@ -608,7 +603,6 @@ function drawDate() {
   syncReport();
   const p = photoDates();
   finder?.sync([p.now.day, p.then?.day ?? '']);
-  if (!$('hub').hidden) drawHub();
   remember();
 }
 

@@ -23,7 +23,7 @@ const sizeOf = ({ aoi: v, shape, hectares: ha }: Land) => (shape ? hectares(ha) 
 const RADAR = 'Radar: Copernicus Sentinel-1 RTC from Microsoft Planetary Computer, CC BY 4.0.';
 
 /** What the page around it knows. */
-interface Around { /** The land the files describe. Null while there is no report. */ land(): Land | null; /** Brings the numbers in line with the map now on show. */ fresh(): void; name(): string; link(): string; /** True once every number is final. */ ready(): boolean; series(): SeriesPanel; /** What was ticked. */ parts(): Part[] }
+interface Around { /** The land the files describe. Null while there is no report. */ land(): Land | null; /** Brings the numbers in line with the map now on show. */ fresh(): void; name(): string; link(): string; /** True once every number is final. */ ready(): boolean; series(): SeriesPanel; /** What was ticked. */ parts(): Part[]; /** Those that are not in the rows of many dates. */ still(): Part[] }
 
 export class Save {
   private get credits() { return this.around.parts().includes('radar') ? `${CREDITS} ${RADAR}` : CREDITS; }
@@ -94,14 +94,14 @@ export class Save {
   }
 
   private csv() {
-    const land = this.around.land()!, v = land.aoi, { now, then } = this.layers;
+    const land = this.around.land()!, v = land.aoi, many = this.around.series().several, { now, then } = many ? { now: undefined, then: undefined } : this.layers;
     const about: Row[] = [
       ...(this.name ? [{ section: 'Site', item: 'Name', value: this.name }] : []),
       { section: 'Site', item: 'Centre latitude', value: v.lat, unit: 'degrees' },
       { section: 'Site', item: 'Centre longitude', value: v.lon, unit: 'degrees' },
       { section: 'Site', item: 'Area', value: land.hectares, unit: 'ha' },
       ...[now, then].filter((s) => !!s).map((s): Row => ({ section: 'Site', item: 'Satellite image', date: s.photo.scene.date, value: s.photo.scene.id })),
-      ...(this.around.parts().includes('radar') ? this.layers.echoes ?? [] : []).map((e): Row => ({ section: 'Site', item: 'Radar image', date: e.day, value: `Sentinel-1, path ${e.track}` })),
+      ...(!many && this.around.parts().includes('radar') ? this.layers.echoes ?? [] : []).map((e): Row => ({ section: 'Site', item: 'Radar image', date: e.day, value: `Sentinel-1, path ${e.track}` })),
       ...[now, then].filter((s) => s?.photo.hazy).map((s): Row => ({ section: 'Site', item: 'Warning', date: s!.photo.scene.date, value: 'Hazy image, vegetation numbers are not reliable' })),
     ];
     const over = (this.around.parts().includes('trend') ? this.trend.points : []).flatMap((p): Row[] => [
@@ -131,10 +131,10 @@ export class Save {
     if (!land || !this.around.ready()) return images;
     const v = land.aoi, series = this.around.series(), paper = series.paper(), days = [this.layers.now, this.layers.then].filter((s) => !!s).map((s) => s.photo.scene.date).sort();
     for (const m of more) images.push(...m.querySelectorAll('img'));
-    const parts = this.around.parts(), missing: string[] = [];
+    const parts = this.around.still(), missing: string[] = [];
     const section = (p: Part) => { const n = $('report').querySelector(`section[data-part="${p}"]`)?.cloneNode(true) as HTMLElement | undefined; return n ? [n] : []; };
-    const picture = (k: LayerId) => {
-      const wide = (this.layers.shown(k)?.pics.length ?? 1) > 1, c = figure(this.layers, k, wide ? 1 : 1.6), why = this.layers.missing(k);
+    const picture = (k: LayerId, _i = 0, _a: unknown = null, year?: number) => {
+      const wide = (this.layers.shown(k)?.pics.length ?? 1) > 1, c = figure(this.layers, k, wide ? 1 : 1.6, year), why = this.layers.missing(k);
       if (why) missing.push(why);
       if (!c) return [];
       const img = el('img', { src: c.toDataURL('image/jpeg', 0.92), alt: '' });
@@ -144,7 +144,7 @@ export class Save {
     // These have one map each, and their numbers go next to it.
     const beside = (['change', 'custom', 'cover'] as Part[]).filter((p) => parts.includes(p) && !(p === 'custom' && this.layers.comparing));
     const pictures = mapsOf(parts.filter((p) => !beside.includes(p))).flatMap(picture);
-    const duos = beside.map((p) => el('div', { className: 'figures duo' }, ...mapsOf([p]).flatMap(picture), ...section(p)));
+    const duos = beside.map((p) => el('div', { className: 'figures duo' }, ...(p === 'cover' && series.several ? this.layers.coverYears.flatMap((y) => picture('cover', 0, null, y)) : mapsOf([p]).flatMap(picture)), ...section(p)));
     const sections = parts.filter((p) => !beside.includes(p)).flatMap(section);
     sections.push(...paper.numbers);
     if (parts.includes('trend')) {
@@ -155,11 +155,12 @@ export class Save {
     }
     const warnings = [...[...$('image').querySelectorAll('.warn')].map((n) => n.cloneNode(true)), ...[...missing, ...paper.warnings].map(warn)];
     box.append(
-      el('header', {}, el('h1', { textContent: this.name || 'Site report' }), el('p', { textContent: `${coords(v)} · ${sizeOf(land)} · ${days.length > 1 ? 'Images' : 'Image'} of ${days.map(longDate).join(' and ')}` })),
+      el('header', {}, el('h1', { textContent: this.name || 'Site report' }), el('p', { textContent: `${coords(v)} · ${sizeOf(land)} · ${series.several ? series.period : `${days.length > 1 ? 'Images' : 'Image'} of ${days.map(longDate).join(' and ')}`}` })),
       ...warnings,
+      // The pictures of every date come first.
+      ...(series.several ? more : []),
       ...(pictures.length ? [el('div', { className: 'figures' }, ...pictures)] : []), ...duos,
-      el('div', { className: 'numbers' }, ...sections),
-      ...more, ...paper.tables,
+      el('div', { className: 'numbers' }, ...sections), ...(series.several ? [] : more), ...paper.tables,
       el('div', { className: 'credits' }, note(CAUTION), note(this.credits), el('p', { className: 'note' }, `Made with GeoMata on ${longDate(today())}. `, el('a', { href: this.around.link(), textContent: land.shape ? 'Open this place' : 'Open this site' }))));
     // Browsers name the PDF after the page.
     document.title = fileName(this.name, this.day);

@@ -24,10 +24,10 @@ export function scaleBar(metres: number): [number, string] {
 }
 
 /** Null while the layer is still loading. `zoom` enlarges the text, for pictures printed small. */
-export function figure(layers: SiteData, id: LayerId, zoom = 1): HTMLCanvasElement | null {
-  const shown = layers.shown(id);
+export function figure(layers: SiteData, id: LayerId, zoom = 1, year?: number): HTMLCanvasElement | null {
+  const shown = layers.shown(id, year);
   if (!shown) return null;
-  const { pics, dates, grid } = shown, key = layers.key(id), z = (v: number) => v * zoom;
+  const { pics, dates, grid } = shown, key = layers.key(id, year), z = (v: number) => v * zoom;
   const S = pics.length > 1 ? 800 : 1200, GAP = 16, W = S * pics.length + GAP * (pics.length - 1);
   const c = document.createElement('canvas');
   c.width = W; c.height = S + z(400);

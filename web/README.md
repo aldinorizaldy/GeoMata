@@ -122,8 +122,11 @@ The example "Flood 2025" shows Aceh Utara on 16 and 28 November 2025, before and
 - `src/area.ts` is the box, 1 to 10 km a side. `src/plots.ts` is the list of plots, and tapping one opens its report.
   `src/data.ts` loads the data and works out the numbers, apart from the pieces on the map, so moving or zooming the map
   never changes a number.
-- With several dates, every date gets its own numbers, and two of them the full report. At first these are the first and
-  the last date that are at least 90% clear. Others can be chosen.
+- **Multiple dates:** the visitor chooses the period and ticks the layers first. Nothing is searched or loaded before the
+  button is pressed, and above 100 MB the page asks. Every ticked layer is then a row of pictures, oldest left. Change
+  compares the first and the last clear date. Land cover shows the years of the period. Radar takes one path of the
+  satellite and the image nearest to each date (`radarSeries` in `lib/radar.ts`). The timelapse is of one of these layers.
+  Maps have 10 m pixels where the whole report stays under 100 MB, and else 20 m.
 - `src/series.ts` reads the pictures and fires, also for one or two dates (`fixed`).
 - Moving the box or changing a date clears the numbers until a new report is made.
 - Both dates come from one 110 km square of the archive, so their pixels match.
@@ -227,7 +230,7 @@ can say "Look closer" without any lasting change.
 **Tree loss** counts the values 21 to 25 of the Hansen map (`lib/treeloss.ts`), each pixel with its true size at that
 latitude. Tree loss can also be replanting or harvest of oil palm, rubber or timber. It ends in 2025.
 
-**Several dates** of a plot follow the same rules: the worker gets the boundary but no name. Pictures, reports and
+**Multiple dates** of a plot follow the same rules: the worker gets the boundary but no name. Pictures, reports and
 timelapses show the outline and name, and are only saved on the device.
 
 **Privacy:** files are read in the browser and never sent. The archives only see which parts of which public files are
@@ -235,7 +238,7 @@ read, and the image catalogue a rounded point near the plots. Plots are gone whe
 this device" is ticked, which keeps them in IndexedDB until "Forget my plots". Links never hold plots or names. Names are
 treated as untrusted text on the page and in every download. The example plots are invented and belong to nobody.
 
-## Several dates
+## Multiple dates
 
 `src/series.ts` is the panel that finds, reads and shows many dates of a plot or a box.
 `src/series.worker.ts` does the reading, and `src/lib/series.ts` holds the rules.
@@ -249,7 +252,7 @@ treated as untrusted text on the page and in every download. The example plots a
   which means that the ground can be seen. At the test fire, 9 August 2026 is 0% clear, but the ground is visible.
 - **Clearest of each month** needs 60% clear, no haze, and 60% visible ground. Other months stay empty.
 - **Reading:** oldest date first, two at a time on a phone and four on a computer. Each result is kept as small JPEG
-  pictures and numbers, and the pixels are let go. Plants, water and fire use 20 m pixels here. The full report
+  pictures and numbers, and the pixels are let go. Numbers of plants, water and fire use 20 m pixels here. The full report
   uses 10 m for plots and for boxes up to 5 km, so its numbers can differ a little. "Stop" keeps what was read.
 - **Same colours:** one brightness for all dates, from the clearest one, with some room at the bright end for smoke. When
   smoke or cloud hides everything on all dates, a usual brightness is taken.

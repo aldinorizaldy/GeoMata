@@ -2,23 +2,23 @@
 import { font, scaleBar } from './figure';
 import { longDate, percent } from './format';
 import { toUtm, type Grid } from './lib/grid';
-import { QUALITIES, sureFires, type Day } from './lib/series';
+import { QUALITIES, sureFires, type Day, type View } from './lib/series';
 import type { Shape } from './lib/shape';
 
-export type View = 'photo' | 'fire';
-/** One date as it came from the worker. The pictures stay packed until they are drawn. */
-export interface Frame { day: Day; photo: Blob; fire?: Blob; marks?: Blob }
-export interface Look { grid: Grid; view: View; /** Rings around possible fires, yellow over burned land. */ marks: boolean; shape?: Shape | null; name: string }
+/** One layer on one date. The picture stays packed until it is drawn. Radar has no numbers, so no `day`. */
+export interface Shot { id: string; date: string; pic: Blob; day?: Day; marks?: Blob }
+export interface Look { grid: Grid; view: View; /** Name of the layer. */ layer: string; /** What its colours mean. */ help: string; /** Rings around possible fires, yellow over burned land. */ marks: boolean; shape?: Shape | null; name: string }
 
 const INK = '#10131a', SOFT = '#5b6270', WIDE = 960, FOOT = 180;
 /** Every frame has the same size, and even numbers, as video needs. */
 export const FRAME = { w: WIDE, h: WIDE + FOOT };
 export const clearWords = (d: Day) => `${percent(d.clear)} clear`;
-export const VIEWS: Record<View, string> = { photo: 'Photo', fire: 'Fire view' };
+/** Photos keep what lies around a boundary. Maps show the land alone, like the numbers. */
+const AROUND: View[] = ['photo', 'infrared', 'fire'];
 
 /** The place at one date, always in the same position. */
-export async function paintPlace(x: CanvasRenderingContext2D, S: number, f: Frame, l: Look): Promise<void> {
-  const { grid: g } = l, k = S / (g.w * g.res), bright = await createImageBitmap((l.view === 'fire' && f.fire) || f.photo), over = l.marks && f.marks ? await createImageBitmap(f.marks) : null;
+export async function paintPlace(x: CanvasRenderingContext2D, S: number, f: Shot, l: Look): Promise<void> {
+  const { grid: g } = l, k = S / (g.w * g.res), bright = await createImageBitmap(f.pic), over = l.marks && f.marks ? await createImageBitmap(f.marks) : null;
   x.fillStyle = '#eef0f3'; x.fillRect(0, 0, S, S);
   x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
   x.drawImage(bright, 0, 0, S, S); bright.close();
@@ -27,10 +27,11 @@ export async function paintPlace(x: CanvasRenderingContext2D, S: number, f: Fram
   if (l.shape) {
     x.beginPath();
     for (const ring of l.shape.flat()) { ring.forEach(([lon, lat], i) => { const p = at(lon, lat); if (i) x.lineTo(...p); else x.moveTo(...p); }); x.closePath(); }
+    if (!AROUND.includes(l.view)) { const p = new Path2D(); p.rect(0, 0, S, S); for (const ring of l.shape.flat()) { ring.forEach(([lon, lat], i) => { const q = at(lon, lat); if (i) p.lineTo(...q); else p.moveTo(...q); }); p.closePath(); } x.fillStyle = '#eef0f3'; x.fill(p, 'evenodd'); }
     x.lineJoin = 'round';
     for (const [w, c] of [[8, '#fff'], [4, '#1f4bff']] as const) { x.lineWidth = w * z; x.strokeStyle = c; x.stroke(); }
   }
-  if (l.marks) for (const q of sureFires(f.day)) {
+  if (l.marks && f.day) for (const q of sureFires(f.day)) {
     const [px, py] = at(q.lon, q.lat), r = Math.max(13 * z, Math.sqrt(q.hectares * 10_000 / Math.PI) * k + 8 * z);
     for (const [w, c] of [[7, '#fff'], [3.5, '#d4003c']] as const) { x.beginPath(); x.arc(px, py, r, 0, 7); x.lineWidth = w * z; x.strokeStyle = c; x.stroke(); }
   }
@@ -48,22 +49,21 @@ function short(x: CanvasRenderingContext2D, text: string, width: number): string
 }
 
 /** The whole frame: the place, and under it the date, how clear it is, the name and the source. */
-export async function paintFrame(c: HTMLCanvasElement, f: Frame, l: Look): Promise<void> {
+export async function paintFrame(c: HTMLCanvasElement, f: Shot, l: Look): Promise<void> {
   if (c.width !== FRAME.w) { c.width = FRAME.w; c.height = FRAME.h; }
   const x = c.getContext('2d')!, P = 26, d = f.day;
   await paintPlace(x, WIDE, f, l);
   x.fillStyle = '#fff'; x.fillRect(0, WIDE, FRAME.w, FOOT);
   x.textBaseline = 'middle'; x.textAlign = 'left';
-  x.font = font(46, 650); x.fillStyle = INK; x.fillText(longDate(d.date), P, WIDE + 42);
-  x.textAlign = 'right'; x.font = font(28, 600); x.fillText(clearWords(d), WIDE - P, WIDE + 30);
-  x.font = font(22); x.fillStyle = SOFT; x.fillText(QUALITIES[d.quality], WIDE - P, WIDE + 62);
+  x.font = font(46, 650); x.fillStyle = INK; x.fillText(longDate(f.date), P, WIDE + 42);
+  x.textAlign = 'right'; x.font = font(28, 600); x.fillText(d ? clearWords(d) : l.layer, WIDE - P, WIDE + 30);
+  x.font = font(22); x.fillStyle = SOFT; if (d) x.fillText(QUALITIES[d.quality], WIDE - P, WIDE + 62);
   x.textAlign = 'left'; x.font = font(27, 600); x.fillStyle = INK; x.fillText(short(x, l.name, WIDE - 2 * P), P, WIDE + 98);
   x.font = font(20); x.fillStyle = SOFT;
-  const what = l.view === 'fire' ? 'Fire view: orange can be active fire, purple or dark brown burned land.' : 'Photo in natural colours.';
-  const words = what + (l.marks && f.day.fires ? ' Red ring: possible active fire. Yellow: possibly burned since the last clear date.' : '');
-  x.font = font(Math.min(20, (20 * (WIDE - 2 * P)) / x.measureText(words).width)); x.fillText(words, P, WIDE + 130);
+  const words = `${l.layer}: ${l.help}` + (l.marks && d?.fires ? ' Red ring: possible active fire. Yellow: possibly burned since the last clear date.' : '');
+  x.font = font(Math.max(15, Math.min(20, (20 * (WIDE - 2 * P)) / x.measureText(words).width))); x.fillText(short(x, words, WIDE - 2 * P), P, WIDE + 130);
   x.font = font(20);
-  x.fillText(`Contains modified Copernicus Sentinel data ${d.date.slice(0, 4)}. Made with GeoMata.`, P, WIDE + 158);
+  x.fillText(`Contains modified Copernicus Sentinel data ${f.date.slice(0, 4)}${l.view === 'radar' ? ', from Microsoft Planetary Computer' : ''}. Made with GeoMata.`, P, WIDE + 158);
 }
 
 export interface Film { blob: Blob; ending: 'mp4' | 'gif' }
@@ -72,7 +72,7 @@ export interface Film { blob: Blob; ending: 'mp4' | 'gif' }
 const RATE = 10;
 
 /** H.264 in MP4, which phones and WhatsApp open. GIF where the browser cannot make that, or when asked for. */
-export async function film(frames: Frame[], look: Look, seconds: number, gif: boolean, told: (done: number) => void, stopped: () => boolean): Promise<Film | null> {
+export async function film(frames: Shot[], look: Look, seconds: number, gif: boolean, told: (done: number) => void, stopped: () => boolean): Promise<Film | null> {
   await document.fonts.ready;
   const c = document.createElement('canvas');
   if (!gif && 'VideoEncoder' in window) {

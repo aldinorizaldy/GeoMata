@@ -78,7 +78,29 @@ export async function readRadar(grid: Grid, days: string[], today: string, onMap
   return Promise.all(found.map(async (p) => (p ? { ...p, stored: await echoOn(grid, p.day, p.track) } : null)));
 }
 
-async function echoOn(grid: Grid, day: string, track: number): Promise<Uint16Array> {
+/** One radar image for each day, all from the path that flew here most, so that nothing changes but the ground. The same image is not given twice. */
+export async function radarSeries(grid: Grid, days: string[], today: string): Promise<{ day: string; track: number }[]> {
+  if (!days.length) return [];
+  const [lon, lat] = toLonLat(grid.zone, grid.south, grid.x0 + (grid.w * grid.res) / 2, grid.y1 - (grid.h * grid.res) / 2), all = [...days].sort();
+  // The catalogue tells at most 250 images at once, so a long period is asked in parts.
+  const parts: Promise<Seen[]>[] = [], end = spanAround(all[all.length - 1], NEAR_DAYS, today)[1];
+  for (let from = spanAround(all[0], NEAR_DAYS, today)[0]; from <= end;) {
+    const to = new Date(Date.parse(from) + 120 * 86_400_000).toISOString().slice(0, 10);
+    parts.push(passesAt(lon, lat, from, to < end ? to : end));
+    from = new Date(Date.parse(to) + 86_400_000).toISOString().slice(0, 10);
+  }
+  return seriesOf((await Promise.all(parts)).flat(), all);
+}
+export function seriesOf(seen: Seen[], days: string[]): { day: string; track: number }[] {
+  const count = new Map<number, number>();
+  for (const p of seen) count.set(p.track, (count.get(p.track) ?? 0) + (p.wide ? 1 : 0.5));
+  const track = [...count].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0], mine = seen.filter((p) => p.track === track), out = new Map<string, { day: string; track: number }>();
+  const away = (p: Seen, d: string) => Math.abs(Date.parse(p.day) - Date.parse(d)) / 86_400_000;
+  for (const d of days) { const p = [...mine].sort((a, b) => away(a, d) - away(b, d))[0]; if (p && away(p, d) <= NEAR_DAYS) out.set(p.day, { day: p.day, track: p.track }); }
+  return [...out.values()].sort((a, b) => a.day.localeCompare(b.day));
+}
+
+export async function echoOn(grid: Grid, day: string, track: number): Promise<Uint16Array> {
   const c = corners(grid), xs = c.map(([x]) => xOf(x)), ys = c.map(([, y]) => yOf(y));
   const [all] = await Promise.all([passesIn({ x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) }, day), allow()]);
   const out = new Uint16Array(grid.w * grid.h);
