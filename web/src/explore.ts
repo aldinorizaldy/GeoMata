@@ -40,6 +40,8 @@ interface Place {
   formula?: string; range?: [number, number]; above?: number;
   /** The report box to open with. */
   box?: Aoi;
+  /** Where the line between the dates starts, in pixels from the middle. */
+  line?: number;
   /** Middle latitude of the ready-made pictures. The view itself depends on the height of the screen. */
   picture?: { wide: number; phone: number; /** Their middle longitude on a computer, if not that of the place. */ lon?: number };
   /** What it is an example of, and its small picture. */
@@ -61,7 +63,7 @@ const below = (lat: number, top: number | undefined, height: number) => (top ===
 /** The middle longitude of an example, for a screen this many pixels wide. */
 const across = (x: Example, width: number) => (width <= 760 ? x.lon : Math.max(x.view ?? x.lon, x.left ? x.left.edge + ((width / 2) * 360) / (512 * 2 ** CLOSE) : -180));
 const PLACES: Place[] = EXAMPLES.map((x) => ({
-  name: x.name, theme: x.theme, thumb: x.thumb, lat: below(x.lat, x.top, innerHeight), lon: across(x, innerWidth), zoom: x.zoom ?? CLOSE, date: x.date, compare: x.compare, layer: x.layer, track: x.track,
+  name: x.name, theme: x.theme, thumb: x.thumb, lat: below(x.lat, x.top, innerHeight), lon: across(x, innerWidth), zoom: x.zoom ?? CLOSE, date: x.date, compare: x.compare, layer: x.layer, track: x.track, line: x.line,
   picture: { wide: below(x.lat, x.top, 1080), phone: below(x.lat, x.top, 932), lon: x.left?.still }, still: x.still, stillYear: x.stillYear,
 }));
 /** Near Palangka Raya, during the fires of October 2026. */
@@ -769,10 +771,12 @@ function openPlace(p: Place) {
   begin('Opening');
   hideIntro();
   map.jumpTo({ center: [p.lon, p.lat], zoom: p.zoom });
+  // Some of the earlier date stays in sight, also on a phone.
+  if (p.picture) split = Math.max(0.2, 0.5 + (p.line ?? 0) / innerWidth);
   void openHere(p);
 }
 
-const stillUrl = (name: string) => `./opening/${name}-${phone ? 'phone' : 'wide'}.webp?3`;
+const stillUrl = (name: string) => `./opening/${name}-${phone ? 'phone' : 'wide'}.webp?4`;
 /** Examples have ready-made pictures, taken from this very map, so they start at once. */
 function giveStills(p: Place) {
   if (!p.picture) return;
