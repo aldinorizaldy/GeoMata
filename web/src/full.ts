@@ -4,15 +4,14 @@ import { $, el, note } from './dom';
 import { hectares, longDate, percent } from './format';
 import { figure } from './figure';
 import { boxRes } from './lib/box';
-import { findImages } from './lib/catalogue';
 import type { DayImage } from './lib/days';
-import { corners, isSouth, makeGrid, tileAt, toUtm, withRes, type Aoi, type Grid, type MgrsTile } from './lib/grid';
+import { corners, isSouth, tileAt, toUtm, withRes, type Aoi, type Grid, type MgrsTile } from './lib/grid';
 import { mapsOf, namesOf, PARTS, STILL, type Part } from './lib/parts';
-import { SMALL_PLOT, type Shown } from './lib/plots';
-import { FAR, imagesFor, listScenes, lookAt, resolveTile, sceneMeta, shareOf, spanAround, type Look, type Wanted } from './lib/scenes';
+import { SMALL_PLOT } from './lib/plots';
+import { sceneMeta, shareOf, type Look } from './lib/scenes';
 import { boundsOf, type Shape } from './lib/shape';
 import { lossIn, readLoss } from './lib/treeloss';
-import { today, type LayerId } from './link';
+import type { LayerId } from './link';
 import { renderReport } from './report';
 import { Save } from './save';
 import { SeriesPanel } from './series';
@@ -36,7 +35,6 @@ export interface FullHooks {
 export interface Land { aoi: Aoi; shape: Shape | null; hectares: number; /** Null when the visitor can type one in the report. */ name: string | null }
 export interface At { tile: MgrsTile; grid: Grid }
 
-const NO_LAND = 'No satellite images here. Sentinel-2 covers land and coasts, not open ocean.';
 const degrees = (v: number, pos: string, neg: string) => `${Math.abs(v).toFixed(5)}° ${v < 0 ? neg : pos}`;
 /** The check of plots measures at 10 m, so their report does too. */
 export const landRes = (l: Pick<Land, 'aoi' | 'shape'>) => (l.shape ? 10 : boxRes(l.aoi.size));
@@ -172,35 +170,6 @@ export class Full {
 
   fail(text: string, again: () => void) {
     $('image').replaceChildren(el('p', { className: 'warn', textContent: text }), el('button', { type: 'button', textContent: 'Try again', onclick: again }));
-  }
-
-  /** Looks for the images of one or two dates, then reports them. */
-  async find(land: Land, wanted: Wanted[], parts: Part[], found: (looks: Look[]) => void) {
-    const stale = this.start(land, 'Finding the image…', parts), again = () => void this.find(land, wanted, parts, found);
-    try {
-      const first = await resolveTile(land.aoi), lon = +land.aoi.lon.toFixed(2), lat = +land.aoi.lat.toFixed(2);
-      if (stale()) return;
-      if (!first) return this.fail(NO_LAND, again);
-      // The catalogue is asked about a point near the land, never about a boundary.
-      const best = await imagesFor(land.aoi, first, landRes(land), wanted, today(), stale, async (tile, date) => {
-        const images = (await findImages(lon, lat, ...spanAround(date, FAR, today())))?.in(tile);
-        return images?.length ? { images, hazy: async () => null, expect: () => {} } : undefined;
-      });
-      if (stale()) return;
-      if (!best) return this.fail(wanted.some((w) => w.exact) ? 'No image covers this land on that day. Choose another date, or let the site find the clearest one.' : 'No image was found near this date.', again);
-      found(best.looks);
-      await this.show(best.at, best.looks, stale, again);
-    } catch (e) { if (!stale()) { console.error(e); this.fail('The report could not be loaded. Check your connection and try again.', again); } }
-  }
-
-  /** Reports two images that were chosen before, so that the numbers stay those of the check. */
-  async images(land: Land, some: Shown[], parts: Part[]) {
-    const stale = this.start(land, 'Loading the images…', parts), again = () => void this.images(land, some, parts);
-    try {
-      const m = /^S2[A-Z]_(\d{1,2})([A-Z])([A-Z]{2})_/.exec(some[0].id)!, tile = { zone: Number(m[1]), band: m[2], square: m[3] }, grid = makeGrid(land.aoi, tile, landRes(land));
-      const looks = await Promise.all(some.map(async (s) => { const scene = (await listScenes(tile, s.date, s.date)).find((x) => x.id === s.id), look = scene && await lookAt(scene, grid); if (!look) throw new Error('The image is gone.'); return look; }));
-      if (!stale()) await this.show({ tile, grid }, looks, stale, again);
-    } catch (e) { if (!stale()) { console.error(e); this.fail('The report could not be loaded. Check your connection and try again.', again); } }
   }
 
   /** The rest of a report of many dates: change between the first and the last clear one, land cover of these years, and what has no date. */

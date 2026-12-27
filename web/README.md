@@ -119,6 +119,9 @@ The example "Flood 2025" shows Aceh Utara on 16 and 28 November 2025, before and
 - Only the land itself is counted. With a boundary, pixels count when their middle is inside (`maskOn` in `lib/shape.ts`),
   and this holds for the numbers, the trend, the map files and the colours of a fitted map. Pictures show the outline, with
   the surroundings faded.
+- `src/ask.ts` is the page that asks how many dates and which layers. There is one, and it moves to the panel that needs
+  it, so a box, a drawn plot and an uploaded plot always offer the same. It takes the dates that are on the map. A drawn
+  plot, or a file with one plot, opens there directly. The check of many plots stays in the list.
 - `src/area.ts` is the box, 1 to 10 km a side. `src/plots.ts` is the list of plots, and tapping one opens its report.
   `src/data.ts` loads the data and works out the numbers, apart from the pieces on the map, so moving or zooming the map
   never changes a number.

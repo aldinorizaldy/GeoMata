@@ -25,7 +25,7 @@ import { detailOf, readFormula, titleOf, type Formula } from './lib/formula';
 import { coarseRes, Engine, MIN_ZOOM, Satellite } from './satellite';
 import { bindSearch } from './search';
 import { keepSheet, roomBeside } from './room';
-import type { FullHooks } from './full';
+import type { AskHooks } from './ask';
 import type { MapLayer } from './tiles.worker';
 
 interface Place {
@@ -459,10 +459,12 @@ function notice(text = '', button = '', act = () => {}) {
 }
 
 /** What the report needs to know, for a box as for a plot. */
-const reportHooks: FullHooks = {
+const reportHooks: AskHooks = {
   showing: () => { const p = photoDates(); return { radar: radar() ? [now, then].flatMap((s) => (s?.day ? [{ day: s.day, track: s.track }] : [])) : undefined, day: p.now.day, asked: p.now.asked, then: p.then?.day || undefined, layer: radar() ? 'photo' : beneath(), year, own: formula && { formula, ends: range, above } }; },
   above: (v) => { above = v; remember(); },
   link: () => linkNow(),
+  found: (d, clear, hazy) => { if (radar()) { photos = { now: { ...photoDates().now, day: d, clear, hazy }, then: null, with: daysNow() }; drawDate(); return; } const { lon, lat } = middle(); now = { ...now, day: d, clear, hazy }; base.place(d, lon, lat); drawDate(); },
+  compare: () => { if (radar()) void choose('photo').then((ok) => { if (ok && !then?.day && opened !== 'dates') askSecond(); }); else askSecond(); },
   fires: () => (radar() ? [] : [now.day, then?.day].filter((d): d is string => !!d).sort().map((day) => ({ day, open: () => void findFires(day) }))),
   go: (lng, lat) => { map.easeTo({ center: [lng, lat], zoom: Math.max(14, map.getZoom()), padding: roomBeside($($('plots').hidden ? 'area' : 'plots')) }); },
 };
@@ -478,9 +480,7 @@ async function report(at?: Aoi) {
     const { Area: Made } = await import('./area');
     area ??= new Made(map, {
       ...reportHooks,
-      found: (d, clear, hazy) => { if (radar()) { photos = { now: { ...photoDates().now, day: d, clear, hazy }, then: null, with: daysNow() }; drawDate(); return; } const { lon, lat } = middle(); now = { ...now, day: d, clear, hazy }; base.place(d, lon, lat); drawDate(); },
       moved: () => { remember(); if (!area?.aoi) checkSoon(); },
-      compare: () => { if (radar()) void choose('photo').then((ok) => { if (ok && !then?.day && opened !== 'dates') askSecond(); }); else askSecond(); },
     });
   }
   area.open(at);

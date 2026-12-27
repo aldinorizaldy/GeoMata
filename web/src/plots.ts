@@ -4,8 +4,8 @@ import { swatch } from './data';
 import { $, el, note } from './dom';
 import { EXAMPLE_PLOTS } from './exampleplots';
 import { font, scaleBar } from './figure';
-import { Checklist } from './choose';
-import { fullReport, type Full, type FullHooks, type Land } from './full';
+import { askPage, type Ask, type AskHooks } from './ask';
+import type { Land } from './full';
 import { hectares, longDate, percent, shortDate } from './format';
 import { differentSeasons, yearsBefore } from './lib/change';
 import { fileName } from './lib/csv';
@@ -23,7 +23,6 @@ import { forgetPlots, keepPlots, keptPlots } from './plotstore';
 import type { Dates, Pictures, Report, Task } from './plots.worker';
 import { block, lossBlock, table, warn, type Line } from './report';
 import { keepSheet, roomBeside } from './room';
-import { SeriesPanel } from './series';
 
 interface Plot {
   id: number; name: string; shape: Shape | null; hectares: number; problem: string; spot?: Pt; values: Values;
@@ -35,16 +34,12 @@ interface Plot {
   asked?: string;
 }
 
-interface Hooks extends FullHooks {
+interface Hooks extends AskHooks {
   /** Brings a place into view, and with two images opens them side by side. */
   show(b: Bounds, room: ReturnType<typeof roomBeside>, images?: { now: Shown; before?: Shown }): void;
   /** The panel opened, so others have to make room. */
   opening(): void;
 }
-
-/** How many dates one plot is looked at. */
-type Ways = 'one' | 'two' | 'several';
-const WAYS: Record<Ways, string> = { one: 'One date', two: 'Two dates', several: 'Multiple dates' };
 
 /** Set in localStorage only after "Remember on this device", so that the page knows to look. */
 export const REMEMBER = 'geomata-plots';
@@ -69,14 +64,7 @@ export class Plots {
   private worker: Worker | null = null;
   private run = { total: 0, done: 0, bytes: 0, step: '' };
   private remember = false;
-  private ways: Ways = 'two';
-  private series: SeriesPanel;
-  private ticks: Checklist;
-  private go: HTMLButtonElement | null = null;
-  private full: Full;
-  /** What the report on show is about, so that drawing the page again does not start it anew. */
-  private reported = '';
-  private single = { date: today(), exact: false };
+  private ask: Ask;
   private end = $('plots-end');
   private pick = el('input', { type: 'file', multiple: true, accept: '.kml,.kmz,.geojson,.json,.zip,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,application/geo+json,application/zip', className: 'sr', tabIndex: -1, ariaHidden: 'true' });
 
@@ -85,13 +73,7 @@ export class Plots {
     keepSheet(panel);
     this.lines = new PlotMap(map, () => roomBeside(panel));
     this.lines.onCorners = () => this.drawSoFar();
-    const opened = () => this.plots.find((p) => p.id === this.view);
-    this.full = fullReport(hooks);
-    this.ticks = new Checklist({ dates: () => (this.ways === 'two' ? 2 : 1), own: () => hooks.showing().own?.formula ?? null, changed: () => this.ready(), fires: hooks.fires });
-    this.series = new SeriesPanel({
-      aoi: () => { const p = opened(); return p?.shape && measurable(p) ? squareOf(boundsOf(p.shape.flat())) : null; }, shape: () => opened()?.shape ?? null, name: () => opened()?.name ?? '', own: () => hooks.showing().own, fires: hooks.fires, hectares: () => opened()?.hectares ?? 0,
-      go: hooks.go, changed: (s) => { const p = opened(); if (p && s.done) void this.full.several(this.landOf(p), s); else if (this.ways === 'several') this.full.reset(); },
-    });
+    this.ask = askPage(hooks);
     $('plots-close').onclick = () => this.close();
     this.pick.onchange = () => { const f = [...this.pick.files ?? []]; this.pick.value = ''; void this.add(f); };
     panel.append(this.pick);
@@ -102,7 +84,7 @@ export class Plots {
   get any() { return this.plots.length > 0; }
 
   /** The map shows something else. */
-  sync() { if (!$('plots').hidden) this.full.follow(); }
+  sync() { if (!$('plots').hidden && typeof this.view === 'number') this.ask.sync(); }
 
   private landOf = (p: Plot): Land => ({ aoi: squareOf(boundsOf(p.shape!.flat())), shape: p.shape, hectares: p.hectares, get name() { return p.name; } });
 
@@ -124,7 +106,6 @@ export class Plots {
     this.hooks.opening();
     $('plots').hidden = false;
     document.body.classList.add('reporting', 'plotting');
-    this.full.into($('plots-report'), () => { if (this.ways === 'several') this.series.back(); else { this.full.reset(); this.reported = ''; this.render(); } this.body.querySelector('.parts')?.scrollIntoView({ block: 'nearest' }); });
     this.render();
     $('plots-title').focus();
   }
@@ -136,7 +117,7 @@ export class Plots {
     $('plots').hidden = true;
     document.body.classList.remove('reporting', 'plotting');
     if (typeof this.view === 'number') this.view = 'list';
-    this.clearSeries();
+    this.ask.close();
     this.paint();
     $('to-analyse').focus();
   }
@@ -157,7 +138,7 @@ export class Plots {
     if (!files.length) return;
     this.open();
     if (this.view === 'draw') this.endDrawing();
-    this.view = 'list'; this.clearSeries(); this.notes = []; this.naming = null;
+    this.view = 'list'; this.ask.close(); this.notes = []; this.naming = null;
     let added: Plot[] = [];
     for (const f of files) {
       const about = files.length > 1 ? `${cleanName(f.name)}: ` : '';
@@ -177,6 +158,8 @@ export class Plots {
       const wrong = added.filter((p) => p.shape && p.problem).length, spots = added.filter((p) => !p.shape).length;
       this.notes.unshift({ text: `${added.length} plot${added.length === 1 ? '' : 's'} added.${wrong ? ` ${wrong} cannot be measured, see the list.` : ''}${spots ? ` ${spots} need${spots === 1 ? 's' : ''} a boundary.` : ''}` });
       this.plots.push(...added);
+      // One plot without a question goes straight to its report, like a box.
+      if (added.length === 1 && measurable(added[0]) && !this.naming && !this.notes.some((n) => n.bad)) { this.save(); return this.choose(added[0].id); }
       this.lookAt(added);
     }
     this.changed();
@@ -188,7 +171,7 @@ export class Plots {
   examples() {
     this.open();
     if (this.view === 'draw') this.endDrawing();
-    this.view = 'list'; this.clearSeries();
+    this.view = 'list'; this.ask.close();
     const added = EXAMPLE_PLOTS.filter((e) => !this.plots.some((p) => p.name === e.name)).map((e) => this.make({ ...e, hectares: hectaresOf(e.shape), problem: '', values: {} }));
     this.notes = [{ text: 'Example plots: 6 near Siak in Riau, and 2 near Nusantara. They are invented and belong to nobody.' }];
     this.naming = null;
@@ -231,7 +214,9 @@ export class Plots {
     const p = this.make({ name: name || `Plot ${this.plots.length + 1}`, shape: at, hectares: hectaresOf(at), problem: mistakeIn(at), values: {} });
     this.endDrawing();
     this.plots.push(p);
-    this.notes = [{ text: `${p.name} added.` }];
+    this.save();
+    if (measurable(p)) return this.choose(p.id);
+    this.notes = [{ text: `${p.name} added, but it cannot be measured.` }];
     this.changed();
     $('plots-title').focus();
   }
@@ -307,7 +292,7 @@ export class Plots {
 
   private remove(p: Plot) {
     if (!confirm(`Delete "${p.name}"?`)) return;
-    this.view = 'list'; this.clearSeries();
+    this.view = 'list'; this.ask.close();
     this.plots = this.plots.filter((q) => q !== p);
     this.notes = [{ text: `${p.name} was deleted.` }];
     this.changed();
@@ -317,7 +302,7 @@ export class Plots {
   async forget() {
     if (!confirm('Remove all plots, results and saved satellite images from this page and from this device?')) return;
     this.worker?.terminate(); this.worker = null;
-    this.clearSeries();
+    this.ask.close();
     this.plots = []; this.view = 'list'; this.naming = null; this.remember = false;
     localStorage.removeItem(REMEMBER);
     this.clearPrint();
@@ -508,8 +493,9 @@ export class Plots {
     const p = this.plots.find((q) => q.id === id), b = p && this.boundsFor(p);
     if (!p) return;
     if (this.view === 'draw') this.endDrawing();
-    if (this.view !== id) this.clearSeries();
+    this.ask.close();
     this.view = id;
+    if (measurable(p)) this.ask.open({ panel: $('plots'), host: $('plots-report'), land: () => this.landOf(p), changed: () => {} });
     $('plots').scrollTop = 0;
     this.render();
     $('plots').scrollTop = 0;
@@ -518,42 +504,12 @@ export class Plots {
   }
 
   private onePlot(p: Plot): Node[] {
-    const back = button('‹ All plots', () => { this.view = 'list'; this.clearSeries(); this.render(); this.body.querySelector<HTMLElement>(`[data-key="plot-${p.id}"]`)?.focus(); }, 'back');
-    const out: Node[] = [back, el('p', { className: 'facts' }, ...(measurable(p) ? [el('b', { textContent: hectares(p.hectares) }), ' '] : []), ...(this.ways === 'two' || !measurable(p) ? [this.badge(p)] : []))];
-    if (measurable(p)) out.push(el('div', { className: 'three', role: 'group', ariaLabel: 'How many dates' }, ...(Object.keys(WAYS) as Ways[]).map((w) => { const b = button(WAYS[w], () => { if (this.ways !== w) this.clearSeries(); this.ways = w; this.render(); }); b.setAttribute('aria-pressed', String(w === this.ways)); b.dataset.key = `ways-${w}`; return b; })));
-    if (measurable(p) && this.ways === 'several') return [...out, this.series.box];
-    if (measurable(p) && this.ways === 'one') return [...out, this.oneDate(p)];
-    out.push(...this.about(p), el('div', { className: 'quick' }, ...this.numbers(p)));
-    if (p.state === 'failed' || (measurable(p) && p.state === 'new' && !this.worker)) out.push(...(p.state === 'new' ? [note('Finds and compares the clearest images near the two dates of your list, then lets you choose what goes in the report.')] : []), button(p.state === 'failed' ? 'Try again' : 'Check this plot', () => this.check([p]), 'main'));
-    if (p.result) {
-      out.push(note(EVIDENCE));
-      const key = `${p.id} ${p.result.before.id} ${p.result.now.id}`;
-      const { now, before } = p.result;
-      if (this.reported && this.reported !== key) { this.reported = ''; this.full.reset(); }
-      if (!this.reported) out.push(this.asking(() => { this.reported = key; void this.full.images(this.landOf(p), [now, ...(before.id === now.id ? [] : [before])], this.ticks.parts); this.map(p, { now, before }); this.render(); }));
-    } else if (this.reported) { this.reported = ''; this.full.reset(); }
+    const back = button('‹ All plots', () => { this.view = 'list'; this.ask.close(); this.render(); this.body.querySelector<HTMLElement>(`[data-key="plot-${p.id}"]`)?.focus(); }, 'back');
+    const r = p.result, out: Node[] = [back, el('p', { className: 'facts' }, ...(measurable(p) ? [el('b', { textContent: hectares(p.hectares) }), ' '] : []), ...(r || !measurable(p) ? [this.badge(p)] : [])), ...this.about(p)];
+    // The check of the whole list. The report of this plot is made below, on the same page as for a box.
+    if (r) out.push(el('details', { className: 'quick' }, el('summary', { textContent: 'Numbers of the check' }), ...this.numbers(p), note(EVIDENCE)));
     return out;
   }
-
-  /** The list to tick, and the button under it. */
-  private asking(make: () => void) {
-    this.go = button('Make the report', make, 'main');
-    this.ticks.draw(); this.ready();
-    return el('section', { className: 'checker' }, this.ticks.box, this.go);
-  }
-  private ready() { if (this.go) this.go.disabled = !this.ticks.parts.length || !isDay(this.single.date); }
-
-  /** The date of a report about one date. */
-  private oneDate(p: Plot): Node {
-    const v = this.single, input = el('input', { type: 'date', value: v.date, min: FIRST_DAY, max: today() }), only = el('input', { type: 'checkbox', checked: v.exact, onchange: () => { v.exact = only.checked; } });
-    const ask = this.asking(() => void this.full.find(this.landOf(p), [{ date: v.date, exact: v.exact }], this.ticks.parts, ([l]) => this.map(p, { now: { date: l.scene.date, id: l.scene.id, platform: l.scene.platform, hazy: l.hazy, sure: l.sure } })));
-    input.oninput = () => { v.date = input.value; this.ready(); };
-    ask.prepend(el('label', { className: 'field' }, 'Date', input), el('label', { className: 'choice' }, only, el('span', { textContent: 'Only this exact day' })), note('Without the tick, the clearest image near the date is used.'));
-    return ask;
-  }
-
-  /** Shows the plot on the map with the images of its report. */
-  private map(p: Plot, images: { now: Shown; before?: Shown }) { const b = this.boundsFor(p); if (b) this.hooks.show(b, roomBeside($('plots')), images); }
 
   private owning(p: Plot): Node[] {
     const name = el('input', { id: 'plot-name', type: 'text', maxLength: 80, value: p.name, enterKeyHint: 'done' });
@@ -562,8 +518,6 @@ export class Plots {
     name.onkeydown = (e) => { if (e.key === 'Enter') name.blur(); };
     return [el('label', { className: 'field', htmlFor: 'plot-name' }, 'Name', name), el('div', { className: 'buttons' }, button('Delete this plot', () => this.remove(p)))];
   }
-  /** Only one plot at a time holds many dates. */
-  private clearSeries() { this.series.reset(); this.full.reset(); this.reported = ''; }
 
   /** The reason for the result, and what to be careful about. */
   private about(p: Plot): Node[] {

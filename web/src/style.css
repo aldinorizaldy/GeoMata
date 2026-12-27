@@ -410,6 +410,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 #area-ways button, .three[aria-label="How many dates"] button { padding: 0 2px; font-size: 14px; white-space: nowrap; }
 .three button[aria-pressed='true'] { border-color: var(--accent); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 #area-ways { margin-top: 14px; }
+#ask[hidden] { display: none; }
 #area-two { margin-top: 10px; }
 #area-series { margin-top: 12px; }
 .series, #fires-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
@@ -429,7 +430,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 #report-series:not(:has(.series > *)) { display: none; }
 #save-more { margin-top: 8px; }
 .series section > .note { margin-top: 8px; }
-.quick { display: grid; gap: 12px; }
+.quick > :not(summary) { margin-top: 12px; }
 /* The numbers of the check make way for the full report, which holds them all. */
 .full-ready .quick { display: none; }
 #image .checker { margin-bottom: 16px; }
