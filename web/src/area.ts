@@ -1,11 +1,12 @@
 /** "Report this area": a box to move and resize, and the numbers, trend and downloads for it alone. */
 import type { Map as GlMap } from 'maplibre-gl';
+import { Checklist } from './choose';
 import { $, el } from './dom';
 import { longDate } from './format';
 import { fullReport, landRes, type Full, type FullHooks, type Land, type Showing } from './full';
 import { boxGrid, edges, fitSize, placeAt, pullCorner } from './lib/box';
 import { corners, makeGrid, type Aoi } from './lib/grid';
-import { megabytesForReport, megabytesPerDate } from './lib/series';
+import { megabytesForExtras, megabytesForReport, megabytesPerDate } from './lib/series';
 import { findClear, imagesFor, resolveTile, type Look } from './lib/scenes';
 import { today } from './link';
 import { keepSheet, roomBeside } from './room';
@@ -23,6 +24,9 @@ interface Hooks extends FullHooks {
 type Ways = 'one' | 'two' | 'several';
 const WAYS: Record<Ways, string> = { one: 'One date', two: 'Two dates', several: 'Several dates' };
 
+/** Two dates are on the map, of photos or of radar. */
+const pairOn = (s: Showing) => !!s.then || s.radar?.length === 2;
+
 const km = (m: number) => `${m / 1000} × ${m / 1000} km`;
 
 export class Area {
@@ -33,6 +37,7 @@ export class Area {
   /** How many dates the report is about. */
   private ways: Ways = 'one';
   private series: SeriesPanel;
+  private list: Checklist;
   private svg = document.querySelector<SVGSVGElement>('#box svg')!;
 
   constructor(private map: GlMap, private hooks: Hooks) {
@@ -41,6 +46,8 @@ export class Area {
       aoi: () => this.aoi, shape: () => null, name: () => this.full.name, formula: () => hooks.showing().own?.formula ?? null, hectares: () => (this.aoi ? this.aoi.size ** 2 / 10_000 : 0),
       go: hooks.go, changed: (p) => { if (p.done) void this.full.several(this.land(), p); else this.full.reset(); this.showWays(); },
     });
+    this.list = new Checklist({ dates: () => (this.ways === 'two' && pairOn(hooks.showing()) ? 2 : 1), own: () => hooks.showing().own?.formula ?? null, changed: () => this.showWays() });
+    $('area-parts').append(this.list.box);
     $('area-series').append(this.series.box);
     $('area-ways').append(...(Object.keys(WAYS) as Ways[]).map((w) => { const b = el('button', { type: 'button', textContent: WAYS[w], onclick: () => this.choose(w) }); b.dataset.way = w; return b; }));
     map.on('move', () => this.draw());
@@ -61,7 +68,7 @@ export class Area {
     $('area').hidden = $('box').hidden = false;
     document.body.classList.add('reporting');
     $<HTMLInputElement>('name').value = '';
-    this.full.into($('area'));
+    this.full.into($('area'), () => { if (this.ways === 'several') this.series.back(); else this.reset(); $('area').scrollTop = 0; });
     if (aoi) this.aoi = aoi;
     else {
       const p = roomBeside($('area')), { clientWidth: w, clientHeight: h } = this.map.getContainer();
@@ -69,7 +76,7 @@ export class Area {
       const across = (40_075_016 * Math.cos((mid.lat * Math.PI) / 180)) / (512 * 2 ** this.map.getZoom()) * Math.min(w - p.left - p.right, h - p.top - p.bottom);
       this.aoi = placeAt({ lon: 0, lat: 0, size: Math.max(1000, Math.floor(fitSize(across * 0.7) / 500) * 500) }, mid.lng, mid.lat);
     }
-    this.compared = !!this.hooks.showing().then;
+    this.compared = pairOn(this.hooks.showing());
     this.ways = this.compared ? 'two' : 'one';
     this.reset();
     this.fit();
@@ -88,7 +95,7 @@ export class Area {
   private choose(w: Ways) {
     this.ways = w;
     this.reset();
-    if (w === 'two' && !this.hooks.showing().then) this.hooks.compare();
+    if (w === 'two' && !pairOn(this.hooks.showing())) this.hooks.compare();
     this.fit();
   }
 
@@ -98,27 +105,33 @@ export class Area {
     $('area-ways').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.way === this.ways)));
     $('area-series').hidden = !several;
     $('area-help').hidden = this.full.made;
-    $('area-make').hidden = several || this.made;
-    $<HTMLButtonElement>('area-make').disabled = this.ways === 'two' && !s.then;
-    $('area-two').hidden = several || this.made || (this.ways === 'one' && !s.day);
-    const on = s.radar ? '. Reports use photos, not radar.' : ', as on the map.';
-    $('area-two').textContent = this.ways === 'one' ? s.day ? `The image of ${longDate(s.day)}${on}` : `The clearest image near ${longDate(s.asked || today())}${s.radar ? on : '.'}` : s.then ? `${longDate(s.day < s.then ? s.day : s.then)} and ${longDate(s.day < s.then ? s.then : s.day)}${on}` : 'Choose the second date under the date button.';
-    if (this.aoi && !several && (this.ways === 'one' || s.then)) { const g = boxGrid(this.aoi), n = this.ways === 'one' ? 1 : 2; $('area-two').append(` About ${mb(megabytesForReport(g, n) + n * megabytesPerDate(g, { plants: false, fire: true }))} MB of data.`); }
+    $('area-make').hidden = $('area-parts').hidden = several || this.made;
+    this.list.draw();
+    const { parts } = this.list;
+    $<HTMLButtonElement>('area-make').disabled = !parts.length || (this.ways === 'two' && !pairOn(s));
+    $('area-two').hidden = several || this.made || (this.ways === 'one' && !s.day && !s.radar);
+    const on = s.radar ? `. Radar, if ticked, is of ${this.radarOf(s).map((r) => r.day).sort().map(longDate).join(' and ')}, as on the map.` : ', as on the map.';
+    $('area-two').textContent = this.ways === 'one' ? s.day ? `The image of ${longDate(s.day)}${on}` : `The clearest image near ${longDate(s.asked || today())}${s.radar ? on : '.'}` : s.then ? `${longDate(s.day < s.then ? s.day : s.then)} and ${longDate(s.day < s.then ? s.then : s.day)}${on}` : s.radar?.length === 2 ? `The clearest images near ${this.radarOf(s).map((r) => r.day).sort().map(longDate).join(' and ')}${on}` : 'Choose the second date under the date button.';
+    if (this.aoi && !several && (this.ways === 'one' || pairOn(s))) { const g = boxGrid(this.aoi), n = this.ways === 'one' ? 1 : 2; $('area-two').append(` About ${mb(megabytesForReport(g, n) + n * megabytesPerDate(g, { plants: false, fire: true }) * Number(parts.includes('fire')) + megabytesForExtras(parts, n))} MB of data.`); }
   }
 
   /** The date, comparison or map changed. Numbers of another date must not stay on show. */
   sync() {
     if (!this.aoi) return;
     const s = this.hooks.showing();
-    if (s.then && !this.compared && this.ways === 'one') this.ways = 'two';
-    if (!s.then && this.compared && this.ways === 'two') this.ways = 'one';
-    this.compared = !!s.then;
+    const pair = pairOn(s);
+    if (pair && !this.compared && this.ways === 'one') this.ways = 'two';
+    if (!pair && this.compared && this.ways === 'two') this.ways = 'one';
+    this.compared = pair;
     if (this.made && this.key !== this.keyOf(s)) this.reset(); else this.showWays();
     this.full.follow();
   }
 
+  /** One radar image for a report of one date, both for two. */
+  private radarOf = (s: Showing) => (s.radar ?? []).slice(0, this.ways === 'two' ? 2 : 1);
+
   private compared = false;
-  private keyOf = (s: Showing) => `${s.day} ${(this.ways === 'two' && s.then) || ''}`;
+  private keyOf = (s: Showing) => `${s.day} ${(this.ways === 'two' && s.then) || ''}${this.radarOf(s).map((r) => ` ${r.day}`).join('')}`;
 
   /** Stops the report and clears its numbers. The box stays. */
   private reset() {
@@ -192,11 +205,11 @@ export class Area {
   /** Finds the images on show over the box, and reports them. */
   async make() {
     const { aoi, full } = this;
-    if (!aoi) return;
+    if (!aoi || !this.list.parts.length) return;
     this.reset();
     const s = this.hooks.showing(), asked = { ...s, then: this.ways === 'two' ? s.then : undefined }, res = landRes(this.land()), again = () => void this.make();
     this.key = this.keyOf(s);
-    const stale = full.start(this.land(), asked.day ? 'Loading the image…' : 'Finding a clear image…');
+    const stale = full.start(this.land(), asked.day ? 'Loading the image…' : 'Finding a clear image…', this.list.parts, this.radarOf(s));
     this.showWays();
     this.hooks.moved();
     // The panel is taller now, so the box may need another place on the screen.
@@ -206,7 +219,14 @@ export class Area {
       if (stale()) return;
       if (!first) return full.fail('No satellite images here. Sentinel-2 covers land and coasts, not open ocean.', again);
       let at = { tile: first, grid: makeGrid(aoi, first, res) }, looks: Look[];
-      if (asked.day) {
+      if (this.ways === 'two' && !asked.then && s.radar) {
+        // Only radar dates are known, so the clearest photo near each of them is taken.
+        const best = await imagesFor(aoi, first, res, s.radar.map((r) => ({ date: r.day, exact: false })), today(), stale);
+        if (stale()) return;
+        if (!best) return full.fail('No clear photo was found near these dates. Try another date.', again);
+        at = best.at;
+        looks = best.looks.filter((l, i, all) => all.findIndex((x) => x.scene.id === l.scene.id) === i);
+      } else if (asked.day) {
         const days = [asked.day, ...(asked.then ? [asked.then] : [])], best = await imagesFor(aoi, first, res, days.map((date) => ({ date, exact: true })));
         if (stale()) return;
         if (!best) return full.fail(`No single image covers this box on ${days.map(longDate).join(' and ')}. Move the box, or choose another date.`, again);
@@ -215,7 +235,7 @@ export class Area {
         const l = await findClear(at.tile, at.grid, asked.asked, today(), stale);
         if (stale()) return;
         if (!l || l.clear < 0.05) return full.fail(`No clear image within six months of ${longDate(asked.asked)}. Try another date.`, again);
-        this.key = `${l.scene.date} `;
+        this.key = this.keyOf({ ...s, day: l.scene.date });
         looks = [l];
         this.hooks.found(l.scene.date, l.clear, l.hazy);
       }

@@ -16,19 +16,26 @@ const FIRST = '2017-01-01';
 
 export class TrendPanel {
   points: TrendPoint[] = [];
+  /** True while images are being read. */
+  busy = false;
   private key = '';
   private run = 0;
   private end = '';
 
-  constructor(private place: () => { tile: MgrsTile; grid: Grid; shape: Shape | null } | null) {
+  constructor(private place: () => { tile: MgrsTile; grid: Grid; shape: Shape | null } | null, private changed: () => void) {
     $('spans').append(...SPANS.map((s, i) => el('button', { type: 'button', textContent: s.name, onclick: () => void this.load(i) })));
   }
+
+  /** Reads the last year, unless this place already has a chart. */
+  begin() { if (!this.points.length && !this.busy) void this.load(0); }
+  /** The report went away. What was read stays for the same place, but a chart that was cut off starts again. */
+  stop() { if (this.busy) { this.key = ''; this.run++; this.points = []; this.busy = false; } }
 
   /** Clears the chart when the place or date changed. Another image of the same place keeps it. */
   reset(place: string, end: string) {
     const key = `${place} ${end}`;
     if (key === this.key) return;
-    this.key = key; this.end = end; this.run++; this.points = [];
+    this.key = key; this.end = end; this.run++; this.points = []; this.busy = false;
     this.mark(-1);
     $('trend-chart').replaceChildren(note('Reads many images. Five years can take a minute and about 40 MB of data.'));
   }
@@ -42,6 +49,8 @@ export class TrendPanel {
     if (!where) return;
     this.mark(i);
     this.points = [];
+    this.busy = true;
+    this.changed();
     const spans = periods(this.end, months, step).filter(([from]) => from >= FIRST);
     const [from, to] = [spans[0][0], spans[spans.length - 1][1]];
     const draw = (...below: Node[]) => box.replaceChildren(trendChart(this.points, from, to), ...below);
@@ -67,6 +76,6 @@ export class TrendPanel {
       console.error(e);
       this.mark(-1);
       box.replaceChildren(note('The images could not be read. Check your connection and try again.'));
-    }
+    } finally { if (!stale()) { this.busy = false; this.changed(); } }
   }
 }

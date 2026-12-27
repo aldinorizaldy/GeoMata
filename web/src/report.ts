@@ -1,9 +1,10 @@
 /** The site numbers, in hectares first. */
-import { $, el, note } from './dom';
+import { el, note } from './dom';
 import { hectares, longDate, percent, shortDate } from './format';
 import type { Row } from './lib/csv';
 import { CLEAR_CHANGE, differentSeasons } from './lib/change';
 import { stats } from './lib/indices';
+import type { Part } from './lib/parts';
 import { detailOf, titleOf } from './lib/formula';
 import { CLASSES } from './lib/landcover';
 import { SNOW } from './lib/scenes';
@@ -44,11 +45,11 @@ function ground(l: SiteData, s: Shot) {
 }
 
 /** One date with hectares and shares, or both dates next to each other. */
-function surface(l: SiteData): Node | null {
+function surface(l: SiteData, plants: boolean, wet: boolean): Node | null {
   if (!l.now) return null;
   const shots = l.comparing ? l.pair() : [l.now];
-  if (!shots) return block('Surface', note('Measuring…'));
-  const two = shots.length > 1, title = two ? 'Surface on both dates' : `Surface on ${longDate(shots[0].photo.scene.date)}`, all = shots.map((s) => ground(l, s)), bad = all.find((g) => typeof g === 'string');
+  if (!shots) return block('Vegetation and water', note('Measuring…'));
+  const two = shots.length > 1, title = `${plants && wet ? 'Vegetation and water' : plants ? 'Vegetation' : 'Water'} on ${two ? 'both dates' : longDate(shots[0].photo.scene.date)}`, all = shots.map((s) => ground(l, s)), bad = all.find((g) => typeof g === 'string');
   if (typeof bad === 'string') return block(title, note(bad));
   if (all.some((g) => !g)) return block(title, note('Measuring…'));
   const days = all.filter((g) => !!g && typeof g !== 'string');
@@ -56,22 +57,22 @@ function surface(l: SiteData): Node | null {
   for (const g of days) {
     const add = keep('Surface', g.date);
     if (g.any) {
-      add('Green vegetation (NDVI over 0.4)', g.green.ha, 'ha', g.green.share);
-      add('Open water', g.wet.ha, 'ha', g.wet.share);
+      if (plants) add('Green vegetation (NDVI over 0.4)', g.green.ha, 'ha', g.green.share);
+      if (wet) add('Open water', g.wet.ha, 'ha', g.wet.share);
       add('Snow', g.snow.ha, 'ha', g.snow.share);
-      if (g.land) add('Average NDVI on land', g.land.mean);
+      if (plants && g.land) add('Average NDVI on land', g.land.mean);
     }
     add('Hidden by cloud, smoke, shadow or missing data', g.hidden, 'ha');
   }
   const line = (name: string, of: (g: (typeof days)[number]) => Area): Line => [name, ...(two ? days.map((g) => (g.any ? `${hectares(of(g).ha)}, ${percent(of(g).share)}` : 'hidden')) : both(of(days[0])))];
-  const snowy = days.some((g) => g.snow.share > 0.005), land = days.some((g) => g.land), covered = days.filter((g) => g.hidden >= 0.5);
+  const snowy = days.some((g) => g.snow.share > 0.005), land = plants && days.some((g) => g.land), covered = days.filter((g) => g.hidden >= 0.5);
   return block(title,
     table([
-      line('Green vegetation (NDVI over 0.4)', (g) => g.green), line('Open water', (g) => g.wet), ...(snowy ? [line('Snow', (g) => g.snow)] : []),
+      ...(plants ? [line('Green vegetation (NDVI over 0.4)', (g) => g.green)] : []), ...(wet ? [line('Open water', (g) => g.wet)] : []), ...(snowy ? [line('Snow', (g) => g.snow)] : []),
       ...(land ? [['Average NDVI on land', ...(two ? [] : ['']), ...days.map((g) => g.land?.mean.toFixed(2) ?? 'hidden')] as Line] : []),
     ], two ? ['', ...days.map((g) => shortDate(g.date))] : undefined),
     ...(covered.length ? [note(`Cloud, smoke, shadow or missing data hides ${covered.map((g) => `${hectares(g.hidden)}${two ? ` on ${longDate(g.date)}` : ''}`).join(' and ')}. It is not counted.`)] : []),
-    ...(snowy ? [note('Snow covers plants, so there may be more vegetation than shown.')] : []));
+    ...(snowy && plants ? [note('Snow covers plants, so there may be more vegetation than shown.')] : []));
 }
 
 export const warn = (text: string) => el('p', { className: 'warn', textContent: text });
@@ -109,7 +110,7 @@ const plain = (v: number) => (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString
 
 /** The numbers of a custom map, for each date on show. */
 function custom(l: SiteData): Node | null {
-  if (l.id !== 'custom' || !l.own || !l.now) return null;
+  if (!l.own || !l.now) return null;
   const { formula } = l.own, { name, short } = titleOf(formula), shots = l.pair() ?? [l.now], code = el('p', { className: 'note' }, el('code', { textContent: formula.text }));
   if (shots.some((s) => l.ownFailed(s))) return block(name, code, note('This map could not be loaded for the box. Check your connection, then close the report and make it again.'));
   const values = shots.map((s) => { const v = l.custom(s); return v && l.only(v); });
@@ -188,7 +189,16 @@ function treeLoss(loss: number[] | null | undefined) {
   return lossBlock(loss);
 }
 
-export function renderReport(l: SiteData, loss: number[] | null | undefined) {
+/** The numbers of the chosen parts. Vegetation and water share one table. */
+export function renderReport(l: SiteData, loss: number[] | null | undefined, parts: Part[]): Map<Part, HTMLElement> {
   rows = [];
-  $('report').replaceChildren(...(l.grid ? [custom(l), change(l), surface(l), treeLoss(loss), cover(l), terrain(l)].filter((n): n is Node => !!n) : []));
+  const out = new Map<Part, HTMLElement>(), has = (p: Part) => parts.includes(p), add = (p: Part, n: Node | null) => { if (n) out.set(p, n as HTMLElement); };
+  if (!l.grid) return out;
+  if (has('change')) add('change', change(l));
+  if (has('ndvi') || has('ndwi')) add(has('ndwi') ? 'ndwi' : 'ndvi', surface(l, has('ndvi'), has('ndwi')));
+  if (has('custom')) add('custom', custom(l));
+  if (has('cover')) add('cover', cover(l));
+  if (has('ground')) add('ground', terrain(l));
+  if (has('loss')) add('loss', treeLoss(loss));
+  return out;
 }

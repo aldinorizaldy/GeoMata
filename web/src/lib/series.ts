@@ -57,6 +57,9 @@ export const megabytesPerDate = (g: Grid, w: Wants) => {
   return 0.25 + blocksOf(g) * (photo + 0.35 + 0.35 + (w.plants ? 0.75 : 0) + (w.fire ? 1.05 : 0));
 };
 
+/** Megabytes for what is only read when it is ticked: a year of images for the chart, and radar. */
+export const megabytesForExtras = (parts: string[], dates: number) => (parts.includes('trend') ? 12 * 1.4 : 0) + (parts.includes('radar') ? 2 * Math.min(dates, 2) : 0);
+
 /** Megabytes for the full report of some dates, from real ones. The ground data comes once. */
 export const megabytesForReport = (g: Grid, dates: number) => 3 + dates * (blocksOf(g) * (g.res <= 10 ? 5.6 : 1.8) + 0.5);
 

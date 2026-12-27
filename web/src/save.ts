@@ -9,7 +9,8 @@ import type { SiteData } from './data';
 import { MapFiles } from './mapfiles';
 import { rows, warn } from './report';
 import type { Aoi } from './lib/grid';
-import { today } from './link';
+import { mapsOf, type Part } from './lib/parts';
+import { today, type LayerId } from './link';
 import type { Land } from './full';
 import type { SeriesPanel } from './series';
 import type { TrendPanel } from './trend-panel';
@@ -19,10 +20,13 @@ const CREDITS = 'Contains modified Copernicus Sentinel data, processed by ESA, h
 const coords = (v: Aoi) => `${Math.abs(v.lat).toFixed(5)}° ${v.lat < 0 ? 'S' : 'N'}, ${Math.abs(v.lon).toFixed(5)}° ${v.lon < 0 ? 'W' : 'E'}`;
 const sizeOf = ({ aoi: v, shape, hectares: ha }: Land) => (shape ? hectares(ha) : `${v.size / 1000} × ${v.size / 1000} km, ${ha.toLocaleString('en')} ha`);
 
+const RADAR = 'Radar: Copernicus Sentinel-1 RTC from Microsoft Planetary Computer, CC BY 4.0.';
+
 /** What the page around it knows. */
-interface Around { /** The land the files describe. Null while there is no report. */ land(): Land | null; /** Brings the numbers in line with the map now on show. */ fresh(): void; name(): string; link(): string; /** True once every number is final. */ ready(): boolean; series(): SeriesPanel }
+interface Around { /** The land the files describe. Null while there is no report. */ land(): Land | null; /** Brings the numbers in line with the map now on show. */ fresh(): void; name(): string; link(): string; /** True once every number is final. */ ready(): boolean; series(): SeriesPanel; /** What was ticked. */ parts(): Part[] }
 
 export class Save {
+  private get credits() { return this.around.parts().includes('radar') ? `${CREDITS} ${RADAR}` : CREDITS; }
   private built = false;
   private files: MapFiles;
 
@@ -97,14 +101,15 @@ export class Save {
       { section: 'Site', item: 'Centre longitude', value: v.lon, unit: 'degrees' },
       { section: 'Site', item: 'Area', value: land.hectares, unit: 'ha' },
       ...[now, then].filter((s) => !!s).map((s): Row => ({ section: 'Site', item: 'Satellite image', date: s.photo.scene.date, value: s.photo.scene.id })),
+      ...(this.around.parts().includes('radar') ? this.layers.echoes ?? [] : []).map((e): Row => ({ section: 'Site', item: 'Radar image', date: e.day, value: `Sentinel-1, path ${e.track}` })),
       ...[now, then].filter((s) => s?.photo.hazy).map((s): Row => ({ section: 'Site', item: 'Warning', date: s!.photo.scene.date, value: 'Hazy image, vegetation numbers are not reliable' })),
     ];
-    const over = this.trend.points.flatMap((p): Row[] => [
+    const over = (this.around.parts().includes('trend') ? this.trend.points : []).flatMap((p): Row[] => [
       { section: 'Vegetation over time', item: 'Average NDVI on land', date: p.date, value: p.mean },
       { section: 'Vegetation over time', item: 'NDVI, 10th percentile', date: p.date, value: p.p10 },
       { section: 'Vegetation over time', item: 'NDVI, 90th percentile', date: p.date, value: p.p90 },
     ]);
-    const end: Row[] = [{ section: 'About', item: 'Link', value: this.around.link() }, { section: 'About', item: 'Sources', value: CREDITS }, { section: 'About', item: 'Note', value: CAUTION }];
+    const end: Row[] = [{ section: 'About', item: 'Link', value: this.around.link() }, { section: 'About', item: 'Sources', value: this.credits }, { section: 'About', item: 'Note', value: CAUTION }];
     this.download(new Blob([toCsv([...about, ...rows, ...this.around.series().rows(), ...over, ...end])], { type: 'text/csv;charset=utf-8' }), `${fileName(this.name, this.day)}.csv`);
   }
 
@@ -126,32 +131,36 @@ export class Save {
     if (!land || !this.around.ready()) return images;
     const v = land.aoi, series = this.around.series(), paper = series.paper(), days = [this.layers.now, this.layers.then].filter((s) => !!s).map((s) => s.photo.scene.date).sort();
     for (const m of more) images.push(...m.querySelectorAll('img'));
-    const id = this.layers.id;
-    const pictures = [...new Set(['photo' as const, id])].flatMap((k) => {
-      const wide = (this.layers.shown(k)?.pics.length ?? 1) > 1, c = figure(this.layers, k, wide ? 1 : 1.6);
+    const parts = this.around.parts(), missing: string[] = [];
+    const section = (p: Part) => { const n = $('report').querySelector(`section[data-part="${p}"]`)?.cloneNode(true) as HTMLElement | undefined; return n ? [n] : []; };
+    const picture = (k: LayerId) => {
+      const wide = (this.layers.shown(k)?.pics.length ?? 1) > 1, c = figure(this.layers, k, wide ? 1 : 1.6), why = this.layers.missing(k);
+      if (why) missing.push(why);
       if (!c) return [];
       const img = el('img', { src: c.toDataURL('image/jpeg', 0.92), alt: '' });
       images.push(img);
-      return [el<'figure' | 'section'>('figure', { className: wide ? 'wide' : '' }, el('figcaption', { textContent: this.layers.nameOf(k) }), img)];
-    });
-    const sections = [...$('report').children].map((n) => n.cloneNode(true) as HTMLElement);
+      return [el<'figure'>('figure', { className: wide ? 'wide' : '' }, el('figcaption', { textContent: this.layers.nameOf(k) }), img)];
+    };
+    // These have one map each, and their numbers go next to it.
+    const beside = (['change', 'custom', 'cover'] as Part[]).filter((p) => parts.includes(p) && !(p === 'custom' && this.layers.comparing));
+    const pictures = mapsOf(parts.filter((p) => !beside.includes(p))).flatMap(picture);
+    const duos = beside.map((p) => el('div', { className: 'figures duo' }, ...mapsOf([p]).flatMap(picture), ...section(p)));
+    const sections = parts.filter((p) => !beside.includes(p)).flatMap(section);
     sections.push(...paper.numbers);
-    if (this.trend.points.length) {
+    if (parts.includes('trend')) {
       const chart = $('trend-chart').cloneNode(true) as HTMLElement;
       chart.removeAttribute('id');
       chart.querySelectorAll('.tip, .cross, .dot:not(.small), details').forEach((n) => n.remove());
       sections.push(el('section', {}, el('h2', { textContent: 'Vegetation over time' }), chart));
     }
-    // The change numbers fill the space next to a single map.
-    if (this.layers.pair() && pictures.length > 1 && !pictures[1].className) pictures.push(sections.shift()!);
-    const warnings = [...[...$('image').querySelectorAll('.warn')].map((n) => n.cloneNode(true)), ...paper.warnings.map(warn)];
+    const warnings = [...[...$('image').querySelectorAll('.warn')].map((n) => n.cloneNode(true)), ...[...missing, ...paper.warnings].map(warn)];
     box.append(
       el('header', {}, el('h1', { textContent: this.name || 'Site report' }), el('p', { textContent: `${coords(v)} · ${sizeOf(land)} · ${days.length > 1 ? 'Images' : 'Image'} of ${days.map(longDate).join(' and ')}` })),
       ...warnings,
-      el('div', { className: 'figures' }, ...pictures),
+      ...(pictures.length ? [el('div', { className: 'figures' }, ...pictures)] : []), ...duos,
       el('div', { className: 'numbers' }, ...sections),
       ...more, ...paper.tables,
-      el('div', { className: 'credits' }, note(CAUTION), note(CREDITS), el('p', { className: 'note' }, `Made with GeoMata on ${longDate(today())}. `, el('a', { href: this.around.link(), textContent: land.shape ? 'Open this place' : 'Open this site' }))));
+      el('div', { className: 'credits' }, note(CAUTION), note(this.credits), el('p', { className: 'note' }, `Made with GeoMata on ${longDate(today())}. `, el('a', { href: this.around.link(), textContent: land.shape ? 'Open this place' : 'Open this site' }))));
     // Browsers name the PDF after the page.
     document.title = fileName(this.name, this.day);
     return images;

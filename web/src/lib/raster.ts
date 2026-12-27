@@ -71,10 +71,14 @@ async function level(t: GeoTIFF, res: number): Promise<{ img: GeoTIFFImage; res:
 export const readGrid = async (url: string, grid: Grid, signal?: AbortSignal): Promise<Uint16Array> => (await readSamples(url, grid, [0], signal))[0];
 
 /** The same for several bands of one file, such as red, green and blue of the colour file. */
-export async function readSamples(url: string, grid: Grid, samples: number[], signal?: AbortSignal): Promise<Uint16Array[]> {
+export const readSamples = (url: string, grid: Grid, samples: number[], signal?: AbortSignal) => readAs(url, grid, samples, (n) => new Uint16Array(n), signal);
+/** The same for files with decimal numbers. */
+export const readDecimals = async (url: string, grid: Grid) => (await readAs(url, grid, [0], (n) => new Float32Array(n)))[0];
+
+async function readAs<T extends Uint16Array | Float32Array>(url: string, grid: Grid, samples: number[], make: (n: number) => T, signal?: AbortSignal): Promise<T[]> {
   const { img, res, box } = await level(await tiff(url), grid.res);
   signal?.throwIfAborted();
-  const out = samples.map(() => new Uint16Array(grid.w * grid.h));
+  const out = samples.map(() => make(grid.w * grid.h));
   const x0 = Math.max(0, Math.floor((grid.x0 - box[0]) / res + 1e-6));
   const y0 = Math.max(0, Math.floor((box[3] - grid.y1) / res + 1e-6));
   const x1 = Math.min(img.getWidth(), Math.ceil((grid.x0 + grid.w * grid.res - box[0]) / res - 1e-6));

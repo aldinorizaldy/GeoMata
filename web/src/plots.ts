@@ -4,6 +4,7 @@ import { swatch } from './data';
 import { $, el, note } from './dom';
 import { EXAMPLE_PLOTS } from './exampleplots';
 import { font, scaleBar } from './figure';
+import { Checklist } from './choose';
 import { fullReport, type Full, type FullHooks, type Land } from './full';
 import { hectares, longDate, percent, shortDate } from './format';
 import { differentSeasons, yearsBefore } from './lib/change';
@@ -70,6 +71,8 @@ export class Plots {
   private remember = false;
   private ways: Ways = 'two';
   private series: SeriesPanel;
+  private ticks: Checklist;
+  private go: HTMLButtonElement | null = null;
   private full: Full;
   /** What the report on show is about, so that drawing the page again does not start it anew. */
   private reported = '';
@@ -84,6 +87,7 @@ export class Plots {
     this.lines.onCorners = () => this.drawSoFar();
     const opened = () => this.plots.find((p) => p.id === this.view);
     this.full = fullReport(hooks);
+    this.ticks = new Checklist({ dates: () => (this.ways === 'two' ? 2 : 1), own: () => hooks.showing().own?.formula ?? null, changed: () => this.ready() });
     this.series = new SeriesPanel({
       aoi: () => { const p = opened(); return p?.shape && measurable(p) ? squareOf(boundsOf(p.shape.flat())) : null; }, shape: () => opened()?.shape ?? null, name: () => opened()?.name ?? '', formula: () => hooks.showing().own?.formula ?? null, hectares: () => opened()?.hectares ?? 0,
       go: hooks.go, changed: (s) => { const p = opened(); if (p && s.done) void this.full.several(this.landOf(p), s); else if (this.ways === 'several') this.full.reset(); },
@@ -120,7 +124,7 @@ export class Plots {
     this.hooks.opening();
     $('plots').hidden = false;
     document.body.classList.add('reporting', 'plotting');
-    this.full.into($('plots-report'));
+    this.full.into($('plots-report'), () => { if (this.ways === 'several') this.series.back(); else { this.full.reset(); this.reported = ''; this.render(); } this.body.querySelector('.parts')?.scrollIntoView({ block: 'nearest' }); });
     this.render();
     $('plots-title').focus();
   }
@@ -520,24 +524,32 @@ export class Plots {
     if (measurable(p) && this.ways === 'several') return [...out, this.series.box];
     if (measurable(p) && this.ways === 'one') return [...out, this.oneDate(p)];
     out.push(...this.about(p), el('div', { className: 'quick' }, ...this.numbers(p)));
-    if (p.state === 'failed' || (measurable(p) && p.state === 'new' && !this.worker)) out.push(...(p.state === 'new' ? [note('Finds and compares the clearest images near the two dates of your list, then makes the full report.')] : []), button(p.state === 'failed' ? 'Try again' : 'Check this plot', () => this.check([p]), 'main'));
+    if (p.state === 'failed' || (measurable(p) && p.state === 'new' && !this.worker)) out.push(...(p.state === 'new' ? [note('Finds and compares the clearest images near the two dates of your list, then lets you choose what goes in the report.')] : []), button(p.state === 'failed' ? 'Try again' : 'Check this plot', () => this.check([p]), 'main'));
     if (p.result) {
       out.push(note(EVIDENCE));
       const key = `${p.id} ${p.result.before.id} ${p.result.now.id}`;
-      if (this.reported !== key) { this.reported = key; const { now, before } = p.result; void this.full.images(this.landOf(p), [now, ...(before.id === now.id ? [] : [before])]); this.map(p, { now, before }); }
+      const { now, before } = p.result;
+      if (this.reported && this.reported !== key) { this.reported = ''; this.full.reset(); }
+      if (!this.reported) out.push(this.asking(() => { this.reported = key; void this.full.images(this.landOf(p), [now, ...(before.id === now.id ? [] : [before])], this.ticks.parts); this.map(p, { now, before }); this.render(); }));
     } else if (this.reported) { this.reported = ''; this.full.reset(); }
     return out;
   }
 
+  /** The list to tick, and the button under it. */
+  private asking(make: () => void) {
+    this.go = button('Make the report', make, 'main');
+    this.ticks.draw(); this.ready();
+    return el('section', { className: 'checker' }, this.ticks.box, this.go);
+  }
+  private ready() { if (this.go) this.go.disabled = !this.ticks.parts.length || !isDay(this.single.date); }
+
   /** The date of a report about one date. */
   private oneDate(p: Plot): Node {
-    const v = this.single, input = el('input', { type: 'date', value: v.date, min: FIRST_DAY, max: today() }), go = button('Make the report', () => {
-      if (!isDay(input.value)) return;
-      v.date = input.value;
-      void this.full.find(this.landOf(p), [{ date: v.date, exact: v.exact }], ([l]) => this.map(p, { now: { date: l.scene.date, id: l.scene.id, platform: l.scene.platform, hazy: l.hazy, sure: l.sure } }));
-    }, 'main'), only = el('input', { type: 'checkbox', checked: v.exact, onchange: () => { v.exact = only.checked; } });
-    input.oninput = () => { go.disabled = !isDay(input.value); };
-    return el('section', { className: 'checker' }, el('label', { className: 'field' }, 'Date', input), el('label', { className: 'choice' }, only, el('span', { textContent: 'Only this exact day' })), note('Without the tick, the clearest image near the date is used.'), go);
+    const v = this.single, input = el('input', { type: 'date', value: v.date, min: FIRST_DAY, max: today() }), only = el('input', { type: 'checkbox', checked: v.exact, onchange: () => { v.exact = only.checked; } });
+    const ask = this.asking(() => void this.full.find(this.landOf(p), [{ date: v.date, exact: v.exact }], this.ticks.parts, ([l]) => this.map(p, { now: { date: l.scene.date, id: l.scene.id, platform: l.scene.platform, hazy: l.hazy, sure: l.sure } })));
+    input.oninput = () => { v.date = input.value; this.ready(); };
+    ask.prepend(el('label', { className: 'field' }, 'Date', input), el('label', { className: 'choice' }, only, el('span', { textContent: 'Only this exact day' })), note('Without the tick, the clearest image near the date is used.'));
+    return ask;
   }
 
   /** Shows the plot on the map with the images of its report. */

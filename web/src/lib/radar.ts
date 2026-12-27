@@ -2,9 +2,12 @@
  * Radar images of Sentinel-1, corrected for the shape of the ground, from Microsoft's Planetary Computer.
  * Its catalogue and files are open. The files need a pass that anyone gets without an account, for under an hour.
  */
-import { inside, latOf, lonOf, type Box, type Ring } from './mosaic';
-import { signWith } from './raster';
-import { once } from './scenes';
+import { toStored } from './echo';
+import { corners, toLonLat, toUtm, type Grid } from './grid';
+import { inside, latOf, lonOf, xOf, yOf, type Box, type Ring } from './mosaic';
+import { nearestPass } from './passes';
+import { readDecimals, signWith } from './raster';
+import { once, spanAround } from './scenes';
 
 const API = 'https://planetarycomputer.microsoft.com/api', KIND = 'sentinel-1-rtc', FILES = 'https://sentinel1euwestrtc.blob.core.windows.net/';
 
@@ -60,4 +63,44 @@ export function seenAt(all: Pass[], lon: number, lat: number): Seen[] {
 export function passesIn(b: Box, day: string): Promise<Pass[]> {
   const box = [Math.floor(lonOf(b.x0)), Math.floor(latOf(b.y1)), Math.ceil(lonOf(b.x1)), Math.ceil(latOf(b.y0))];
   return once(`passes:${box}:${day}`, () => search({ bbox: box }, day, day));
+}
+
+/** The echo over a square, stored as in `echo.ts`. */
+export interface Echo { day: string; track: number; stored: Uint16Array }
+/** How many days a radar image may be away from the photo it goes with. */
+export const NEAR_DAYS = 15;
+/** The radar images that are on the map, where they show this place. Else the ones nearest to those days, or to the days of the photos, all from the same path where possible. Null where there is none. */
+export async function readRadar(grid: Grid, days: string[], today: string, onMap: { day: string; track?: number }[] = []): Promise<(Echo | null)[]> {
+  const [lon, lat] = toLonLat(grid.zone, grid.south, grid.x0 + (grid.w * grid.res) / 2, grid.y1 - (grid.h * grid.res) / 2), found: ({ day: string; track: number } | undefined)[] = [];
+  for (const m of onMap) { const here = await passesAt(lon, lat, m.day, m.day); found.push(here.find((p) => p.track === m.track) ?? here[0]); }
+  if (!found.length || found.some((p) => !p)) found.length = 0;
+  if (!found.length) for (const d of onMap.length ? onMap.map((m) => m.day) : days) found.push(nearestPass(await passesAt(lon, lat, ...spanAround(d, NEAR_DAYS, today)), d, found[0]?.track, found[0]?.day));
+  return Promise.all(found.map(async (p) => (p ? { ...p, stored: await echoOn(grid, p.day, p.track) } : null)));
+}
+
+async function echoOn(grid: Grid, day: string, track: number): Promise<Uint16Array> {
+  const c = corners(grid), xs = c.map(([x]) => xOf(x)), ys = c.map(([, y]) => yOf(y));
+  const [all] = await Promise.all([passesIn({ x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) }, day), allow()]);
+  const out = new Uint16Array(grid.w * grid.h);
+  // Images of one path follow each other, so the next one fills what the first does not reach.
+  for (const p of all.filter((q) => q.track === track)) {
+    const v = p.zone === grid.zone && p.south === grid.south ? await readDecimals(p.url, grid) : await fromOtherZone(p, grid);
+    for (let i = 0; i < out.length; i++) if (!out[i]) out[i] = toStored(v[i]);
+    if (!out.includes(0)) break;
+  }
+  return out;
+}
+
+/** The image is on the map sheet next door, so each pixel is looked up there. */
+async function fromOtherZone(p: Pass, grid: Grid): Promise<Float32Array> {
+  const at = new Float64Array(grid.w * grid.h * 2), { res } = grid;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let r = 0, i = 0; r < grid.h; r++) for (let c = 0; c < grid.w; c++, i += 2) {
+    const [lon, lat] = toLonLat(grid.zone, grid.south, grid.x0 + (c + 0.5) * res, grid.y1 - (r + 0.5) * res), [x, y] = toUtm(p.zone, p.south, lon, lat);
+    at[i] = x; at[i + 1] = y;
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  const left = Math.floor(x0 / res) * res, top = Math.ceil(y1 / res) * res, there: Grid = { zone: p.zone, south: p.south, res, x0: left, y1: top, w: Math.floor((x1 - left) / res) + 1, h: Math.floor((top - y0) / res) + 1 };
+  const v = await readDecimals(p.url, there);
+  return Float32Array.from({ length: grid.w * grid.h }, (_, i) => v[Math.floor((top - at[2 * i + 1]) / res) * there.w + Math.floor((at[2 * i] - left) / res)]);
 }

@@ -460,7 +460,7 @@ function notice(text = '', button = '', act = () => {}) {
 
 /** What the report needs to know, for a box as for a plot. */
 const reportHooks: FullHooks = {
-  showing: () => { const p = photoDates(); return { radar: radar(), day: p.now.day, asked: p.now.asked, then: p.then?.day || undefined, layer: radar() ? 'photo' : beneath(), year, own: formula && { formula, ends: range, above } }; },
+  showing: () => { const p = photoDates(); return { radar: radar() ? [now, then].flatMap((s) => (s?.day ? [{ day: s.day, track: s.track }] : [])) : undefined, day: p.now.day, asked: p.now.asked, then: p.then?.day || undefined, layer: radar() ? 'photo' : beneath(), year, own: formula && { formula, ends: range, above } }; },
   above: (v) => { above = v; remember(); },
   link: () => linkNow(),
   go: (lng, lat) => { map.easeTo({ center: [lng, lat], zoom: Math.max(14, map.getZoom()), padding: roomBeside($($('plots').hidden ? 'area' : 'plots')) }); },
@@ -470,7 +470,7 @@ const syncReport = () => { area?.sync(); plots?.sync(); };
 
 /** The report box. Its code loads when first asked for. */
 let area: Area | undefined;
-async function report(at?: Aoi, make = false) {
+async function report(at?: Aoi) {
   hideIntro(); notice(); menu();
   plots?.close(); finder?.close(); closeHub();
   if (!area) {
@@ -483,7 +483,6 @@ async function report(at?: Aoi, make = false) {
     });
   }
   area.open(at);
-  if (make) void area.make();
 }
 
 /** Looks for possible fires on the screen. Its code loads when first asked for. */
@@ -827,7 +826,7 @@ async function openHere(p: Place) {
   }
   // The link's formula does not work. Its box says why, and lets it be mended.
   if (me === opening && broken) { toggleCustom(true); offerFormula(broken); }
-  if (me === opening && p.box) void report(p.box, true);
+  if (me === opening && p.box) void report(p.box);
 }
 
 /** Days whose cloud message was closed, so it does not come back after every drag. */

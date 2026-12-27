@@ -6,11 +6,13 @@ import { classShares, CLASSES, landcoverYears, paintClasses, readLandcover, type
 import { FIRE_LEGEND, FIRE_VIEW, paintFire } from './lib/fire';
 import { rangeOf, runFormula, titleOf, type Formula, type FormulaBand } from './lib/formula';
 import { ndviChange } from './lib/change';
+import { paintEcho } from './lib/echo';
+import { NEAR_DAYS, readRadar, type Echo } from './lib/radar';
 import { WATER, maskFrom, readBand, readClasses, withSnow, type SceneMeta } from './lib/scenes';
 import { maskOn, type Shape } from './lib/shape';
 import { openWater, sampleOn } from './lib/surface';
 import { readTerrain, type Terrain } from './lib/terrain';
-import type { LayerId } from './link';
+import { today, type LayerId } from './link';
 import type { Picture } from './map';
 
 /** The maps with a button of their own. A custom map gets its name from its formula. */
@@ -47,6 +49,12 @@ const same = (a: Grid | undefined, b: Grid) => !!a && a.zone === b.zone && a.x0 
 
 export class SiteData {
   id: LayerId = 'photo';
+  /** Maps that the report was asked for. It is not ready before they are here or have failed. */
+  want: LayerId[] = [];
+  /** Radar images near the photos, earlier first. Undefined until all are read. */
+  echoes?: Echo[];
+  /** The radar images on the map, when the report is made from there. */
+  onMap: { day: string; track?: number }[] = [];
   grid?: Grid;
   now?: Shot;
   /** The image to compare with. It can be older or newer than `now`. */
@@ -63,7 +71,7 @@ export class SiteData {
   /** The visitor typed another value to count hectares above. */
   onAbove = (_: number) => {};
   private made?: { key: unknown[]; values: Float32Array }[];
-  readonly failed = new Set<'terrain' | 'cover'>();
+  readonly failed = new Set<'terrain' | 'cover' | 'radar'>();
   private changed?: { key: unknown[]; delta: Float32Array };
   private year = 0;
 
@@ -76,6 +84,7 @@ export class SiteData {
   /** Forgets the image, and the ground data too when the site moved. */
   begin(grid?: Grid, load = { terrain: true, cover: true }, shape: Shape | null = null) {
     this.now = undefined;
+    this.echoes = undefined; this.failed.delete('radar');
     if (shape !== this.shape) { this.shape = shape; this.masks.clear(); }
     if (!grid || !same(this.grid, grid)) {
       this.masks.clear();
@@ -113,6 +122,34 @@ export class SiteData {
     if (this.then) void this.loadBand(this.then, 'nir');
     else if (this.id === 'change') this.select('photo');
     this.onData();
+  }
+
+  /** Loads what the wanted maps need besides the bands of every report. Called once all photos are here. */
+  askWanted() {
+    if (this.want.includes('ndbi')) this.askSwir();
+    if (this.want.includes('custom')) this.askOwn();
+    if (this.want.includes('radar')) void this.loadRadar();
+  }
+
+  private async loadRadar() {
+    const { grid, now } = this, days = [this.now, this.then].filter((s) => !!s).map((s) => s.photo.scene.date).sort();
+    if (!grid) return;
+    try {
+      const all = await readRadar(grid, days, today(), this.onMap);
+      if (now !== this.now || grid !== this.grid) return;
+      this.echoes = all.filter((e) => !!e && e.stored.some((v) => v > 0)).map((e) => e!).sort((a, b) => a.day.localeCompare(b.day));
+    } catch (e) {
+      if (now !== this.now || grid !== this.grid) return;
+      console.warn(e);
+      this.failed.add('radar');
+    }
+    this.onData();
+  }
+
+  /** Why a wanted map is not there, in words. Null when it is. */
+  missing(id: LayerId): string | null {
+    if (id === 'radar' && this.echoes) return !this.echoes.length ? `Radar: no image within ${NEAR_DAYS} days.` : this.echoes.length < (this.pair()?.length ?? 1) ? `Radar: only one image was found near these dates.` : null;
+    return this.shown(id) || (id === 'change' && !this.comparing) || (id === 'custom' && !this.own) ? null : `${this.nameOf(id)}: this map could not be loaded.`;
   }
 
   private async loadBand(shot: Shot, band: 'nir' | 'swir') {
@@ -305,6 +342,7 @@ export class SiteData {
       const px = id === 'slope' ? ix.paintRamp(t.slope, ix.RAMPS.slope) : ix.paintRamp(t.elevation, this.heights(), t.shade);
       return { pics: [{ w: t.grid.w, h: t.grid.h, px, smooth: true }], dates: [], grid: t.grid };
     }
+    if (id === 'radar') return this.echoes?.length ? { pics: this.echoes.map((e) => ({ w: g.w, h: g.h, px: paintEcho(e.stored), smooth: true })), dates: this.echoes.map((e) => e.day), grid: g } : null;
     const pair = this.pair(), days = pair?.map((s) => s.photo.scene.date);
     if (id === 'change') {
       const v = this.change();
@@ -321,7 +359,10 @@ export class SiteData {
   /** True once every number is final: all data is here or has failed. */
   ready(): boolean {
     const shots = this.comparing ? [this.now, this.then] : [this.now];
-    return shots.every((s) => s?.photo.sharp && (s.nir || s.failed.has('nir')) && (this.id !== 'custom' || !this.own || !!this.custom(s) || this.ownFailed(s)) && (this.id !== 'fire' || !!this.fire(s) || this.fireFailed(s)))
+    return shots.every((s) => s?.photo.sharp && (s.nir || s.failed.has('nir')) && ((this.id !== 'custom' && !this.want.includes('custom')) || !this.own || !!this.custom(s) || this.ownFailed(s)) && (this.id !== 'fire' || !!this.fire(s) || this.fireFailed(s))
+      && (!this.want.includes('ndbi') || !!s.swir || s.failed.has('swir')))
+      && (!this.want.includes('radar') || !!this.echoes || this.failed.has('radar'))
+      && (!this.want.includes('cover') || this.failed.has('cover') || this.cover.has(this.year))
       && (!!this.terrain || this.failed.has('terrain'))
       && (this.failed.has('cover') || (this.years.length > 0 && [this.years[0], this.years[this.years.length - 1]].every((y) => this.cover.has(y))));
   }
@@ -335,11 +376,11 @@ export class SiteData {
     }
     const cloudy = [this.now, this.then].some((x) => x?.photo.mask.includes(0));
     const gaps = id === 'change' ? ' Gaps: water, cloud, snow.' : ['ndvi', 'ndwi', 'ndbi'].includes(id) && cloudy ? ' Gaps are cloud or shadow.' : '';
-    const help = LAYERS.find((l) => l.id === id)!.help + gaps;
+    const help = LAYERS.find((l) => l.id === id)!.help + gaps + (id === 'radar' && new Set(this.echoes?.map((e) => e.track)).size > 1 ? ' These two images look from different sides, so hills and buildings differ without real change.' : '');
     if (id === 'photo' || id === 'infrared' || id === 'fire' || id === 'map') return { help };
     const ramp = id === 'elevation' ? this.heights() : ix.RAMPS[id];
     const mark = (v: number) => (id === 'elevation' ? `${Math.round(v).toLocaleString('en')} m` : id === 'slope' ? (v >= 40 ? '40°+' : `${v}°`)
-      : id === 'change' ? (v < 0 ? 'Less green' : v > 0 ? 'Greener' : 'Same') : String(+v.toFixed(2)));
+      : id === 'radar' ? `${v} dB` : id === 'change' ? (v < 0 ? 'Less green' : v > 0 ? 'Greener' : 'Same') : String(+v.toFixed(2)));
     return { ramp, marks: [ramp.min, (ramp.min + ramp.max) / 2, ramp.max].map(mark), help };
   }
 }

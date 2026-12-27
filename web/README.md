@@ -102,16 +102,20 @@ Radar sees through cloud and smoke, by day and night. The layer shows the echo s
   the same side. If not, the legend says so.
 - **Reading it:** calm water and flooded land are dark blue. Wet fields, runways and smooth bare ground can be dark too, and
   wind makes water brighter. Flood under trees is often not visible. It is a picture, not a flood map.
-- **Reports and possible fires** always use photos, never radar.
+- **Reports** use photos for all numbers. When Radar is ticked they add the radar
+  images on the map, or else the one nearest to each photo, at most 15 days away.
+- **Possible fires** always use photos, never radar.
 - **Files:** they need a short-lived token, which the browser gets from Microsoft without an account (`src/lib/radar.ts`).
 
 The example "Flood 2025" shows Aceh Utara on 16 and 28 November 2025, before and after Cyclone Senyar came ashore.
 
 ## The report
 
+- **The visitor ticks what goes in it** before it is made (`src/choose.ts`, list in `src/lib/parts.ts`). Nothing is ticked at
+  first. The page, the PDF and the CSV hold the ticked parts only, whatever layer is on the map. What could not be loaded
+  is named in the PDF. "Choose again" goes back to the list. Ticks stay until the page is closed. They are not in the link.
 - There is one full report (`src/full.ts`), the same for a box, an uploaded plot and a drawn one, and for one date, two
-  dates and several. It always has change, surface (plants, water, snow, NDVI), tree loss, land cover, terrain, pictures
-  with possible fires and burned land, vegetation over time, and all downloads. What needs two dates says so with one date.
+  dates and several. All can hold the same parts. Change needs two dates.
 - Only the land itself is counted. With a boundary, pixels count when their middle is inside (`maskOn` in `lib/shape.ts`),
   and this holds for the numbers, the trend, the map files and the colours of a fitted map. Pictures show the outline, with
   the surroundings faded.
@@ -341,7 +345,7 @@ Many fires are missed between passes or under thick smoke." The site never says 
     Hectares then differ a little from the report. Elevation and slope always have 30 m pixels.
   - More than one file goes into a zip (`src/lib/zip.ts`), because phones often block several downloads at once.
     A text file inside explains each map and holds the sources and licences, which are in each GeoTIFF too.
-- **Custom maps:** while one is on show, the report adds its average, lowest and highest value and the hectares above
+- **Custom maps:** when ticked, the report adds its average, lowest and highest value and the hectares above
   a value you can change, for each date. They go into the PDF, image, CSV and GeoTIFF too. Cloud and shadow are left
   out, water is counted. Only when the colours of a plant index (NDRE, NDMI, EVI, SAVI) are fitted is water left out,
   as its values would stretch them. `SiteData.custom()` in `src/data.ts` works them out with `runFormula`, as the map does.

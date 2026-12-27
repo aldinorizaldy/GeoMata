@@ -2,10 +2,12 @@
 import { readPhoto, SiteData, type Own } from './data';
 import { $, el, note } from './dom';
 import { hectares, longDate, percent, shortDate } from './format';
+import { figure } from './figure';
 import { boxRes } from './lib/box';
 import { findImages } from './lib/catalogue';
 import type { DayImage } from './lib/days';
 import { corners, isSouth, makeGrid, tileAt, toUtm, withRes, type Aoi, type Grid, type MgrsTile } from './lib/grid';
+import { mapsOf, namesOf, PARTS, type Part } from './lib/parts';
 import { SMALL_PLOT, type Shown } from './lib/plots';
 import { FAR, imagesFor, listScenes, lookAt, resolveTile, sceneMeta, shareOf, spanAround, type Look, type Wanted } from './lib/scenes';
 import { QUALITIES, type Day } from './lib/series';
@@ -18,7 +20,7 @@ import { SeriesPanel } from './series';
 import { TrendPanel } from './trend-panel';
 
 /** What the map shows now. */
-export interface Showing { /** The map shows radar, so these are not its dates. */ radar?: boolean; day: string; /** The date to search near when no photo was chosen yet. */ asked: string; then?: string; layer: LayerId; year: number; own: Own | null }
+export interface Showing { /** The radar images, while the map shows radar. The dates below are those of the photos then. */ radar?: { day: string; track?: number }[]; day: string; /** The date to search near when no photo was chosen yet. */ asked: string; then?: string; layer: LayerId; year: number; own: Own | null }
 
 export interface FullHooks {
   showing(): Showing;
@@ -43,11 +45,17 @@ export class Full {
   made = false;
   at?: At;
   land: Land | null = null;
+  /** What was ticked when the report was asked for. */
+  parts: Part[] = [];
   private run = 0;
   /** Hectares of tree loss for each year. Undefined while loading, null when it did not load. */
   private loss: number[] | null | undefined;
   private data: SiteData = new SiteData(() => this.soon());
-  private trend = new TrendPanel(() => (this.at && this.land ? { ...this.at, shape: this.land.shape } : null));
+  private trend = new TrendPanel(() => (this.at && this.land ? { ...this.at, shape: this.land.shape } : null), () => this.soon());
+  /** Pictures of the maps for the page, and what they were made of. */
+  private figures = new Map<LayerId, HTMLElement>();
+  private drawn = '';
+  private again = () => {};
   private save?: Save;
   /** Pictures and fires of one or two dates. */
   private own: SeriesPanel;
@@ -60,9 +68,10 @@ export class Full {
     this.own = new SeriesPanel({ aoi: () => this.land?.aoi ?? null, shape: () => this.land?.shape ?? null, name: () => this.name, formula: () => hooks.showing().own?.formula ?? null, hectares: () => this.land?.hectares ?? 0, go: hooks.go, changed: () => this.soon() }, true);
     $('report-series').append(this.own.box);
     this.save = new Save(this.data, this.trend, {
-      land: () => (this.made ? this.land : null), fresh: () => { this.follow(); this.render(); }, name: () => this.name, link: hooks.link, ready: () => this.ready, series: () => this.many ?? this.own,
+      land: () => (this.made ? this.land : null), fresh: () => { this.follow(); this.render(); }, name: () => this.name, link: hooks.link, parts: () => this.parts, ready: () => this.ready, series: () => this.many ?? this.own,
     });
     this.data.onAbove = (v) => { hooks.above(v); this.follow(); };
+    $('choose-again').onclick = () => this.again();
     $('share').onclick = async () => {
       const b = $('share');
       try { await navigator.clipboard.writeText(hooks.link()); b.textContent = 'Link copied'; } catch { b.textContent = 'Copy it from the address bar'; }
@@ -74,13 +83,15 @@ export class Full {
   get name() { return this.land?.name ?? $<HTMLInputElement>('name').value.trim(); }
 
   /** Moves the report into the panel that asks for it. */
-  into(host: HTMLElement) { if ($('area-out').parentElement !== host) host.append($('area-out')); }
+  into(host: HTMLElement, again: () => void) { this.again = again; if ($('area-out').parentElement !== host) host.append($('area-out')); }
 
   /** Stops the report and clears its numbers. */
   reset() {
     this.run++;
     this.made = false;
     this.land = null; this.at = undefined; this.loss = undefined; this.many = null; this.chooser = null;
+    this.parts = []; this.data.want = [];
+    this.trend.stop();
     this.data.comparing = false;
     this.data.setThen();
     this.data.begin();
@@ -91,14 +102,27 @@ export class Full {
     this.render();
   }
 
-  private get ready() { return this.made && !!this.at && this.data.ready() && this.loss !== undefined && (this.many ?? this.own).idle; }
+  private get ready() { return this.made && !!this.at && this.data.ready() && this.loss !== undefined && (this.many ?? this.own).idle && !this.trend.busy; }
 
   /** Data comes in many parts, and every one changes the numbers. They are drawn once for a few parts. */
   private soon() { this.drawing ||= window.setTimeout(() => this.render(), 120); }
   private render() {
     clearTimeout(this.drawing); this.drawing = 0;
-    renderReport(this.data, this.loss);
-    document.body.classList.toggle('full-ready', this.ready);
+    const { data, ready } = this, sections = renderReport(data, this.loss, this.parts), maps = mapsOf(this.parts);
+    // A picture is made once, and again only when what it shows is another.
+    const key = !ready ? '' : [...maps, data.now?.photo.scene.id, data.then?.photo.scene.id, data.shownYear, maps.includes('custom') && [data.own?.formula.text, data.own?.ends]].join('|');
+    if (key !== this.drawn) {
+      this.drawn = key;
+      this.figures.clear();
+      if (ready) for (const id of maps) { const c = figure(data, id, 1.8); if (c) this.figures.set(id, el<'figure'>('figure', {}, el('figcaption', { textContent: data.nameOf(id) }), el('img', { src: c.toDataURL('image/jpeg', 0.88), alt: `${data.nameOf(id)}, map` }))); }
+    }
+    $('report').replaceChildren(...PARTS.flatMap((p) => {
+      const n = sections.get(p.id);
+      if (n) n.dataset.part = p.id;
+      return !this.parts.includes(p.id) ? [] : [...p.maps.flatMap((m) => this.figures.get(m) ?? (ready ? [data.missing(m)].filter((t) => !!t).map((t) => el('p', { className: 'warn', textContent: t! })) : [])), ...(n ? [n] : [])];
+    }));
+    // The numbers of a check make way for a report that holds them all.
+    document.body.classList.toggle('full-ready', ready && (['change', 'loss', 'cover'] as Part[]).every((p) => this.parts.includes(p)));
     this.save?.update();
   }
 
@@ -108,7 +132,7 @@ export class Full {
     const s = this.hooks.showing(), { data } = this, id = s.layer === 'change' && !data.comparing ? 'photo' : s.layer, other = data.id !== id;
     if (other) data.select(id);
     data.setOwn(s.own);
-    if (id === 'custom') data.askOwn();
+    if (id === 'custom' || (data.want.includes('custom') && data.now)) data.askOwn();
     if (id === 'fire') data.askFire();
     // The numbers of a custom map are only there while it is on show.
     if (other) data.changedMap();
@@ -118,11 +142,17 @@ export class Full {
   }
 
   /** Opens the report for a piece of land. The answer tells whether something else was asked for since. */
-  start(land: Land, text: string): () => boolean {
+  start(land: Land, text: string, parts: Part[], radar: SiteData['onMap'] = []): () => boolean {
     this.reset();
     const me = ++this.run;
     this.land = land;
     this.made = true;
+    this.parts = parts;
+    this.data.want = mapsOf(parts);
+    this.data.onMap = radar;
+    this.own.only(parts.includes('fire'));
+    $('in-report').textContent = `In this report: ${namesOf(parts)}.`;
+    $('trend').hidden = !parts.includes('trend');
     const s = this.hooks.showing();
     this.data.id = s.layer;
     $('area-out').hidden = false;
@@ -138,8 +168,8 @@ export class Full {
   }
 
   /** Looks for the images of one or two dates, then reports them. */
-  async find(land: Land, wanted: Wanted[], found: (looks: Look[]) => void) {
-    const stale = this.start(land, 'Finding the image…'), again = () => void this.find(land, wanted, found);
+  async find(land: Land, wanted: Wanted[], parts: Part[], found: (looks: Look[]) => void) {
+    const stale = this.start(land, 'Finding the image…', parts), again = () => void this.find(land, wanted, parts, found);
     try {
       const first = await resolveTile(land.aoi), lon = +land.aoi.lon.toFixed(2), lat = +land.aoi.lat.toFixed(2);
       if (stale()) return;
@@ -157,8 +187,8 @@ export class Full {
   }
 
   /** Reports two images that were chosen before, so that the numbers stay those of the check. */
-  async images(land: Land, some: Shown[]) {
-    const stale = this.start(land, 'Loading the images…'), again = () => void this.images(land, some);
+  async images(land: Land, some: Shown[], parts: Part[]) {
+    const stale = this.start(land, 'Loading the images…', parts), again = () => void this.images(land, some, parts);
     try {
       const m = /^S2[A-Z]_(\d{1,2})([A-Z])([A-Z]{2})_/.exec(some[0].id)!, tile = { zone: Number(m[1]), band: m[2], square: m[3] }, grid = makeGrid(land.aoi, tile, landRes(land));
       const looks = await Promise.all(some.map(async (s) => { const scene = (await listScenes(tile, s.date, s.date)).find((x) => x.id === s.id), look = scene && await lookAt(scene, grid); if (!look) throw new Error('The image is gone.'); return look; }));
@@ -178,7 +208,7 @@ export class Full {
     const go = async () => {
       const keep = this.made && this.land === land;
       // The ground stays the same when only a date changes.
-      const me = keep ? ++this.run : 0, stale = keep ? () => me !== this.run : this.start(land, 'Loading the images…');
+      const me = keep ? ++this.run : 0, stale = keep ? () => me !== this.run : this.start(land, 'Loading the images…', series.parts);
       this.many = series;
       const pick = (label: string, value: string, some: typeof all, none: string, set: (v: (typeof all)[number] | undefined) => void) => {
         const s = el('select', {}, ...(none ? [new Option(none, '', false, !value)] : []), ...some.map((x) => new Option(`${shortDate(x.day.date)}, ${QUALITIES[x.day.quality].toLowerCase()}`, x.day.id, false, x.day.id === value)));
@@ -212,11 +242,13 @@ export class Full {
       this.facts();
       this.trend.reset(`${land.aoi.lat} ${land.aoi.lon} ${land.aoi.size} ${land.shape ? JSON.stringify(land.shape) : ''}`, looks[0].scene.date);
       if (this.loss === undefined) void this.readLoss(land, at.grid, stale);
-      if (!this.many) this.own.read(withRes(at.grid, boxRes(land.aoi.size)), at.tile, looks.map((l): DayImage => ({ scene: l.scene, clear: l.clear, held: 1 })));
+      if (this.parts.includes('trend')) this.trend.begin();
+      if (!this.many && this.parts.includes('fire')) this.own.read(withRes(at.grid, boxRes(land.aoi.size)), at.tile, looks.map((l): DayImage => ({ scene: l.scene, clear: l.clear, held: 1 })));
       const [now, then] = await Promise.all(looks.map((l) => readPhoto(l.scene, l.hazy, at.grid)));
       if (stale()) return;
       data.setPhoto(now);
       if (then) data.setThen(then);
+      data.askWanted();
       if (land.shape) this.describe(looks, [now, then].filter((p) => !!p).map((p) => { const on = data.inside(at.grid)!; return shareOf(p.mask.filter((_, i) => on[i])); }));
       this.follow();
       $('image').querySelector('.busy')?.remove();
