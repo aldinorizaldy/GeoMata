@@ -1005,7 +1005,7 @@ function bindDrop() {
 function bind() {
   const card = (id: string, name: string, what: string, onclick: () => void) => el('button', { type: 'button', className: 'card', onclick }, el('img', { loading: 'lazy', src: `./thumbs/${id}.webp`, alt: '', width: 320, height: 132 }), el('b', { textContent: name }), el('span', { textContent: what }));
   const [first, ...others] = PLACES;
-  $('places').append(...[first, FIRES, ...others].map((p) => card(p.thumb!, p.theme!, p.name!, () => openPlace(p))), card('plots', 'Example plots', 'Invented, to try the plot tools', () => void myPlots().then((p) => p.examples())));
+  $('places').append(...[first, FIRES, ...others].map((p) => card(p.thumb!, p.theme!, p.name!, () => openPlace(p))));
   $('maps').append(...GROUPS.map(([name, ids]) => el('div', {}, el('h3', { textContent: name }), el('div', { className: 'cards' }, ...ids.map(([id, what]) => {
     const own = id === 'custom', b = card(id === 'fire' ? 'firelayer' : id, own ? 'Custom' : LAYERS.find((l) => l.id === id)!.name, what, () => { if (own) toggleCustom(true); else void choose(id); });
     b.dataset.id = id;
