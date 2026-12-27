@@ -509,7 +509,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 .layer .head h2 { flex: 1; margin: 0; }
 .layer .head button { width: 44px; padding: 0; font-size: 20px; }
 .layer h3 { margin: 8px 0 0; font-size: 15px; }
-.shots { display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x proximity; padding-bottom: 8px; list-style: none; }
+.shots { display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x proximity; padding-bottom: 20px; list-style: none; scrollbar-width: thin; }
 .shots li { flex: 0 0 min(78%, 300px); scroll-snap-align: start; }
 .shots.few { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); overflow: visible; padding: 0; }
 .shots.few li { min-width: 0; }

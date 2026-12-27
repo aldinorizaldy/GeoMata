@@ -116,6 +116,7 @@ The example "Flood 2025" shows Aceh Utara on 16 and 28 November 2025, before and
   is named in the PDF. "Choose again" goes back to the list. Ticks stay until the page is closed. They are not in the link.
 - There is one full report (`src/full.ts`), the same for a box, an uploaded plot and a drawn one, and for one date, two
   dates and several. All can hold the same parts. Change needs two dates.
+- With a boundary, every picture shows only the land inside it, on the page, in the PDF and in the timelapse.
 - Only the land itself is counted. With a boundary, pixels count when their middle is inside (`maskOn` in `lib/shape.ts`),
   and this holds for the numbers, the trend, the map files and the colours of a fitted map. Pictures show the outline, with
   the surroundings faded.

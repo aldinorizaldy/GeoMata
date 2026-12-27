@@ -621,6 +621,9 @@ export class Plots {
     x.drawImage(pic, 0, 0, S, S);
     x.beginPath();
     for (const ring of p.shape!.flat()) { ring.forEach(([lon, lat], i) => { const [X, Y] = toUtm(g.zone, g.south, lon, lat), px = (X - g.x0) * k, py = (g.y1 - Y) * k; if (i) x.lineTo(px, py); else x.moveTo(px, py); }); x.closePath(); }
+    const around = new Path2D(); around.rect(0, 0, S, S);
+    for (const ring of p.shape!.flat()) { ring.forEach(([lon, lat], i) => { const [X, Y] = toUtm(g.zone, g.south, lon, lat), px = (X - g.x0) * k, py = (g.y1 - Y) * k; if (i) around.lineTo(px, py); else around.moveTo(px, py); }); around.closePath(); }
+    x.fillStyle = '#eef0f3'; x.fill(around, 'evenodd');
     x.lineJoin = 'round';
     for (const [w, color] of [[8, '#fff'], [4, '#1f4bff']] as const) { x.lineWidth = w; x.strokeStyle = color; x.stroke(); }
     x.textBaseline = 'middle';

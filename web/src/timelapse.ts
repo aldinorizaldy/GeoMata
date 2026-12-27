@@ -13,8 +13,6 @@ const INK = '#10131a', SOFT = '#5b6270', WIDE = 960, FOOT = 180;
 /** Every frame has the same size, and even numbers, as video needs. */
 export const FRAME = { w: WIDE, h: WIDE + FOOT };
 export const clearWords = (d: Day) => `${percent(d.clear)} clear`;
-/** Photos keep what lies around a boundary. Maps show the land alone, like the numbers. */
-const AROUND: View[] = ['photo', 'infrared', 'fire'];
 
 /** The place at one date, always in the same position. */
 export async function paintPlace(x: CanvasRenderingContext2D, S: number, f: Shot, l: Look): Promise<void> {
@@ -27,7 +25,8 @@ export async function paintPlace(x: CanvasRenderingContext2D, S: number, f: Shot
   if (l.shape) {
     x.beginPath();
     for (const ring of l.shape.flat()) { ring.forEach(([lon, lat], i) => { const p = at(lon, lat); if (i) x.lineTo(...p); else x.moveTo(...p); }); x.closePath(); }
-    if (!AROUND.includes(l.view)) { const p = new Path2D(); p.rect(0, 0, S, S); for (const ring of l.shape.flat()) { ring.forEach(([lon, lat], i) => { const q = at(lon, lat); if (i) p.lineTo(...q); else p.moveTo(...q); }); p.closePath(); } x.fillStyle = '#eef0f3'; x.fill(p, 'evenodd'); }
+    // Every layer shows the land inside the boundary alone, like the numbers.
+    { const p = new Path2D(); p.rect(0, 0, S, S); for (const ring of l.shape.flat()) { ring.forEach(([lon, lat], i) => { const q = at(lon, lat); if (i) p.lineTo(...q); else p.moveTo(...q); }); p.closePath(); } x.fillStyle = '#eef0f3'; x.fill(p, 'evenodd'); }
     x.lineJoin = 'round';
     for (const [w, c] of [[8, '#fff'], [4, '#1f4bff']] as const) { x.lineWidth = w * z; x.strokeStyle = c; x.stroke(); }
   }
