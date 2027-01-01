@@ -7,6 +7,7 @@ import { isSouth, tileKey, toUtm, type Aoi, type MgrsTile } from './grid';
 import { around, extent, pick, type Bounds, type Cells } from './shape';
 import { area, type Area } from './surface';
 import { recentLoss } from './treeloss';
+import { type Key, num, tx } from './text';
 
 /** Plots under this many hectares hold few pixels. */
 export const SMALL_PLOT = 0.5;
@@ -97,9 +98,9 @@ export function measure(cells: Cells, width: number, res: number, before: Side, 
 
 export type Verdict = 'look' | 'same' | 'unclear';
 export const VERDICTS: Record<Verdict, { name: string; rule: string }> = {
-  look: { name: 'Look closer', rule: '' },
-  same: { name: 'No clear change', rule: '' },
-  unclear: { name: 'Not enough clear data', rule: '' },
+  look: { name: tx.vLook, rule: '' },
+  same: { name: tx.vSame, rule: '' },
+  unclear: { name: tx.vUnclear, rule: '' },
 };
 
 /** Share of a plot that must be in sight on both dates. */
@@ -112,23 +113,23 @@ export const LOOK_SHARE = 0.1, LOOK_HECTARES = 0.3;
  */
 export const HAZIER = 0.02, BEYOND_HAZE = 0.3;
 
-VERDICTS.look.rule = `At least ${LOOK_SHARE * 100}% of the plot, and at least ${LOOK_HECTARES} ha, became less green between the two dates or lost trees from 2021 to 2025.`;
-VERDICTS.same.rule = 'Both images are clear enough, and less than that became less green or lost trees; the plot may still have become greener.';
-VERDICTS.unclear.rule = `Cloud, smoke, shadow, snow or missing data hides more than ${Math.round((1 - ENOUGH_SEEN) * 100)}% of the plot on one of the dates, or haze makes a fair comparison impossible, so the two dates cannot be compared.`;
+VERDICTS.look.rule = tx.rLook?.(LOOK_SHARE * 100, num(LOOK_HECTARES));
+VERDICTS.same.rule = tx.rSame;
+VERDICTS.unclear.rule = tx.rUnclear?.(Math.round((1 - ENOUGH_SEEN) * 100));
 
 /** The result in one word, and the reason for this plot. */
-export function verdictOf(r: Result, hectares: number): { kind: Verdict; why: string } {
+export function verdictOf(r: Result, hectares: number): { kind: Verdict; why: Key } {
   const bad = [r.before, r.now].filter((s) => s.hazy || !s.sure);
-  if (!r.pixels) return { kind: 'unclear', why: 'The plot is smaller than the pixels of the satellite.' };
-  if (1 - r.hidden - r.snow < ENOUGH_SEEN) return { kind: 'unclear', why: r.snow > r.hidden ? 'Snow covers too much of the plot.' : 'Cloud, smoke, shadow or missing data hides too much of the plot.' };
-  if (bad.length) return { kind: 'unclear', why: bad.some((s) => s.hazy) ? 'An image is hazy, and haze can look like change.' : 'The brightness of an image could not be confirmed.' };
+  if (!r.pixels) return { kind: 'unclear', why: 'wPixels' };
+  if (1 - r.hidden - r.snow < ENOUGH_SEEN) return { kind: 'unclear', why: r.snow > r.hidden ? 'wSnow' : 'wCloud' };
+  if (bad.length) return { kind: 'unclear', why: bad.some((s) => s.hazy) ? 'wHazy' : 'wUnsure' };
   const lost = r.loss ? recentLoss(r.loss) : 0, much = (ha: number, share: number) => ha >= LOOK_HECTARES && share >= LOOK_SHARE;
   const green = much(r.less.ha, r.less.share), trees = much(lost, lost / hectares);
   const fall = (r.ndviBefore ?? 0) - (r.ndviNow ?? 0);
-  if (green && !trees && r.hazier > HAZIER && fall < BEYOND_HAZE) return { kind: 'unclear', why: 'The image now is hazier than the one before, and that alone can look like less green.' };
-  if (green || trees) return { kind: 'look', why: green && trees ? 'Part of the plot became less green, and trees were lost.' : green ? 'Part of the plot became less green.' : 'Trees were lost from 2021 to 2025.' };
-  if (much(r.more.ha, r.more.share)) return { kind: 'same', why: `Little became less green${r.loss ? ', and few or no trees were lost' : ''}. Part became greener, which can be growth or a clearer image.` };
-  return { kind: 'same', why: r.loss ? 'Little became less green, and few or no trees were lost.' : 'Little became less green. Tree loss could not be loaded.' };
+  if (green && !trees && r.hazier > HAZIER && fall < BEYOND_HAZE) return { kind: 'unclear', why: 'wHazier' };
+  if (green || trees) return { kind: 'look', why: green && trees ? 'wBoth' : green ? 'wGreen' : 'wTrees' };
+  if (much(r.more.ha, r.more.share)) return { kind: 'same', why: r.loss ? 'wGreener' : 'wGreenerNoLoss' };
+  return { kind: 'same', why: r.loss ? 'wSame' : 'wSameNoLoss' };
 }
 
 /** Rough megabytes for a check, from real ones in Indonesia. Each square reads whole blocks of an image, on two dates. */

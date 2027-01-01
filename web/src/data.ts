@@ -1,5 +1,6 @@
 /** The data of one square: loads it, and works out every map and number. It draws nothing on the page. */
 import { el } from './dom';
+import { three } from './format';
 import type { Grid } from './lib/grid';
 import * as ix from './lib/indices';
 import { classShares, CLASSES, landcoverYears, paintClasses, readLandcover, type LcClass } from './lib/landcover';
@@ -14,21 +15,22 @@ import { openWater, sampleOn } from './lib/surface';
 import { readTerrain, type Terrain } from './lib/terrain';
 import { today, type LayerId } from './link';
 import type { Picture } from './map';
+import { num, tx } from './lib/text';
 
 /** The maps with a button of their own. A custom map gets its name from its formula. */
 export const LAYERS: { id: LayerId; name: string; help: string }[] = [
-  { id: 'photo', name: 'Photo', help: 'Natural colour, as the eye would see it.' },
-  { id: 'map', name: 'Map', help: '' },
-  { id: 'radar', name: 'Radar', help: 'Radar echo (Sentinel-1, VV). It sees through cloud and smoke, by day and night. Dark blue is usually calm water or flooded land. Wet fields, runways and smooth bare ground can be dark too, and wind makes water brighter.' },
-  { id: 'change', name: 'Change', help: 'Change in NDVI from the earlier to the later date.' },
-  { id: 'infrared', name: 'Infrared', help: 'Healthy plants glow red. Water is dark. Bare soil and buildings are blue-green to white.' },
-  { id: 'ndvi', name: 'Vegetation', help: 'NDVI. Darker green means denser, healthier plants.' },
-  { id: 'ndwi', name: 'Water', help: 'NDWI. Above 0 is usually open water.' },
-  { id: 'ndbi', name: 'Built-up', help: 'NDBI. High over buildings, but also over dry bare soil.' },
-  { id: 'fire', name: 'Fire view', help: FIRE_LEGEND },
-  { id: 'cover', name: 'Land cover', help: '' },
-  { id: 'elevation', name: 'Elevation', help: 'Height above sea level.' },
-  { id: 'slope', name: 'Slope', help: 'Steepness of the ground, from 30 m data.' },
+  { id: 'photo', name: tx.photo, help: tx.photoHelp },
+  { id: 'map', name: tx.map, help: '' },
+  { id: 'radar', name: tx.radar, help: tx.radarHelp },
+  { id: 'change', name: tx.change, help: tx.changeHelp },
+  { id: 'infrared', name: tx.infrared, help: tx.infraredHelp },
+  { id: 'ndvi', name: tx.vegetation, help: tx.ndviHelp },
+  { id: 'ndwi', name: tx.water, help: tx.ndwiHelp },
+  { id: 'ndbi', name: tx.builtUp, help: tx.ndbiHelp },
+  { id: 'fire', name: tx.fireView, help: FIRE_LEGEND },
+  { id: 'cover', name: tx.landCover, help: '' },
+  { id: 'elevation', name: tx.elevation, help: tx.elevationHelp },
+  { id: 'slope', name: tx.slope, help: tx.slopeHelp },
 ];
 
 /** A custom map: its formula, the two ends of its colours once known, and the value to count hectares above. */
@@ -152,8 +154,8 @@ export class SiteData {
 
   /** Why a wanted map is not there, in words. Null when it is. */
   missing(id: LayerId): string | null {
-    if (id === 'radar' && this.echoes) return !this.echoes.length ? `Radar: no image within ${NEAR_DAYS} days.` : this.echoes.length < (this.pair()?.length ?? 1) ? `Radar: only one image was found near these dates.` : null;
-    return this.shown(id) || (id === 'change' && !this.comparing) || (id === 'custom' && !this.own) ? null : `${this.nameOf(id)}: this map could not be loaded.`;
+    if (id === 'radar' && this.echoes) return !this.echoes.length ? tx.radarNone(NEAR_DAYS) : this.echoes.length < (this.pair()?.length ?? 1) ? tx.radarOne : null;
+    return this.shown(id) || (id === 'change' && !this.comparing) || (id === 'custom' && !this.own) ? null : tx.mapFailedFor(this.nameOf(id));
   }
 
   private async loadBand(shot: Shot, band: 'nir' | 'swir') {
@@ -229,7 +231,7 @@ export class SiteData {
   ownAbove() { const [lo, hi] = this.ownEnds(); return this.own?.above ?? Number(((lo + hi) / 2).toPrecision(3)); }
 
   /** Name of a map, as on its button. */
-  nameOf(id: LayerId) { return id === 'custom' && this.own ? titleOf(this.own.formula).name : LAYERS.find((l) => l.id === id)?.name ?? 'Custom'; }
+  nameOf(id: LayerId) { return id === 'custom' && this.own ? titleOf(this.own.formula).name : LAYERS.find((l) => l.id === id)?.name ?? tx.custom; }
 
   /** Both images, earlier first, once both are at full detail. */
   pair(): [Shot, Shot] | null {
@@ -353,7 +355,7 @@ export class SiteData {
     const pair = this.pair(), days = pair?.map((s) => s.photo.scene.date);
     if (id === 'change') {
       const v = this.change();
-      return v && { pics: [{ w: g.w, h: g.h, px: ix.paintRamp(v, ix.RAMPS.change), smooth: true }], dates: [days!.join(' to ')], grid: g };
+      return v && { pics: [{ w: g.w, h: g.h, px: ix.paintRamp(v, ix.RAMPS.change), smooth: true }], dates: [days!.join(' ')], grid: g };
     }
     if (pair) {
       const [a, b] = pair.map((s) => this.picture(s, id));
@@ -379,15 +381,15 @@ export class SiteData {
     if (id === 'cover') { const seen = classShares(this.only(this.cover.get(year)!)); return { classes: CLASSES.filter((c) => seen.has(c.id)), help: '' }; }
     if (id === 'custom') {
       const [min, max] = this.ownEnds(), { formula } = this.own!, t = titleOf(formula);
-      return { ramp: { ...ix.RAMPS.custom, min, max }, marks: [min, (min + max) / 2, max].map((v) => String(+v.toPrecision(3))), help: `${t.what ? `${t.what} ` : ''}Formula: ${formula.text}. Gaps are cloud, shadow or no data.` };
+      return { ramp: { ...ix.RAMPS.custom, min, max }, marks: [min, (min + max) / 2, max].map((v) => three(v)), help: tx.formulaIs(t.what, formula.text) };
     }
     const cloudy = [this.now, this.then].some((x) => x?.photo.mask.includes(0));
-    const gaps = id === 'change' ? ' Gaps: water, cloud, snow.' : ['ndvi', 'ndwi', 'ndbi'].includes(id) && cloudy ? ' Gaps are cloud or shadow.' : '';
-    const help = LAYERS.find((l) => l.id === id)!.help + gaps + (id === 'radar' && new Set(this.echoes?.map((e) => e.track)).size > 1 ? ' These two images look from different sides, so hills and buildings differ without real change.' : '');
+    const gaps = id === 'change' ? tx.gapsChange : ['ndvi', 'ndwi', 'ndbi'].includes(id) && cloudy ? tx.gapsCloud : '';
+    const help = LAYERS.find((l) => l.id === id)!.help + gaps + (id === 'radar' && new Set(this.echoes?.map((e) => e.track)).size > 1 ? tx.twoSides : '');
     if (id === 'photo' || id === 'infrared' || id === 'fire' || id === 'map') return { help };
     const ramp = id === 'elevation' ? this.heights() : ix.RAMPS[id];
-    const mark = (v: number) => (id === 'elevation' ? `${Math.round(v).toLocaleString('en')} m` : id === 'slope' ? (v >= 40 ? '40°+' : `${v}°`)
-      : id === 'radar' ? `${v} dB` : id === 'change' ? (v < 0 ? 'Less green' : v > 0 ? 'Greener' : 'Same') : String(+v.toFixed(2)));
+    const mark = (v: number) => (id === 'elevation' ? `${num(v, 0, 0)} m` : id === 'slope' ? (v >= 40 ? '40°+' : `${v}°`)
+      : id === 'radar' ? `${v} dB` : id === 'change' ? (v < 0 ? tx.lessGreen : v > 0 ? tx.greener : tx.same) : num(v, 0, 2));
     return { ramp, marks: [ramp.min, (ramp.min + ramp.max) / 2, ramp.max].map(mark), help };
   }
 }

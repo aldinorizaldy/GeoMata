@@ -5,14 +5,15 @@ import { $, el } from './dom';
 import type { Land } from './full';
 import { boxGrid, edges, fitSize, placeAt, pullCorner } from './lib/box';
 import { corners, type Aoi } from './lib/grid';
-import { keepSheet, roomBeside } from './room';
+import { keepSheet, mapTop, roomBeside } from './room';
+import { num } from './lib/text';
 
 interface Hooks extends AskHooks {
   /** The box opened, moved or closed. */
   moved(): void;
 }
 
-const km = (m: number) => `${m / 1000} × ${m / 1000} km`;
+const km = (m: number) => `${num(m / 1000)} × ${num(m / 1000)} km`;
 
 export class Area {
   /** The box on the map. Null while closed. */
@@ -80,7 +81,7 @@ export class Area {
     this.svg.querySelectorAll('polygon').forEach((p) => p.setAttribute('points', points));
     const spots = [...c, { x: (c[0].x + c[1].x) / 2, y: (c[0].y + c[1].y) / 2 }];
     document.querySelectorAll<HTMLElement>('#box button').forEach((h, i) => { h.style.left = `${spots[i].x}px`; h.style.top = `${spots[i].y}px`; });
-    $('area-size').replaceChildren(el('b', { textContent: `${(aoi.size ** 2 / 10_000).toLocaleString('en')} ha` }), ` · ${km(aoi.size)}`);
+    $('area-size').replaceChildren(el('b', { textContent: `${num(aoi.size ** 2 / 10_000)} ha` }), ` · ${km(aoi.size)}`);
   }
 
   private set(aoi: Aoi) {
@@ -102,7 +103,7 @@ export class Area {
     h.onpointermove = (e) => {
       if (!from) return;
       if (i < 4) {
-        const p = this.map.unproject([e.clientX + from.dx, e.clientY + from.dy]).wrap();
+        const p = this.map.unproject([e.clientX + from.dx, e.clientY + from.dy - mapTop()]).wrap();
         this.set(pullCorner(from.aoi, i, p.lng, p.lat));
       } else {
         const c = this.map.project([from.aoi.lon + 360 * Math.round((this.map.getCenter().lng - from.aoi.lon) / 360), from.aoi.lat]);

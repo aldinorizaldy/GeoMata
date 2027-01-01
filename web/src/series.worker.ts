@@ -8,14 +8,14 @@ import { findImages } from './lib/catalogue';
 import { clearestOf, eachDay, squareFor, type DayImage } from './lib/days';
 import { filesFor, spotsIn, type File } from './lib/files';
 import { DOUBTS, FIRE_RES, FIRE_VIEW, hotPixels, judge, near, paintFire, SAME_PLACE, type Judged } from './lib/fire';
-import { detailOf, rangeOf, readFormula, runFormula, titleOf, type Formula, type FormulaBand } from './lib/formula';
+import { rangeOf, readFormula, runFormula, titleOf, type Formula, type FormulaBand } from './lib/formula';
 import { asWhole, epsgOf, NO_DATA, withoutGaps, writeTiff } from './lib/geotiff';
 import { toLonLat, toUtm, withRes, type Aoi, type Grid, type MgrsTile } from './lib/grid';
 import { echoOn, radarSeries } from './lib/radar';
 import { paintEcho } from './lib/echo';
 import { hazeOf, HAZY, masked, normDiff, paintRamp, paintRgb, RAMPS, stats, stretchFor, type Stretch } from './lib/indices';
 import { landcoverYears, readLandcover } from './lib/landcover';
-import { GAPS, kindOf, OUTSIDE, SENTINEL, type Kind } from './lib/mapkinds';
+import type { Kind } from './lib/mapkinds';
 import { countBytes } from './lib/meter';
 import { inside, xOf, yOf, type Box } from './lib/mosaic';
 import { keepFiles, letGo, readSamples } from './lib/raster';
@@ -25,13 +25,14 @@ import { cutOff, maskOn, type Shape } from './lib/shape';
 import { area, openWater, sampleOn } from './lib/surface';
 import { readTerrain } from './lib/terrain';
 import { crc32 } from './lib/zip';
+import type { Key } from './lib/text';
 
 export interface Place { grid: Grid; tile: MgrsTile }
 export type Task =
   /** The dates of a period, with small pictures, or with the clearest of each month picked. */
   | { type: 'list'; aoi: Aoi; from: string; to: string; res: number; pictures: boolean; monthly: boolean }
   | { type: 'load'; grid: Grid; days: DayImage[]; wants: Wants; shape?: Shape; today: string; /** The visitor's own map: its formula, the ends of its colours and the value to count above, where chosen. */ own?: { text: string; ends: [number, number] | null; above: number | null }; /** Dates read at the same time. */ lanes: number }
-  | { type: 'files'; grid: Grid; days: DayImage[]; kinds: Kind[]; formula?: string; shape?: Shape }
+  | { type: 'files'; grid: Grid; days: DayImage[]; kinds: Kind[]; /** Name and meaning of each map, in the language of the page. */ words: Partial<Record<Kind, { name: string; about: string; /** Names of the bands, where there are several. */ bands?: string[] }>>; image: string; rights: string; formula?: string; shape?: Shape }
   | { type: 'search'; west: number; south: number; east: number; north: number; date: string };
 export type Told =
   | { type: 'bytes'; bytes: number }
@@ -45,13 +46,13 @@ export type Told =
   | { type: 'skipped'; date: string }
   | { type: 'file'; kind: Kind; short: string; date: string; id: string; data: Blob; crc: number; about: string; rights: string }
   | { type: 'fires'; fires: Fire[]; checked: string[]; built: boolean; part: number }
-  | { type: 'end'; /** Images of the clearest dates. */ picked?: string[]; failed?: number; why?: string };
+  | { type: 'end'; /** Images of the clearest dates. */ picked?: string[]; failed?: number; why?: Key };
 
 const send = (t: Told) => (self as unknown as Worker).postMessage(t);
 countBytes((bytes) => send({ type: 'bytes', bytes }));
 keepFiles(48);
 
-class Plain extends Error {}
+class Plain extends Error { constructor(readonly why: Key) { super(why); } }
 
 async function twice<T>(work: () => Promise<T>): Promise<T> {
   try { return await work(); } catch { await new Promise((ok) => setTimeout(ok, 1200)); return work(); }
@@ -62,7 +63,8 @@ async function jpeg(px: Uint8ClampedArray, w: number, h: number, type = 'image/j
   x.putImageData(new ImageData(px as Uint8ClampedArray<ArrayBuffer>, w, h), 0, 0);
   // Missing data is light grey, as JPEG has no gaps.
   if (type === 'image/jpeg') { x.globalCompositeOperation = 'destination-over'; x.fillStyle = '#eef0f3'; x.fillRect(0, 0, w, h); }
-  return c.convertToBlob({ type, quality: 0.88 });
+  // A plot can be a few pixels of this, and JPEG would blur them into each other.
+  return c.convertToBlob({ type: w * h <= 90_000 ? 'image/png' : type, quality: 0.88 });
 }
 
 /** Red, green and blue from ESA's colour file, as reflectance. A third of the size of the three bands. */
@@ -70,7 +72,7 @@ const colour = async (s: Scene, grid: Grid) => (await readSamples(`${s.url}TCI.t
 
 async function list(t: Extract<Task, { type: 'list' }>) {
   const at = await squareFor(t.aoi, t.from, t.to, t.res);
-  if (!at) throw new Plain('No satellite images here. Sentinel-2 covers land and coasts, not open ocean.');
+  if (!at) throw new Plain('noSatellite');
   const { grid, tile } = at;
   send({ type: 'place', place: { grid, tile } });
   const small = withRes(grid, Math.max(40, Math.ceil((grid.w * grid.res) / 160 / 20) * 20));
@@ -79,7 +81,7 @@ async function list(t: Extract<Task, { type: 'list' }>) {
     letGo(day.scene.url);
     send({ type: 'found', day, small: picture });
   });
-  if (!days.length) throw new Plain(failed ? 'The satellite archive did not answer. Check your connection and try again.' : 'No satellite images of this place in this period.');
+  if (!days.length) throw new Plain(failed ? 'archiveSilent2' : 'noneInPeriod');
   if (!t.monthly) return send({ type: 'end', failed });
   const picked = await Promise.all(monthsIn(t.from, t.to).map((m) => clearestOf(days.filter((d) => d.scene.date.startsWith(m)), grid)));
   send({ type: 'end', failed, picked: picked.filter((d) => !!d).map((d) => d.scene.id) });
@@ -220,14 +222,14 @@ async function echoes({ grid, days, today }: Extract<Task, { type: 'load' }>) {
 }
 
 /** What a map needs, and how its pixels are made. Photo and Fire view keep their clouds, as everywhere on the site. */
-function recipe(kind: Kind, formula: Formula | null): { bands: FormulaBand[]; make: (v: Float32Array[], mask: Uint8Array) => { bands: (Float32Array | Uint16Array)[]; empty: number }; short: string; about: string; names: string[] } {
-  const k = kindOf(kind), index = (a: Float32Array, m: Uint8Array) => ({ bands: [withoutGaps(masked(a, m))], empty: NO_DATA }), whole = (v: Float32Array[]) => ({ bands: v.map(asWhole), empty: 0 });
-  if (kind === 'photo') return { bands: ['B04', 'B03', 'B02', 'B08'], make: whole, short: 'photo', about: k.about, names: k.bands! };
-  if (kind === 'fire') return { bands: [...FIRE_VIEW.bands], make: whole, short: 'fire', about: k.about, names: k.bands! };
-  if (kind === 'ndvi') return { bands: ['B08', 'B04'], make: ([a, b], m) => index(normDiff(a, b), m), short: 'ndvi', about: `${k.about} ${GAPS}`, names: ['NDVI'] };
-  if (kind === 'nbr') return { bands: ['B8A', 'B12'], make: ([a, b], m) => index(normDiff(a, b), m), short: 'nbr', about: `${k.about} ${GAPS}`, names: ['NBR'] };
+function recipe(kind: Kind, formula: Formula | null): { bands: FormulaBand[]; make: (v: Float32Array[], mask: Uint8Array) => { bands: (Float32Array | Uint16Array)[]; empty: number }; short: string; names: string[] } {
+  const index = (a: Float32Array, m: Uint8Array) => ({ bands: [withoutGaps(masked(a, m))], empty: NO_DATA }), whole = (v: Float32Array[]) => ({ bands: v.map(asWhole), empty: 0 });
+  if (kind === 'photo') return { bands: ['B04', 'B03', 'B02', 'B08'], make: whole, short: 'photo', names: [] };
+  if (kind === 'fire') return { bands: [...FIRE_VIEW.bands], make: whole, short: 'fire', names: [] };
+  if (kind === 'ndvi') return { bands: ['B08', 'B04'], make: ([a, b], m) => index(normDiff(a, b), m), short: 'ndvi', names: ['NDVI'] };
+  if (kind === 'nbr') return { bands: ['B8A', 'B12'], make: ([a, b], m) => index(normDiff(a, b), m), short: 'nbr', names: ['NBR'] };
   const title = titleOf(formula!);
-  return { bands: formula!.bands, make: (v, m) => index(runFormula(formula!, v), m), short: title.short, about: `Formula: ${formula!.text}, with reflectance from 0 to 1. ${detailOf(formula!.bands)} ${GAPS}`, names: [title.short] };
+  return { bands: formula!.bands, make: (v, m) => index(runFormula(formula!, v), m), short: title.short, names: [title.short] };
 }
 
 async function files(t: Extract<Task, { type: 'files' }>) {
@@ -238,9 +240,10 @@ async function files(t: Extract<Task, { type: 'files' }>) {
       const m = (await twice(() => sceneMeta(scene)))!, need = [...new Set(all.flatMap((x) => x.r.bands))];
       const [mask, ...bands] = await Promise.all([twice(() => readClasses(m, grid)).then((c) => maskFrom(c)), ...need.map((b) => twice(() => readBand(m, b, grid)))]);
       for (const { k, r } of all) {
-        const { bands: out, empty } = r.make(r.bands.map((b) => bands[need.indexOf(b)]), mask), about = `${kindOf(k).name.replace(/ \(\d bands\)/, '')}, ${scene.date}. ${r.about}${on ? ` ${OUTSIDE}` : ''} Image ${scene.id}.`;
-        const data = writeTiff({ grid, bands: out.map((b) => cutOff(b, on, empty)), empty, bandNames: r.names, about, rights: SENTINEL });
-        send({ type: 'file', kind: k, short: r.short, date: scene.date, id: scene.id, data: new Blob([data], { type: 'image/tiff' }), crc: crc32(data), about: `${about} EPSG:${epsgOf(grid)}, ${grid.res} m pixels.`, rights: SENTINEL });
+        const w = t.words[k]!;
+        const { bands: out, empty } = r.make(r.bands.map((b) => bands[need.indexOf(b)]), mask), about = `${w.name}, ${scene.date}. ${w.about} ${t.image} ${scene.id}.`;
+        const data = writeTiff({ grid, bands: out.map((b) => cutOff(b, on, empty)), empty, bandNames: w.bands ?? r.names, about, rights: t.rights });
+        send({ type: 'file', kind: k, short: r.short, date: scene.date, id: scene.id, data: new Blob([data], { type: 'image/tiff' }), crc: crc32(data), about: `${about} EPSG:${epsgOf(grid)}, ${grid.res} m.`, rights: t.rights });
       }
     } catch (e) { console.warn(e); send({ type: 'skipped', date: scene.date }); }
     letGo(scene.url);
@@ -257,7 +260,7 @@ async function search(t: Extract<Task, { type: 'search' }>) {
   const all = await filesFor(box, t.date), owner = (x: number, y: number) => all.find((f) => inside(f.outline, x, y));
   const mine = new Map<File, [number, number][]>();
   for (const s of spots) { const f = owner(...s); if (f) mine.set(f, [...(mine.get(f) ?? []), s]); }
-  if (!mine.size) throw new Plain('No image here on this date.');
+  if (!mine.size) throw new Plain('noImageDate');
   const out: Fire[] = [], checked = new Set<string>();
   let builtKnown = true;
   const day = 86_400_000, past = await findImages(+lon.toFixed(2), +lat.toFixed(2), isoDay(Date.parse(t.date) - BACK * day), isoDay(Date.parse(t.date) - GAP * day));
@@ -301,6 +304,6 @@ self.onmessage = async ({ data: t }: MessageEvent<Task>) => {
     if (t.type === 'list') await list(t); else if (t.type === 'load') await load(t); else if (t.type === 'files') await files(t); else await search(t);
   } catch (e) {
     console.warn(e);
-    send({ type: 'end', why: e instanceof Plain ? e.message : 'The satellite archive did not answer. Check your connection and try again.' });
+    send({ type: 'end', why: e instanceof Plain ? e.why : 'archiveSilent2' });
   }
 };

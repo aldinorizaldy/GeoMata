@@ -2,7 +2,7 @@ import { DOMParser } from '@xmldom/xmldom';
 import { describe, expect, it } from 'vitest';
 import { EXAMPLE_PLOTS } from '../src/exampleplots';
 import { toUtm } from '../src/lib/grid';
-import { cleanName, MOST_PLOTS, nameColumn, partsOf, readPlots } from '../src/lib/plotfile';
+import { areaColumn, cleanName, MOST_PLOTS, nameColumn, partsOf, readPlots, sizeIn } from '../src/lib/plotfile';
 import type { Pt, Shape } from '../src/lib/shape';
 import { zip } from '../src/lib/zip';
 
@@ -69,8 +69,8 @@ describe('plot files', () => {
 
   it('keep the plots that do fit, and list the others with the reason', async () => {
     const r = await read(json([all[0], { name: 'Point', geometry: { type: 'Point', coordinates: [102, 1] } }, { name: 'Line', geometry: { type: 'LineString', coordinates: [[102, 1], [102.1, 1]] } }, { name: 'Bow', geometry: { type: 'Polygon', coordinates: [[[102, 1], [102.01, 1.01], [102.01, 1], [102, 1.01], [102, 1]]] } }]));
-    expect(r.plots.map((p) => p.problem.slice(0, 16))).toEqual(['', 'Needs a boundary', 'Needs a boundary', 'The boundary cro']);
-    expect(r.plots[1].spot).toEqual([102, 1]);
+    expect(r.plots.map((p) => p.problem.slice(0, 16))).toEqual(['', '', 'Needs a boundary', 'The boundary cro']);
+    expect(r.plots.slice(1, 3).map((p) => [p.point, p.spot])).toEqual([[[102, 1], undefined], [undefined, [102, 1]]]);
     const many = await read(json(Array.from({ length: 230 }, () => all[5])));
     expect(many.plots).toHaveLength(MOST_PLOTS);
     expect(many.notes[0]).toContain('230 plots');
@@ -101,4 +101,20 @@ describe('plot files', () => {
     expect(nameColumn([{}])).toEqual({ columns: [], column: '', unclear: false });
   });
   it('clean names from outside', () => expect(cleanName(' a\n\tb\u202Ec\u0000 ')).toBe('a b c'));
+
+  it('take every point as a plot of its own, but not a label next to an area, a line or nothing', async () => {
+    const poly = { type: 'Polygon', coordinates: SIAK[0].shape[0] }, r = await read(json([
+      { name: 'many', geometry: { type: 'MultiPoint', coordinates: [[102, 1], [102.1, 1.1]] } }, { name: 'label', geometry: { type: 'GeometryCollection', geometries: [{ type: 'Point', coordinates: [102, 1] }, poly] } },
+      { name: 'empty', geometry: { type: 'Point', coordinates: [] } }, { name: 'none', geometry: null }, { name: 'mix', geometry: { type: 'GeometryCollection', geometries: [{ type: 'Point', coordinates: [102, 1] }, { type: 'LineString', coordinates: [[102, 1], [103, 1]] }] } }]));
+    expect(r.plots.map((p) => [p.name, p.point, !!p.shape, !!p.problem])).toEqual([['many 1', [102, 1], false, false], ['many 2', [102.1, 1.1], false, false], ['label', undefined, true, false], ['empty', undefined, false, true], ['none', undefined, false, true], ['mix', undefined, false, true]]);
+  });
+  it('find the column with the size in hectares', () => {
+    expect(areaColumn([{ nama: 'A', luas_ha: '1,5' }, { nama: 'B', luas_ha: '2 ha' }])).toBe('luas_ha');
+    expect(areaColumn([{ LUAS: 1.2 }, { LUAS: 3 }])).toBe('LUAS');
+    // Square metres, or no numbers.
+    expect(areaColumn([{ luas: 12000 }, { luas: 30000 }])).toBe('');
+    expect(areaColumn([{ area: 'north' }, { area: 'south' }])).toBe('');
+    expect(areaColumn([{ umur: 3 }])).toBe('');
+    expect([sizeIn('1,5 ha', 'luas'), sizeIn(20000, 'luas_m2'), sizeIn('', 'luas'), sizeIn('x', 'luas')]).toEqual([1.5, 2, NaN, NaN]);
+  });
 });

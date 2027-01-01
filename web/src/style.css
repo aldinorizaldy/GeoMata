@@ -1,7 +1,7 @@
 :root {
   color-scheme: light;
   --ink: #10131a; --soft: #5b6270; --line: #e3e6ec; --wash: #f4f6f9; --paper: #fff;
-  --accent: #1f4bff; --side: 384px;
+  --accent: #1f4bff; --side: 384px; --top: 36px;
   font: 400 16px/1.5 'Instrument Sans Variable', system-ui, sans-serif;
   color: var(--ink); background: var(--paper);
 }
@@ -9,7 +9,7 @@
 [hidden] { display: none !important; }
 /* Phones let a finger slide the whole page when anything is wider than the screen, unless it is fixed and cut off. */
 html { overflow: hidden; overscroll-behavior: none; }
-body { position: fixed; inset: 0; margin: 0; height: 100dvh; overflow: clip; }
+body { position: fixed; inset: var(--top) 0 0; margin: 0; height: calc(100dvh - var(--top)); overflow: clip; }
 #map { position: absolute; inset: 0; background: #eef0f3; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
@@ -108,7 +108,7 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
 @page { margin: 14mm; }
 @media print {
   html:has(#print > *) { overflow: visible; }
-  body:has(#print > *) { position: static; height: auto; overflow: visible; font-size: 10pt; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  body:has(#print > *) { position: static; inset: 0; height: auto; overflow: visible; font-size: 10pt; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   body:has(#print > *) > :not(#print) { display: none; }
   #print { display: block; }
   #print h1 { font-size: 20pt; }
@@ -135,8 +135,7 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
 /* The tools: one row on a computer. On a phone the search is on top and the rest within reach of the thumb. */
 #bar { position: absolute; z-index: 4; top: 12px; left: 12px; right: 12px; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; pointer-events: none; }
 #bar > *, #tools > * { pointer-events: auto; }
-#bar h1 { flex: none; width: 44px; height: 44px; justify-content: center; border-radius: 10px; background: var(--paper); }
-#bar h1, #bar button { box-shadow: 0 1px 5px rgb(16 19 26 / 0.22); }
+#bar button { box-shadow: 0 1px 5px rgb(16 19 26 / 0.22); }
 #bar button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 14px; border: 0; white-space: nowrap; }
 #bar button[aria-expanded='true'] { box-shadow: 0 0 0 2px var(--accent); }
 #bar svg { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -149,7 +148,7 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
 #share-view span:empty { display: none; }
 
 /* What a button of the row opens. */
-.menu { position: absolute; z-index: 5; top: calc(var(--bar, 56px) + 8px); left: 12px; width: 400px; max-width: calc(100% - 24px); max-height: calc(100dvh - var(--bar, 56px) - 20px); padding: 16px; overflow-y: auto; overscroll-behavior: contain; border-radius: 16px; background: var(--paper); box-shadow: 0 6px 28px rgb(16 19 26 / 0.24); }
+.menu { position: absolute; z-index: 5; top: calc(var(--bar, 56px) + 8px); left: 12px; width: 400px; max-width: calc(100% - 24px); max-height: calc(100dvh - var(--top) - var(--bar, 56px) - 20px); padding: 16px; overflow-y: auto; overscroll-behavior: contain; border-radius: 16px; background: var(--paper); box-shadow: 0 6px 28px rgb(16 19 26 / 0.24); }
 .menu > h2 { font-size: 18px; font-weight: 650; margin: 0 40px 12px 0; }
 .menu > .shut { top: 6px; right: 6px; }
 .menu h3, #hub h3 { margin: 18px 0 8px; font-size: 14px; font-weight: 600; color: var(--soft); }
@@ -245,7 +244,6 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
 }
 @media (max-width: 760px) and (min-height: 481px) {
   #bar { top: 10px; left: 10px; right: 10px; flex-wrap: nowrap; }
-  #bar h1 { display: none; }
   #to-place { flex: 1; }
   #share-view, #to-more { flex: none; margin: 0; padding: 0 12px; }
   #tools { position: fixed; left: 10px; right: 10px; bottom: calc(10px + env(safe-area-inset-bottom)); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -309,7 +307,7 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
 @media (max-width: 760px), (max-height: 480px) { .reporting :is(#key, #speed) { display: none; } }
 @media (max-width: 1000px) { :root { --side: 340px; } }
 @media (max-height: 480px) {
-  :root { --side: 300px; }
+  :root { --side: 300px; --top: 30px; }
   .panel { padding: 14px 16px 20px; }
   #bottom { bottom: 38px; }
   #bar { gap: 6px; }
@@ -390,7 +388,10 @@ progress::-moz-progress-bar { background: var(--accent); }
   #print article .figures { margin-top: 8px; }
   #print .whole :is(td, th):not(:first-child) { white-space: nowrap; }
   #print .whole thead th:not(:first-child) { white-space: normal; }
-  #print article .figures figure { width: calc(50% - 7px); }
+  /* Small enough to leave room for the sources on the same page. */
+  #print article .figures { justify-content: center; }
+  #print article .figures figure { width: 40%; }
+  #print article .note + .warn { margin-top: 8px; }
   #print .whole { font-size: 7.5pt; margin: 8px 0; }
   #print .whole th, #print .whole td { position: static; padding: 3px 6px 3px 0; white-space: normal; min-width: 0; vertical-align: top; }
   #print .whole thead { display: table-header-group; }
@@ -407,7 +408,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 #firemarks { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .three { display: grid; grid-template-columns: repeat(auto-fit, minmax(86px, 1fr)); gap: 6px; }
 .three button { padding: 0 4px; font-size: 15px; }
-#area-ways button, .three[aria-label="How many dates"] button { padding: 0 2px; font-size: 14px; white-space: nowrap; }
+#area-ways button { padding: 0 2px; font-size: 14px; line-height: 1.2; }
 .three button[aria-pressed='true'] { border-color: var(--accent); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 #area-ways { margin-top: 14px; }
 #ask[hidden] { display: none; }
@@ -531,3 +532,38 @@ progress::-moz-progress-bar { background: var(--accent); }
 @media print { #print .legend { max-width: 60%; margin-top: 4px; } #print .scale { max-width: 220px; font-size: 8pt; } }
 .layer > div:not([class]) { display: grid; gap: 8px; }
 .layer > div:not([class]):empty { display: none; }
+
+/* The plain sentence at the top of a plot. */
+.answer { font-size: 18px; line-height: 1.4; font-weight: 600; margin: 4px 0 12px; }
+#offer { display: grid; gap: 6px; margin-bottom: 16px; }
+.answered #plots-body :is(.answer, .why) { display: none; }
+.plotlist .says-it { color: var(--ink); font-size: 15px; }
+@media print { #print .answer { font-size: 13pt; margin: 8px 0; } }
+
+/* The name, what the site is, and the language. It has a line of its own above the map. */
+#brand { position: fixed; z-index: 6; top: 0; left: 0; right: 0; height: var(--top); display: flex; align-items: center; gap: 10px; padding: 0 6px 0 12px; background: var(--paper); border-bottom: 1px solid var(--line); }
+#brand h1 { flex: none; gap: 7px; font-size: 17px; }
+#brand p { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(10px, 2.9vw, 14px); color: var(--soft); }
+#langs { flex: none; display: flex; }
+#langs button { min-height: 0; height: calc(var(--top) - 6px); padding: 0 9px; border: 0; border-radius: 7px; font-size: 13px; color: var(--soft); }
+#langs button[aria-pressed='true'] { background: var(--wash); color: var(--accent); font-weight: 680; }
+@media (max-width: 760px) { #brand { gap: 7px; padding-left: 9px; } #brand h1 { font-size: 15px; gap: 5px; } #brand p { white-space: normal; font-size: 11.5px; line-height: 1.2; max-height: 2.4em; } #brand img { width: 19px; height: 19px; } #langs button { padding: 0 7px; } }
+.about-link { display: flex; align-items: center; min-height: 44px; font-weight: 580; }
+
+/* The page that explains how it works. */
+html.reading { overflow: auto; }
+.reading body { position: static; height: auto; overflow: visible; padding-top: var(--top); }
+.reading main { max-width: 720px; margin: 0 auto; padding: 24px 20px 64px; }
+.reading main h1 { display: block; font-size: 28px; margin: 12px 0 14px; }
+.reading main h2 { font-size: 20px; margin: 30px 0 8px; }
+.reading main p, .reading main li { margin-bottom: 10px; }
+.reading main ul { list-style: disc; padding-left: 20px; }
+.reading .scroll { overflow-x: auto; }
+.reading th, .reading td { text-align: left; vertical-align: top; padding: 8px 14px 8px 0; white-space: normal; }
+
+#second { display: grid; gap: 8px; margin: 10px 0 16px; }
+@media (max-width: 640px) { .reading th, .reading td { font-size: 13px; padding-right: 8px; } .reading td { font-weight: 400; } .reading table { table-layout: fixed; width: 100%; } .reading th, .reading td { width: auto; white-space: normal; overflow-wrap: anywhere; } .reading thead th { font-size: 12px; } }
+#second[hidden] { display: none; }
+.whole thead th:nth-child(n+5) { min-width: 104px; }
+.reading table thead th, .reading table td { text-align: left; }
+.reading table td { font-weight: 400; }

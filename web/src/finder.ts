@@ -8,6 +8,7 @@ import { extent, type Bounds } from './lib/shape';
 import { warn } from './report';
 import { keepSheet, roomBeside } from './room';
 import type { Task, Told } from './series.worker';
+import { tx } from './lib/text';
 
 /** Widest screen that is searched at once, in metres. The smaller copies of the images could lose small fires. */
 const WIDEST = 60_000;
@@ -66,10 +67,10 @@ export class Finder {
     const [west, south, east, north] = this.bounds;
     this.problem = ''; this.bytes = 0;
     const w = this.worker = new Worker(new URL('./series.worker.ts', import.meta.url), { type: 'module' });
-    w.onerror = (e) => { console.error(e.message); if (this.worker === w) { this.stop(); this.problem = 'This browser could not search the image.'; this.render(); } };
+    w.onerror = (e) => { console.error(e.message); if (this.worker === w) { this.stop(); this.problem = tx.searchFailed; this.render(); } };
     w.onmessage = ({ data: m }: MessageEvent<Told>) => {
       if (this.worker !== w) return;
-      if (m.type === 'bytes') { this.bytes = m.bytes; const p = this.body.querySelector('.busy'); if (p) p.textContent = `Searching… ${Math.round(m.bytes / 1e6)} MB`; }
+      if (m.type === 'bytes') { this.bytes = m.bytes; const p = this.body.querySelector('.busy'); if (p) p.textContent = tx.searchingMb(Math.round(m.bytes / 1e6)); }
       if (m.type === 'fires') this.found = m;
       if (m.type === 'end') { this.stop(); this.problem = m.why ?? ''; this.render(); }
     };
@@ -81,17 +82,17 @@ export class Finder {
   private get shown() { return (this.found?.fires ?? []).filter((f) => f.sure || this.unsure); }
 
   private render() {
-    const day = el('p', {}, el('b', { textContent: longDate(this.day) })), again = () => button('Search this screen', () => { this.found = null; this.chosen = null; this.search(); }, 'main');
-    if (this.worker) { const p = note('Searching…'); p.classList.add('busy'); p.setAttribute('role', 'status'); this.body.replaceChildren(day, p, button('Stop', () => { this.stop(); this.render(); })); this.draw(); return; }
+    const day = el('p', {}, el('b', { textContent: longDate(this.day) })), again = () => button(tx.searchScreen, () => { this.found = null; this.chosen = null; this.search(); }, 'main');
+    if (this.worker) { const p = note(tx.searching); p.classList.add('busy'); p.setAttribute('role', 'status'); this.body.replaceChildren(day, p, button(tx.stop, () => { this.stop(); this.render(); })); this.draw(); return; }
     if (!this.found) {
       const size = extent(this.bounds), large = Math.max(...size) > WIDEST, v = Math.round(searchMegabytes(size)), go = again();
       go.disabled = large;
-      this.body.replaceChildren(day, ...(this.problem ? [warn(this.problem)] : []), large ? warn(`This screen shows ${Math.round(Math.max(...size) / 1000)} km. Zoom in to ${WIDEST / 1000} km or less, so that small fires are not lost.`) : el('p', {}, 'About ', el('b', { textContent: `${v} MB` }), ` for the part of the map in sight, and up to ${3 * v} MB where there are many fires.`), ...(!large && 3 * v > MUCH_DATA ? [warn('That is a lot on a mobile plan. Zoom in for less.')] : []), go, note(FIRE_NOTE));
+      this.body.replaceChildren(day, ...(this.problem ? [warn(this.problem)] : []), large ? warn(tx.screenTooWide(Math.round(Math.max(...size) / 1000), WIDEST / 1000)) : el('p', {}, tx.about_, el('b', { textContent: `${v} MB` }), tx.forSight(3 * v)), ...(!large && 3 * v > MUCH_DATA ? [warn(tx.lotMobile)] : []), go, note(FIRE_NOTE));
       this.draw();
       return;
     }
     const { fires, checked, built, part } = this.found, sure = fires.filter((f) => f.sure), rest = fires.length - sure.length, list = this.shown;
-    const total = el('p', {}, el('b', { textContent: sure.length ? `${sure.length} place${sure.length === 1 ? '' : 's'} with possible active fire` : 'No possible active fire found' }), sure.length ? `, ${hectares(sure.reduce((s, f) => s + f.hectares, 0))} in total.` : '.');
+    const total = el('p', {}, el('b', { textContent: sure.length ? tx.firesFound(sure.length) : tx.noFire }), sure.length ? tx.inTotal(hectares(sure.reduce((s, f) => s + f.hectares, 0))) : '.');
     total.setAttribute('role', 'status');
     const more = el('input', { type: 'checkbox', checked: this.unsure });
     more.onchange = () => { this.unsure = more.checked; this.render(); };
@@ -100,13 +101,13 @@ export class Finder {
       document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60_000);
     };
     const top = $('fires').scrollTop;
-    this.body.replaceChildren(day, total, note(`Searched with ${Math.max(1, Math.round(this.bytes / 1e6))} MB, at 20 m detail.`),
-      ...(part < 0.98 ? [warn(`Only ${Math.round(part * 100)}% of this screen has an image on this date.`)] : []), ...(built ? [] : [warn('The map of buildings did not load, so hot roofs may be in the list.')]),
-      ...(rest ? [el('label', { className: 'choice' }, more, el('span', { textContent: `Show uncertain ones (${rest})` }))] : []),
-      el('ul', { className: 'firelist' }, ...list.slice(0, MOST).map((f) => { const b = button('', () => this.pick(f)); b.append(el('b', { textContent: `${hectares(f.hectares)}${f.sure ? '' : ', uncertain'}` }), el('span', { textContent: `${f.lat.toFixed(4)}, ${f.lon.toFixed(4)}, ${longDate(f.date)}` }), ...(f.doubt ? [el('span', { textContent: f.doubt })] : [])); b.setAttribute('aria-current', String(f === this.chosen)); return el('li', {}, b); })),
-      ...(list.length > MOST ? [note(`And ${list.length - MOST} smaller ones, on the map and in the files.`)] : []),
-      ...(list.length ? [el('div', { className: 'buttons' }, button('Table (CSV)', () => save('csv')), button('Map file (GeoJSON)', () => save('geojson')))] : []),
-      note(FIRE_NOTE), note(`Uncertain ones lie within 160 m of buildings, or were already hot on an earlier date${checked.length ? ` (looked at ${checked.map(longDate).join(', ')})` : ''}. Some of the others can still be hot roofs, factories, gas flares or burning of field waste.`),
+    this.body.replaceChildren(day, total, note(tx.searchedMb(Math.max(1, Math.round(this.bytes / 1e6)))),
+      ...(part < 0.98 ? [warn(tx.onlyPart(Math.round(part * 100)))] : []), ...(built ? [] : [warn(tx.noBuildings)]),
+      ...(rest ? [el('label', { className: 'choice' }, more, el('span', { textContent: tx.showUncertain(rest) }))] : []),
+      el('ul', { className: 'firelist' }, ...list.slice(0, MOST).map((f) => { const b = button('', () => this.pick(f)); b.append(el('b', { textContent: `${hectares(f.hectares)}${f.sure ? '' : tx.uncertainTag}` }), el('span', { textContent: `${f.lat.toFixed(4)}, ${f.lon.toFixed(4)}, ${longDate(f.date)}` }), ...(f.doubt ? [el('span', { textContent: f.doubt })] : [])); b.setAttribute('aria-current', String(f === this.chosen)); return el('li', {}, b); })),
+      ...(list.length > MOST ? [note(tx.smallerOnes(list.length - MOST))] : []),
+      ...(list.length ? [el('div', { className: 'buttons' }, button(tx.tableCsv, () => save('csv')), button(tx.mapGeojson, () => save('geojson')))] : []),
+      note(FIRE_NOTE), note(tx.uncertainWhy(checked.map(longDate).join(', '))),
       again());
     $('fires').scrollTop = top;
     this.draw();

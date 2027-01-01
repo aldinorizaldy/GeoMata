@@ -1,6 +1,7 @@
 /** What the numbers count: open water, land, and hectares. No I/O. */
 import type { Grid } from './grid';
 import { WATER } from './scenes';
+import { tx } from './text';
 
 /** Values of `from` looked up at every cell of `to`. Both cover the same square at different pixel sizes. */
 export function sampleOn(to: Grid, from: Grid, values: ArrayLike<number>): Float32Array {
@@ -33,9 +34,9 @@ export function area(values: ArrayLike<number>, res: number, test: (v: number) =
 }
 
 export const SLOPES = [
-  { name: 'Flat, under 3°', from: 0, to: 3 },
-  { name: 'Gentle, 3 to 8°', from: 3, to: 8 },
-  { name: 'Moderate, 8 to 15°', from: 8, to: 15 },
-  { name: 'Steep, 15 to 25°', from: 15, to: 25 },
-  { name: 'Very steep, over 25°', from: 25, to: 91 },
+  { name: tx.sFlat, from: 0, to: 3 },
+  { name: tx.sGentle, from: 3, to: 8 },
+  { name: tx.sModerate, from: 8, to: 15 },
+  { name: tx.sSteep, from: 15, to: 25 },
+  { name: tx.sVery, from: 25, to: 91 },
 ];

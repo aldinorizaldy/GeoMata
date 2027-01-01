@@ -13,13 +13,14 @@ import { CAUTION, GAPS, KINDS, OUTSIDE, SENTINEL, type Kind } from './lib/mapkin
 import { TERRAIN_RES } from './lib/terrain';
 import { zip, type Packed } from './lib/zip';
 import type { LayerId } from './link';
+import { num, tx } from './lib/text';
 
-const COVER = 'Land cover: Impact Observatory, Microsoft and Esri, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/';
-const GROUND = 'Elevation: Terrain Tiles on AWS, from SRTM and others, https://github.com/tilezen/joerd/blob/master/docs/attribution.md';
+const COVER = tx.coverSource;
+const GROUND = tx.heightSource;
 const rightsOf = (id: Kind) => (id === 'cover' ? COVER : id === 'elevation' || id === 'slope' ? GROUND : SENTINEL);
 const shareOfGaps = ({ bands: [b], empty }: Pick<Tiff, 'bands' | 'empty'>) => (b as Uint8Array).reduce((n, v) => n + (v === empty ? 1 : 0), 0) / b.length;
 const mapOf = (l: LayerId): Kind => (l === 'infrared' || l === 'radar' || l === 'map' ? 'photo' : l);
-const megabytes = (b: number) => (b < 1e5 ? 'under 0.1 MB' : `about ${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`);
+const megabytes = (b: number) => (b < 1e5 ? tx.tinyMb : tx.someMb(num(b / 1e6, b < 1e7 ? 1 : 0, b < 1e7 ? 1 : 0)));
 const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
 
 /** What the page around it knows. */
@@ -31,7 +32,7 @@ export class MapFiles {
   private ticks = new Map<Kind, HTMLInputElement>();
   private rows = new Map<Kind, HTMLElement>();
   private fine = el('input', { type: 'checkbox' });
-  private fineRow = el('div', {}, el('label', { className: 'choice' }, this.fine, el('span', { textContent: '10 m, larger download' })), note('The report uses 20 m for boxes over 5 km, so hectares counted from 10 m files can differ a little.'));
+  private fineRow = el('div', {}, el('label', { className: 'choice' }, this.fine, el('span', { textContent: tx.tenM })), note(tx.tenMWhy));
   private size = note('');
   private button = el('button', { type: 'button', className: 'main' });
   private busy = false;
@@ -47,7 +48,7 @@ export class MapFiles {
     this.fine.onchange = () => this.sum();
     this.button.onclick = () => void this.save();
     this.size.setAttribute('aria-live', 'polite');
-    $('mapfiles').append(note('For QGIS, ArcGIS and other map software.'), ...this.rows.values(), this.fineRow, this.size, this.button);
+    $('mapfiles').append(note(tx.forGis), ...this.rows.values(), this.fineRow, this.size, this.button);
     $('save-tiff').onclick = () => this.toggle(!!$('mapfiles').hidden);
   }
 
@@ -66,7 +67,7 @@ export class MapFiles {
     if ($('mapfiles').hidden || !data.grid) return;
     const can = (id: Kind) => (id === 'change' ? !!data.pair() : id === 'cover' ? !data.failed.has('cover') : id === 'elevation' || id === 'slope' ? !data.failed.has('terrain') : id === 'custom' ? !!data.own : true);
     for (const [id, row] of this.rows) { row.hidden = !can(id); if (row.hidden) this.ticks.get(id)!.checked = false; }
-    this.rows.get('cover')!.querySelector('span')!.textContent = `Land cover, ${data.shownYear}`;
+    this.rows.get('cover')!.querySelector('span')!.textContent = `${tx.landCover}, ${data.shownYear}`;
     if (data.own) this.rows.get('custom')!.querySelector('span')!.textContent = titleOf(data.own.formula).name;
     this.fineRow.hidden = data.grid.res <= 10;
     if (this.fineRow.hidden) this.fine.checked = false;
@@ -83,8 +84,8 @@ export class MapFiles {
     const g = this.fine.checked ? withRes(grid, 10) : grid, ground = withRes(grid, TERRAIN_RES);
     const files = kinds.reduce((n, k) => n + (k.dated ? this.dates : 1), 0);
     const bytes = kinds.reduce((n, k) => n + tiffSize(k.id === 'elevation' || k.id === 'slope' ? ground : g, k.bytes) * (k.dated ? this.dates : 1), 0);
-    this.size.textContent = files ? `${files} file${files > 1 ? 's' : ''}, ${megabytes(bytes)}${this.packed(files, kinds) ? ', in one zip' : ''}.` : 'Tick at least one map.';
-    this.button.textContent = files > 1 ? 'Save the files' : 'Save the file';
+    this.size.textContent = files ? `${files} file${files > 1 ? 's' : ''}, ${megabytes(bytes)}${this.packed(files, kinds) ? tx.inZip : ''}.` : tx.tickMap;
+    this.button.textContent = files > 1 ? tx.saveFiles : tx.saveFile;
     this.button.disabled = !files;
   }
 
@@ -101,19 +102,19 @@ export class MapFiles {
     // Lets the page draw between two heavy steps.
     const breathe = async () => { await new Promise((r) => setTimeout(r, 20)); if (!this.around.open()) throw new Stopped(); };
     try {
-      say('Loading…');
+      say(tx.loading);
       const data = await this.load(kinds.map((k) => k.id), this.fine.checked, say);
       const files: Packed[] = [], total = kinds.reduce((n, k) => n + (k.dated ? data.pair()?.length ?? 1 : 1), 0);
       const shots: Shot[] = data.pair() ?? [data.now!], days = shots.map((s) => s.photo.scene.date), text = new TextEncoder(), about: string[] = [];
       const add = async (k: (typeof KINDS)[number], when: string, make: () => Omit<Tiff, 'about' | 'rights'>, scene = '') => {
         const title = k.id === 'custom' ? titleOf(data.own!.formula) : { name: k.name, short: k.id, what: '' };
-        say(`Making file ${about.length + 1} of ${total}…`);
+        say(tx.makingFile(about.length + 1, total));
         await breathe();
         const name = `${fileName(this.around.name(), when, title.short)}.tif`, t = make(), on = data.inside(t.grid);
         // The files hold the same land as the numbers. The report keeps its own values.
         if (on) t.bands = t.bands.map((b) => cutOff(b.slice(), on, t.empty));
-        const words = `${title.name.replace(/ \(\d bands\)/, '')}${when ? `, ${when}` : ''}. ${k.id === 'custom' ? `Formula: ${data.own!.formula.text}, with reflectance from 0 to 1. ${detailOf(data.own!.formula.bands)}`.trim() : k.about}${k.bytes === 4 && k.id !== 'elevation' && k.id !== 'slope' ? ` ${GAPS}` : ''}${k.id === 'change' ? ' So are snow, and water on both dates.' : ''}${on ? ` ${OUTSIDE}` : ''}${scene ? ` Image ${scene}.` : ''}`;
-        about.push(`${name}\n  ${words}\n  EPSG:${epsgOf(t.grid)}, ${t.grid.res} m pixels, ${t.grid.w} x ${t.grid.h}, ${percent(shareOfGaps(t))} no data`);
+        const words = `${title.name.replace(/ \(\d bands?\)/, '')}${when ? `, ${when}` : ''}. ${k.id === 'custom' ? tx.formulaAbout(data.own!.formula.text, detailOf(data.own!.formula.bands)).trim() : k.about}${k.bytes === 4 && k.id !== 'elevation' && k.id !== 'slope' ? ` ${GAPS}` : ''}${k.id === 'change' ? tx.soSnow : ''}${on ? ` ${OUTSIDE}` : ''}${scene ? tx.imageId(scene) : ''}`;
+        about.push(`${name}\n  ${words}\n  EPSG:${epsgOf(t.grid)}, ${tx.pixelsNoData(t.grid.res, t.grid.w, t.grid.h, percent(shareOfGaps(t)))}`);
         files.push({ name, data: writeTiff({ ...t, about: words, rights: rightsOf(k.id) }) });
         if (k.id === 'cover') files.push({ name: `${name}.aux.xml`, data: text.encode(classNames(new Map(CLASSES.map((c) => [c.id, c.name])))) });
       };
@@ -124,15 +125,15 @@ export class MapFiles {
         else if (id === 'nbr') for (const s of shots) await add(k, s.photo.scene.date, () => { const [b12, b8a] = data.fire(s)!; return { grid: s.photo.grid, bands: [withoutGaps(masked(normDiff(b8a, b12), s.photo.mask))], empty: NO_DATA, bandNames: ['NBR'] }; }, s.photo.scene.id);
         else if (id === 'ndvi' || id === 'ndwi' || id === 'ndbi') for (const s of shots) await add(k, s.photo.scene.date, () => ({ grid: s.photo.grid, bands: [withoutGaps(data.index(id, s)!)], empty: NO_DATA, bandNames: [id.toUpperCase()] }), s.photo.scene.id);
         else if (id === 'custom') for (const s of shots) await add(k, s.photo.scene.date, () => ({ grid: s.photo.grid, bands: [withoutGaps(data.custom(s)!)], empty: NO_DATA, bandNames: [titleOf(data.own!.formula).short] }), s.photo.scene.id);
-        else if (id === 'change') await add(k, days.join(' to '), () => ({ grid: data.grid!, bands: [withoutGaps(data.change()!)], empty: NO_DATA, bandNames: ['NDVI change'] }), shots.map((s) => s.photo.scene.id).join(' and '));
-        else if (id === 'cover') await add(k, String(data.shownYear), () => ({ grid: data.grid!, bands: [data.cover.get(data.shownYear)!.map((v) => (KNOWN.has(v) ? v : 0))], empty: 0, bandNames: ['Land cover class'], colours: KNOWN }));
-        else await add(k, '', () => ({ grid: data.terrain!.grid, bands: [withoutGaps(data.terrain![id])], empty: NO_DATA, bandNames: [id === 'slope' ? 'Slope, degrees' : 'Elevation, metres'] }));
+        else if (id === 'change') await add(k, days.join(' to '), () => ({ grid: data.grid!, bands: [withoutGaps(data.change()!)], empty: NO_DATA, bandNames: [tx.ndviChange] }), shots.map((s) => s.photo.scene.id).join(' and '));
+        else if (id === 'cover') await add(k, String(data.shownYear), () => ({ grid: data.grid!, bands: [data.cover.get(data.shownYear)!.map((v) => (KNOWN.has(v) ? v : 0))], empty: 0, bandNames: [tx.coverClass], colours: KNOWN }));
+        else await add(k, '', () => ({ grid: data.terrain!.grid, bands: [withoutGaps(data.terrain![id])], empty: NO_DATA, bandNames: [id === 'slope' ? tx.slopeDegrees : tx.heightMetres] }));
       }
       await breathe();
       if (!this.packed(total, kinds)) this.around.download(new Blob([files[0].data], { type: 'image/tiff' }), files[0].name);
       else {
         const rights = [...new Set(kinds.map((k) => rightsOf(k.id)))];
-        const read = [`Map files from GeoMata${this.around.name() ? ` for ${this.around.name()}` : ''}`, this.around.link(), '', ...about, '', 'Sources and licences', ...rights, '', CAUTION, ''].join('\r\n');
+        const read = [tx.filesFrom(this.around.name()), this.around.link(), '', ...about, '', tx.sources, ...rights, '', CAUTION, ''].join('\r\n');
         files.push({ name: 'about-these-files.txt', data: text.encode(`\ufeff${read}`) });
         this.around.download(new Blob(zip(files), { type: 'application/zip' }), `${fileName(this.around.name(), days.join(' to '), 'maps')}.zip`);
       }
@@ -143,7 +144,7 @@ export class MapFiles {
       this.look = () => {};
       for (const t of [...this.ticks.values(), this.fine]) t.disabled = false;
       this.sum();
-      if (this.failed) { this.failed = false; say('The files could not be made. Check your connection and try again, or tick fewer maps.'); }
+      if (this.failed) { this.failed = false; say(tx.filesFailed); }
     }
   }
   private failed = false;
@@ -166,7 +167,7 @@ export class MapFiles {
         if (kinds.includes('change')) parts.push([!!data.terrain || data.failed.has('terrain'), false]);
         if (parts.some(([, bad]) => bad)) return no(new Error('A part did not load.'));
         const done = parts.filter(([d]) => d).length;
-        if (done === parts.length) ok(); else say(`Loading${fine ? ' 10 m data' : ''}, ${done} of ${parts.length} parts…`);
+        if (done === parts.length) ok(); else say(tx.loadingParts(!!fine, done, parts.length));
       };
     });
     here.catch(() => {});

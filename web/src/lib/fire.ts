@@ -1,8 +1,9 @@
 /** Fire view, and possible active fires on one image. No I/O. */
+import { type Key, tx } from './text';
 
 /** Reflectance that fills each colour of Fire view: B12 as red, B8A as green, B04 as blue. Fixed, so that dates can be compared. */
 export const FIRE_VIEW = { bands: ['B12', 'B8A', 'B04'], full: [0.5, 0.5, 0.25] } as const;
-export const FIRE_LEGEND = 'Bright orange or pink can be active fire. Purple or dark brown can be burned land. Green is plants. Thick smoke still hides the ground.';
+export const FIRE_LEGEND = tx.fireHelp;
 
 /** Fire view as colours. Cloud and smoke stay visible. Only missing data is left empty. */
 export function paintFire(bands: ArrayLike<number>[], scale = 1): Uint8ClampedArray {
@@ -68,7 +69,7 @@ export const SAME_PLACE = 3;
 
 /** Why a hot group may be no fire. Empty when nothing speaks against it. */
 export type Doubt = '' | 'built' | 'before';
-export const DOUBTS: Record<Exclude<Doubt, ''>, string> = { built: 'Close to buildings. It can be a hot roof, a furnace or burning waste.', before: 'The same place was already hot on an earlier date, as roofs and factories often are.' };
+export const DOUBTS: Record<Exclude<Doubt, ''>, Key> = { built: 'doubtRoof', before: 'doubtBefore' };
 
 export interface Judged extends Group { doubt: Doubt }
 

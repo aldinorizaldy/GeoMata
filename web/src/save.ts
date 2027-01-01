@@ -8,22 +8,21 @@ import { CAUTION } from './lib/mapkinds';
 import type { SiteData } from './data';
 import { MapFiles } from './mapfiles';
 import { rows, warn } from './report';
-import type { Aoi } from './lib/grid';
 import { mapsOf, type Part } from './lib/parts';
 import { today, type LayerId } from './link';
 import type { Land } from './full';
 import type { SeriesPanel } from './series';
 import type { TrendPanel } from './trend-panel';
+import { coords, listed, num, tx } from './lib/text';
 
-const CREDITS = 'Contains modified Copernicus Sentinel data, processed by ESA, hosted by Element 84 on AWS. Land cover: Impact Observatory, Microsoft and Esri, CC BY 4.0. Elevation: Terrain Tiles on AWS, from SRTM and others. Tree loss: Hansen Global Forest Change 2000-2025 v1.13, University of Maryland, CC BY 4.0.';
+const CREDITS = tx.credits;
 
-const coords = (v: Aoi) => `${Math.abs(v.lat).toFixed(5)}° ${v.lat < 0 ? 'S' : 'N'}, ${Math.abs(v.lon).toFixed(5)}° ${v.lon < 0 ? 'W' : 'E'}`;
-const sizeOf = ({ aoi: v, shape, hectares: ha }: Land) => (shape ? hectares(ha) : `${v.size / 1000} × ${v.size / 1000} km, ${ha.toLocaleString('en')} ha`);
+const sizeOf = ({ aoi: v, shape, hectares: ha }: Land) => (shape ? hectares(ha) : `${num(v.size / 1000)} × ${num(v.size / 1000)} km, ${num(ha)} ha`);
 
-const RADAR = 'Radar: Copernicus Sentinel-1 RTC from Microsoft Planetary Computer, CC BY 4.0.';
+const RADAR = tx.creditsRadar;
 
 /** What the page around it knows. */
-interface Around { /** The land the files describe. Null while there is no report. */ land(): Land | null; /** Brings the numbers in line with the map now on show. */ fresh(): void; name(): string; link(): string; /** True once every number is final. */ ready(): boolean; series(): SeriesPanel; /** What was ticked. */ parts(): Part[]; /** Those that are not in the rows of many dates. */ still(): Part[] }
+interface Around { /** The land the files describe. Null while there is no report. */ land(): Land | null; /** Brings the numbers in line with the map now on show. */ fresh(): void; name(): string; link(): string; /** True once every number is final. */ ready(): boolean; /** The plain sentence of a plot, or nothing. */ answer(): string; series(): SeriesPanel; /** What was ticked. */ parts(): Part[]; /** Those that are not in the rows of many dates. */ still(): Part[] }
 
 export class Save {
   private get credits() { return this.around.parts().includes('radar') ? `${CREDITS} ${RADAR}` : CREDITS; }
@@ -50,7 +49,7 @@ export class Save {
     const ready = this.around.ready(), { extras } = this.around.series();
     if (extras.parentElement !== $('save-more')) $('save-more').replaceChildren(extras);
     for (const id of ['save-image', 'save-pdf', 'save-csv', 'save-tiff']) $<HTMLButtonElement>(id).disabled = !ready;
-    $('save-note').textContent = ready ? '' : 'Ready to save once the image and numbers have loaded.';
+    $('save-note').textContent = ready ? '' : tx.readySoon;
     if (!ready) this.files.toggle(false);
     this.files.update();
   }
@@ -59,19 +58,19 @@ export class Save {
     this.around.fresh();
     if (!this.around.land() || !this.around.ready()) return this.update();
     $('save-note').textContent = '';
-    try { await job(); } catch (e) { console.error(e); $('save-note').textContent = 'That did not work in this browser. Try again, or open the site in Chrome or Safari.'; }
+    try { await job(); } catch (e) { console.error(e); $('save-note').textContent = tx.notInBrowser; }
   }
 
   private download(blob: Blob, name: string) {
     const url = URL.createObjectURL(blob), a = el('a', { href: url, download: name });
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    $('save-note').textContent = `Saved ${name} to your downloads.${this.around.land()?.shape ? ' It shows your land, so share it with care.' : ''}`;
+    $('save-note').textContent = tx.savedLand(name, !!this.around.land()?.shape);
   }
 
   private async image() {
     const land = this.around.land()!, v = land.aoi, id = this.layers.id, map = figure(this.layers, id);
-    if (!map) { $('save-note').textContent = 'This layer is still loading. Try again in a moment.'; return; }
+    if (!map) { $('save-note').textContent = tx.stillLoading; return; }
     await document.fonts.ready;
     const P = 48, c = document.createElement('canvas');
     c.width = map.width + 2 * P; c.height = map.height + 600;
@@ -83,11 +82,12 @@ export class Save {
       x.font = font(size, weight); x.fillStyle = color;
       for (const l of wrap(x, text, map.width)) { x.fillText(l, P, y); y += line; }
     };
-    write(this.name || coords(v), 42, 650, '#10131a', 52);
-    write([this.layers.nameOf(id), this.name && coords(v), sizeOf(land)].filter(Boolean).join(' · '), 24, 400, '#5b6270', 34);
+    write(this.name || coords(v.lat, v.lon), 42, 650, '#10131a', 52);
+    write([this.layers.nameOf(id), this.name && coords(v.lat, v.lon), sizeOf(land)].filter(Boolean).join(' · '), 24, 400, '#5b6270', 34);
+    if (land.approximate) write(tx.approximate, 24, 400, '#5b6270', 34);
     y += 16;
     x.drawImage(map, P, y); y += map.height + 20;
-    write(`GeoMata · ${CREDITS} North is up.`, 18, 400, '#5b6270', 26);
+    write(tx.imageFoot(tx.credits), 18, 400, '#5b6270', 26);
     const blob = await new Promise<Blob | null>((ok) => crop(c, y + P - 8).toBlob(ok, 'image/png'));
     if (!blob) throw new Error('No image');
     this.download(blob, `${fileName(this.name, this.day, id === 'custom' && this.layers.own ? titleOf(this.layers.own.formula).short : id)}.png`);
@@ -96,26 +96,28 @@ export class Save {
   private csv() {
     const land = this.around.land()!, v = land.aoi, many = this.around.series().several, { now, then } = many ? { now: undefined, then: undefined } : this.layers;
     const about: Row[] = [
-      ...(this.name ? [{ section: 'Site', item: 'Name', value: this.name }] : []),
-      { section: 'Site', item: 'Centre latitude', value: v.lat, unit: 'degrees' },
-      { section: 'Site', item: 'Centre longitude', value: v.lon, unit: 'degrees' },
-      { section: 'Site', item: 'Area', value: land.hectares, unit: 'ha' },
-      ...[now, then].filter((s) => !!s).map((s): Row => ({ section: 'Site', item: 'Satellite image', date: s.photo.scene.date, value: s.photo.scene.id })),
-      ...(!many && this.around.parts().includes('radar') ? this.layers.echoes ?? [] : []).map((e): Row => ({ section: 'Site', item: 'Radar image', date: e.day, value: `Sentinel-1, path ${e.track}` })),
-      ...[now, then].filter((s) => s?.photo.hazy).map((s): Row => ({ section: 'Site', item: 'Warning', date: s!.photo.scene.date, value: 'Hazy image, vegetation numbers are not reliable' })),
+      ...(this.name ? [{ section: tx.site, item: tx.name, value: this.name }] : []),
+      { section: tx.site, item: tx.centreLat, value: v.lat, unit: tx.degrees },
+      { section: tx.site, item: tx.centreLon, value: v.lon, unit: tx.degrees },
+      { section: tx.site, item: tx.area, value: land.hectares, unit: 'ha' },
+      ...(land.approximate ? [{ section: tx.site, item: tx.noteWord, value: tx.approximate }] : []),
+      ...(this.around.answer() ? [{ section: tx.site, item: tx.answerWord, value: this.around.answer() }] : []),
+      ...[now, then].filter((s) => !!s).map((s): Row => ({ section: tx.site, item: tx.satelliteImage, date: s.photo.scene.date, value: s.photo.scene.id })),
+      ...(!many && this.around.parts().includes('radar') ? this.layers.echoes ?? [] : []).map((e): Row => ({ section: tx.site, item: tx.radarImage, date: e.day, value: tx.radarPath(e.track) })),
+      ...[now, then].filter((s) => s?.photo.hazy).map((s): Row => ({ section: tx.site, item: tx.warning, date: s!.photo.scene.date, value: tx.hazyUnreliable })),
     ];
     const over = (this.around.parts().includes('trend') ? this.trend.points : []).flatMap((p): Row[] => [
-      { section: 'Vegetation over time', item: 'Average NDVI on land', date: p.date, value: p.mean },
-      { section: 'Vegetation over time', item: 'NDVI, 10th percentile', date: p.date, value: p.p10 },
-      { section: 'Vegetation over time', item: 'NDVI, 90th percentile', date: p.date, value: p.p90 },
+      { section: tx.vegTime, item: tx.ndviLand, date: p.date, value: p.mean },
+      { section: tx.vegTime, item: tx.ndvi10, date: p.date, value: p.p10 },
+      { section: tx.vegTime, item: tx.ndvi90, date: p.date, value: p.p90 },
     ]);
-    const end: Row[] = [{ section: 'About', item: 'Link', value: this.around.link() }, { section: 'About', item: 'Sources', value: this.credits }, { section: 'About', item: 'Note', value: CAUTION }];
+    const end: Row[] = [{ section: tx.aboutWord, item: tx.link, value: this.around.link() }, { section: tx.aboutWord, item: tx.sourcesWord, value: this.credits }, { section: tx.aboutWord, item: tx.noteWord, value: CAUTION }];
     this.download(new Blob([toCsv([...about, ...rows, ...this.around.series().rows(), ...over, ...end])], { type: 'text/csv;charset=utf-8' }), `${fileName(this.name, this.day)}.csv`);
   }
 
   private async pdf() {
     await document.fonts.ready;
-    $('save-note').textContent = 'Making the report…';
+    $('save-note').textContent = tx.makingReport;
     const images = this.build(await this.around.series().pictures());
     await Promise.all(images.map((i) => i.decode()));
     this.built = true;
@@ -151,17 +153,18 @@ export class Save {
       const chart = $('trend-chart').cloneNode(true) as HTMLElement;
       chart.removeAttribute('id');
       chart.querySelectorAll('.tip, .cross, .dot:not(.small), details').forEach((n) => n.remove());
-      sections.push(el('section', {}, el('h2', { textContent: 'Vegetation over time' }), chart));
+      sections.push(el('section', {}, el('h2', { textContent: tx.vegTime }), chart));
     }
     const warnings = [...[...$('image').querySelectorAll('.warn')].map((n) => n.cloneNode(true)), ...[...missing, ...paper.warnings].map(warn)];
     box.append(
-      el('header', {}, el('h1', { textContent: this.name || 'Site report' }), el('p', { textContent: `${coords(v)} · ${sizeOf(land)} · ${series.several ? series.period : `${days.length > 1 ? 'Images' : 'Image'} of ${days.map(longDate).join(' and ')}`}` })),
+      el('header', {}, el('h1', { textContent: this.name || tx.siteReport }), el('p', { textContent: `${coords(v.lat, v.lon)} · ${sizeOf(land)} · ${series.several ? series.period : tx.imagesOf(days.length, listed(days.map(longDate)))}` })),
+      ...(this.around.answer() ? [el('p', { className: 'answer', textContent: this.around.answer() })] : []),
       ...warnings,
       // The pictures of every date come first.
       ...(series.several ? more : []),
       ...(pictures.length ? [el('div', { className: 'figures' }, ...pictures)] : []), ...duos,
       el('div', { className: 'numbers' }, ...sections), ...(series.several ? [] : more), ...paper.tables,
-      el('div', { className: 'credits' }, note(CAUTION), note(this.credits), el('p', { className: 'note' }, `Made with GeoMata on ${longDate(today())}. `, el('a', { href: this.around.link(), textContent: land.shape ? 'Open this place' : 'Open this site' }))));
+      el('div', { className: 'credits' }, note(CAUTION), note(this.credits), el('p', { className: 'note' }, tx.madeWith(longDate(today())), el('a', { href: this.around.link(), textContent: land.shape ? tx.openPlace : tx.openSite }))));
     // Browsers name the PDF after the page.
     document.title = fileName(this.name, this.day);
     return images;

@@ -1,9 +1,12 @@
 /** Draws a map layer with its dates, scale bar and legend on one canvas, for saving and printing. */
 import { longDate } from './format';
 import type { SiteData } from './data';
-import { toUtm } from './lib/grid';
+import { barLength, isCoarse, viewOf } from './lib/crop';
+import { toUtm, type Grid } from './lib/grid';
+import type { Shape } from './lib/shape';
 import { toCanvas } from './map';
 import type { LayerId } from './link';
+import { num, tx } from './lib/text';
 
 const INK = '#10131a', SOFT = '#5b6270', PAPER = '#fff';
 export const font = (size: number, weight = 400) => `${weight} ${size}px 'Instrument Sans Variable', system-ui, sans-serif`;
@@ -17,10 +20,35 @@ export function wrap(x: CanvasRenderingContext2D, text: string, width: number): 
   return out;
 }
 
-/** A round length for the scale bar, about a quarter of the picture. */
 export function scaleBar(metres: number): [number, string] {
-  const len = [2000, 1000, 500, 200].find((v) => v <= metres / 4) ?? 100;
-  return [len, len >= 1000 ? `${len / 1000} km` : `${len} m`];
+  const len = barLength(metres);
+  return [len, len >= 1000 ? `${num(len / 1000)} km` : `${len} m`];
+}
+
+/**
+ * Draws the land on a square of `S` dots, `left` from the edge. With a boundary the picture is cut to the plot, and shows the
+ * land inside it alone, like the numbers. Returns the ground that is in the picture.
+ */
+export function paintLand(x: CanvasRenderingContext2D, S: number, grid: Grid, shape: Shape | null | undefined, pics: { image: CanvasImageSource & { width: number; height: number }; smooth: boolean }[], left = 0, line = 1): Grid {
+  const v = viewOf(grid, shape), few = !!shape && isCoarse(v), k = S / (v.w * v.res);
+  x.fillStyle = '#eef0f3'; x.fillRect(left, 0, S, S);
+  for (const { image: i, smooth } of pics) {
+    const px = i.width / (grid.w * grid.res), py = i.height / (grid.h * grid.res);
+    x.imageSmoothingEnabled = smooth && !few; x.imageSmoothingQuality = 'high';
+    x.drawImage(i, (v.x0 - grid.x0) * px, (grid.y1 - v.y1) * py, v.w * v.res * px, v.h * v.res * py, left, 0, S, S);
+  }
+  x.imageSmoothingEnabled = true;
+  if (!shape) return v;
+  const path = new Path2D(), around = new Path2D();
+  for (const ring of shape.flat()) {
+    ring.forEach(([lon, lat], i) => { const [X, Y] = toUtm(v.zone, v.south, lon, lat), at = [left + (X - v.x0) * k, (v.y1 - Y) * k] as const; if (i) path.lineTo(...at); else path.moveTo(...at); });
+    path.closePath();
+  }
+  around.rect(left, 0, S, S); around.addPath(path);
+  x.fillStyle = '#eef0f3'; x.fill(around, 'evenodd');
+  x.lineJoin = 'round';
+  for (const [w, color] of [[8, '#fff'], [4, '#1f4bff']] as const) { x.lineWidth = w * line; x.strokeStyle = color; x.stroke(path); }
+  return v;
 }
 
 /** Null while the layer is still loading. `zoom` enlarges the text, for pictures printed small. */
@@ -37,24 +65,14 @@ export function figure(layers: SiteData, id: LayerId, zoom = 1, year?: number): 
   const box = (left: number, top: number, w: number, h: number, r: number, color: string | CanvasGradient) => { x.fillStyle = color; x.beginPath(); x.roundRect(left, top, w, h, r); x.fill(); };
   pics.forEach((p, i) => {
     const left = i * (S + GAP);
-    x.fillStyle = '#eef0f3'; x.fillRect(left, 0, S, S);
-    x.imageSmoothingEnabled = p.smooth; x.imageSmoothingQuality = 'high';
-    x.drawImage(toCanvas(p), left, 0, S, S);
-    if (layers.shape) {
-      const k = S / (grid.w * grid.res), line = () => { for (const ring of layers.shape!.flat()) { ring.forEach(([lon, lat], j) => { const [X, Y] = toUtm(grid.zone, grid.south, lon, lat), at = [left + (X - grid.x0) * k, (grid.y1 - Y) * k] as const; if (j) x.lineTo(...at); else x.moveTo(...at); }); x.closePath(); } };
-      // Every layer shows the land inside the boundary alone, like the numbers.
-      x.beginPath(); x.rect(left, 0, S, S); line();
-      x.fillStyle = '#eef0f3'; x.fill('evenodd');
-      x.beginPath(); line(); x.lineJoin = 'round';
-      for (const [w, color] of [[8, '#fff'], [4, '#1f4bff']] as const) { x.lineWidth = w; x.strokeStyle = color; x.stroke(); }
-    }
+    paintLand(x, S, grid, layers.shape, [{ image: toCanvas(p), smooth: p.smooth }], left);
     if (!dates[i]) return;
-    const text = /^\d{4}$/.test(dates[i]) ? dates[i] : dates[i].split(' to ').map(longDate).join(' to ');
+    const text = /^\d{4}$/.test(dates[i]) ? dates[i] : ((d) => (d.length > 1 ? tx.toDate(d[0], d[1]) : d[0]))(dates[i].split(' ').map(longDate));
     x.font = font(z(24), 600);
     box(left + 16, 16, x.measureText(text).width + z(28), z(42), 8, PAPER);
     x.fillStyle = INK; x.fillText(text, left + 16 + z(14), 16 + z(22));
   });
-  const metres = grid.w * grid.res, [len, label] = scaleBar(metres), bar = (len / metres) * S;
+  const view = viewOf(grid, layers.shape), metres = view.w * view.res, [len, label] = scaleBar(metres), bar = (len / metres) * S;
   box(16, S - 16 - z(54), bar + 32, z(54), 8, PAPER);
   x.fillStyle = INK; x.font = font(z(20), 600); x.fillText(label, 32, S - 16 - z(34));
   x.fillRect(32, S - 16 - z(18), bar, z(5));
@@ -81,11 +99,12 @@ export function figure(layers: SiteData, id: LayerId, zoom = 1, year?: number): 
     x.textAlign = 'left';
     y += z(60);
   }
-  if (key.help) {
+  const help = [key.help, layers.shape && isCoarse(view) ? tx.ownPixels : ''].filter(Boolean).join(' ');
+  if (help) {
     x.font = font(z(22)); x.fillStyle = SOFT;
     const left = key.ramp ? z(440) : 0;
-    let top = start;
-    for (const l of wrap(x, key.help, W - left)) { x.fillText(l, left, top + z(12)); top += z(30); }
+    let top = key.classes ? y + z(4) : start;
+    for (const l of wrap(x, help, W - left)) { x.fillText(l, left, top + z(12)); top += z(30); }
     y = Math.max(y, top);
   }
   return crop(c, Math.ceil(y));

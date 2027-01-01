@@ -1,10 +1,8 @@
 /** The front page: explore satellite maps freely, on one date or with a slider between two. */
-import '@fontsource-variable/instrument-sans';
-import './style.css';
 import { AttributionControl, Map as GlMap, NavigationControl, ScaleControl } from 'maplibre-gl';
 import { $, el } from './dom';
 import { EXAMPLES, FIRE_PLACE, type Example } from './examples';
-import { longDate, percent, shortDate } from './format';
+import { longDate, monthName, percent, shortDate } from './format';
 import { swatch, LAYERS } from './data';
 import { differentSeasons, yearsBefore } from './lib/change';
 import { MAX_LAT, type Aoi } from './lib/grid';
@@ -26,7 +24,9 @@ import { coarseRes, Engine, MIN_ZOOM, Satellite } from './satellite';
 import { bindSearch } from './search';
 import { keepSheet, roomBeside } from './room';
 import type { AskHooks } from './ask';
+import type { Shown as Shown_ } from './lib/plots';
 import type { MapLayer } from './tiles.worker';
+import { listed, num, tx } from './lib/text';
 
 interface Place {
   name?: string; lat: number; lon: number; zoom: number;
@@ -53,21 +53,23 @@ interface Place {
 const PLOT_FILES = '.kml,.kmz,.geojson,.json,.zip,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,application/geo+json,application/zip';
 /** The layers as they stand in their menu, each with a few words. */
 const GROUPS: [string, [MapLayer, string][]][] = [
-  ['Map and satellite', [['map', 'Streets and place names'], ['photo', 'As the eye sees it'], ['radar', 'Sees through cloud'], ['infrared', 'Plants in red'], ['change', 'Between the two dates']]],
-  ['Land', [['ndvi', 'How green it is'], ['cover', 'Trees, crops, towns'], ['ndwi', 'Open water'], ['ndbi', 'Built and bare ground']]],
-  ['Fire and ground', [['fire', 'Heat and burn marks'], ['elevation', 'Height'], ['slope', 'Steepness'], ['custom', 'Ready or own formula']]],
+  [tx.gMap, [['map', tx.mapAbout], ['photo', tx.photoAbout], ['radar', tx.radarAbout], ['infrared', tx.infraredAbout], ['change', tx.changeAbout]]],
+  [tx.gLand, [['ndvi', tx.ndviAbout], ['cover', tx.coverAbout], ['ndwi', tx.openWater], ['ndbi', tx.ndbiAbout]]],
+  [tx.gFire, [['fire', tx.fireAbout], ['elevation', tx.height], ['slope', tx.steepness], ['custom', tx.customAbout]]],
 ];
 const CLOSE = 12;
 /** The latitude for a screen this many pixels high that keeps everything from `top` northwards out of view. */
 const below = (lat: number, top: number | undefined, height: number) => (top === undefined ? lat : Math.min(lat, top - ((height / 2 + 25) * 360) / (512 * 2 ** CLOSE)));
 /** The middle longitude of an example, for a screen this many pixels wide. */
 const across = (x: Example, width: number) => (width <= 760 ? x.lon : Math.max(x.view ?? x.lon, x.left ? x.left.edge + ((width / 2) * 360) / (512 * 2 ** CLOSE) : -180));
+/** Height of the map, under the line with the name. */
+const room = () => $('map').clientHeight;
 const PLACES: Place[] = EXAMPLES.map((x) => ({
-  name: x.name, theme: x.theme, thumb: x.thumb, lat: below(x.lat, x.top, innerHeight), lon: across(x, innerWidth), zoom: x.zoom ?? CLOSE, date: x.date, compare: x.compare, layer: x.layer, track: x.track, line: x.line,
+  name: x.name, theme: x.theme, thumb: x.thumb, lat: below(x.lat, x.top, room()), lon: across(x, innerWidth), zoom: x.zoom ?? CLOSE, date: x.date, compare: x.compare, layer: x.layer, track: x.track, line: x.line,
   picture: { wide: below(x.lat, x.top, 1080), phone: below(x.lat, x.top, 932), lon: x.left?.still }, still: x.still, stillYear: x.stillYear,
 }));
 /** Near Palangka Raya, during the fires of October 2026. */
-const FIRES: Place = { ...FIRE_PLACE, theme: 'Wildfire 2026', thumb: 'fire', layer: 'fire', still: `${FIRE_PLACE.date}-fire`, picture: { wide: FIRE_PLACE.lat, phone: FIRE_PLACE.lat } };
+const FIRES: Place = { ...FIRE_PLACE, theme: tx.xFire, thumb: 'fire', layer: 'fire', still: `${FIRE_PLACE.date}-fire`, picture: { wide: FIRE_PLACE.lat, phone: FIRE_PLACE.lat } };
 const OPENING = PLACES.find((p) => p.thumb === 'nusantara')!;
 
 const linkedPlace = (): Place | null => {
@@ -84,7 +86,7 @@ const map = new GlMap({ container: 'map', style: BLANK, center: [start.lon, star
 map.touchZoomRotate.disableRotation();
 map.keyboard.disableRotation();
 map.addControl(new ScaleControl({}), 'bottom-left');
-map.addControl(new AttributionControl({ compact: true, customAttribution: ['Contains modified Copernicus Sentinel data, hosted by Element 84', 'Land cover: Impact Observatory, Microsoft, Esri, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>', 'Tree loss: <a href="https://developers.google.com/earth-engine/datasets/catalog/UMD_hansen_global_forest_change_2025_v1_13" target="_blank" rel="noopener">Hansen, University of Maryland</a>, CC BY 4.0', 'Radar: Sentinel-1 RTC by <a href="https://planetarycomputer.microsoft.com/dataset/sentinel-1-rtc" target="_blank" rel="noopener">Microsoft Planetary Computer</a>, CC BY 4.0', 'Elevation: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Terrain Tiles</a>, SRTM and others', 'A first look, not a survey', '<a href="https://github.com/aldinorizaldy/GeoMata" target="_blank" rel="noopener">Source code</a>'] }), 'bottom-right');
+map.addControl(new AttributionControl({ compact: true, customAttribution: [tx.cSentinel, tx.cCover, tx.cLoss, tx.cRadar, tx.cHeight, tx.cFirst, tx.cCode] }), 'bottom-right');
 if (!phone) map.addControl(new NavigationControl({ showCompass: false }), 'bottom-right');
 
 const base = new Satellite(map, engine);
@@ -167,8 +169,8 @@ function placeSlider() {
 }
 
 /** The coloured street map is there only while it is chosen. */
-const streets = () => void streetMap(map, onMap()).catch((e) => { console.warn(e); if (onMap()) notice('The coloured map did not load. Check your connection and choose Map again.'); });
-const FAR = 'Zoom in, or tap a place, to see satellite images';
+const streets = () => void streetMap(map, onMap()).catch((e) => { console.warn(e); if (onMap()) notice(tx.colourMapFailed); });
+const FAR = tx.zoomIn;
 /** Puts the chosen map on screen. Nothing of the others is loaded. */
 async function draw() {
   drawing?.abort();
@@ -185,10 +187,10 @@ async function draw() {
   if (!onGround() && !now.day) { legend(); return; }
   base.begin(l);
   try {
-    legend('Loading…');
+    legend(tx.loading);
     if (l === 'cover') {
       years = await engine.question({ what: 'years', ...middle() }, stop.signal);
-      if (!years.length) { legend('No land cover here.'); return; }
+      if (!years.length) { legend(tx.noCoverHere); return; }
       if (!years.includes(year)) year = years[years.length - 1];
     }
     if (l === 'elevation' && !heights) {
@@ -212,20 +214,20 @@ async function draw() {
     legend();
     // The first view has set the colours, which the report and the link use too.
     if (l === 'custom') { syncReport(); remember(); }
-    if (map.getZoom() >= MIN_ZOOM) say('Loading…', true);
-  } catch (e) { if (!stop.signal.aborted) { console.warn(e); legend('This map could not be loaded. Try again.'); } }
+    if (map.getZoom() >= MIN_ZOOM) say(tx.loading, true);
+  } catch (e) { if (!stop.signal.aborted) { console.warn(e); legend(tx.mapFailed); } }
 }
 
 /** Says what the colours mean. */
 function legend(text = '') {
   const box = $('key'), info = LAYERS.find((x) => x.id === layer);
-  $('to-layers').querySelector('span')!.textContent = info?.name ?? (formula ? titleOf(formula).name : 'Custom');
+  $('to-layers').querySelector('span')!.textContent = info?.name ?? (formula ? titleOf(formula).name : tx.custom);
   $('maps').querySelectorAll('button').forEach((b) => { b.setAttribute('aria-pressed', String(b.dataset.id === layer)); if (b.dataset.id === 'change') { const p = photoDates(); b.hidden = !(p.then?.day && p.now.day); } });
   box.hidden = layer === 'photo' || onMap() || (!text && !drawn);
   if (text) { box.replaceChildren(el('p', { textContent: text })); return; }
   if (layer === 'cover') {
     const pick = document.createElement('select');
-    pick.setAttribute('aria-label', 'Land cover year');
+    pick.setAttribute('aria-label', tx.coverYear);
     pick.append(...[...years].reverse().map((y) => new Option(String(y), String(y), false, y === year)));
     pick.onchange = () => { year = Number(pick.value); begin('New map'); void draw(); syncReport(); remember(); };
     box.replaceChildren(pick, el('ul', {}, ...CLASSES.filter((c) => base.seen.has(c.id)).map((c) => el('li', {}, swatch(c.color), c.name))));
@@ -236,26 +238,26 @@ function legend(text = '') {
   if (layer !== 'infrared' && layer !== 'photo' && layer !== 'fire' && layer !== 'map') {
     const r = layer === 'elevation' ? { ...RAMPS.elevation, min: heights![0], max: heights![1] } : RAMPS[layer], bar = el('i');
     bar.style.background = cssRamp(r);
-    const mark = (v: number) => (layer === 'elevation' ? `${Math.round(v).toLocaleString('en')} m` : layer === 'slope' ? (v >= 40 ? '40°+' : `${v}°`)
-      : layer === 'radar' ? (v === r.min ? 'Calm water' : v === r.max ? 'Buildings' : '')
-      : layer === 'change' ? (v < 0 ? 'Less green' : v > 0 ? 'Greener' : 'Same') : String(+v.toFixed(2)));
+    const mark = (v: number) => (layer === 'elevation' ? `${num(v, 0, 0)} m` : layer === 'slope' ? (v >= 40 ? '40°+' : `${v}°`)
+      : layer === 'radar' ? (v === r.min ? tx.calmWater : v === r.max ? tx.buildings : '')
+      : layer === 'change' ? (v < 0 ? tx.lessGreen : v > 0 ? tx.greener : tx.same) : num(v, 0, 2));
     kids.push(el('div', { className: 'scale' }, bar, ...[r.min, (r.min + r.max) / 2, r.max].map((v) => el('span', { textContent: mark(v) }))));
   }
   if (layer === 'change') {
     const [a, b] = [now, then!].sort((p, q) => p.day.localeCompare(q.day)), hazy = [a, b].filter((s) => s.hazy).map((s) => shortDate(s.day));
-    kids.push(el('p', { textContent: `Change in NDVI from ${shortDate(a.day)} to ${shortDate(b.day)}. Grey is cloud, shadow, snow or water.` }));
-    const warn = [hazy.length && `The image of ${hazy.join(' and ')} is hazy, which can look like change.`, differentSeasons(a.day, b.day) && 'Different seasons: part of the change may be normal growth, harvest or dry season.'].filter(Boolean).join(' ');
+    kids.push(el('p', { textContent: tx.changeFrom(shortDate(a.day), shortDate(b.day)) }));
+    const warn = [hazy.length && tx.hazyLooks(listed(hazy)), differentSeasons(a.day, b.day) && tx.seasonsShort].filter(Boolean).join(' ');
     if (warn) kids.push(el('p', { className: 'warn', textContent: warn }));
   } else {
-    const more = layer === 'slope' ? (map.getZoom() < 11.5 ? ' From this far out slopes look gentler than they are. Zoom in.' : '') : ['ndvi', 'ndwi', 'ndbi'].includes(layer) ? ' Grey is cloud or shadow.' : '';
+    const more = layer === 'slope' ? (map.getZoom() < 11.5 ? tx.slopeFar : '') : ['ndvi', 'ndwi', 'ndbi'].includes(layer) ? tx.greyCloud : '';
     kids.push(el('p', { textContent: info!.help + more }));
   }
-  if (layer === 'radar' && then?.day && now.track && then.track && now.track !== then.track) kids.push(el('p', { className: 'warn', textContent: 'These two images look from different sides, so hills and buildings differ without real change.' }));
+  if (layer === 'radar' && then?.day && now.track && then.track && now.track !== then.track) kids.push(el('p', { className: 'warn', textContent: tx.twoSides.trim() }));
   if (layer === 'fire') {
     const days = then?.day ? [now.day, then.day].sort() : [now.day];
-    kids.push(el('div', { className: 'finds' }, ...days.map((d) => el('button', { type: 'button', textContent: `Find possible fires on this screen${days.length > 1 ? `, ${shortDate(d)}` : ''}`, onclick: () => void findFires(d) }))));
+    kids.push(el('div', { className: 'finds' }, ...days.map((d) => el('button', { type: 'button', textContent: `${tx.findFires}${days.length > 1 ? `, ${shortDate(d)}` : ''}`, onclick: () => void findFires(d) }))));
   }
-  if (layer === 'elevation') kids.push(el('button', { type: 'button', textContent: 'Fit colours to this view', onclick: () => { heights = null; begin('New map'); void draw(); } }));
+  if (layer === 'elevation') kids.push(el('button', { type: 'button', textContent: tx.fitColours, onclick: () => { heights = null; begin('New map'); void draw(); } }));
   box.replaceChildren(...kids);
 }
 
@@ -266,10 +268,10 @@ function customKey(): Node[] {
   const ends = range!.map((v, i) => {
     const e = el('input', { type: 'text', value: String(v) });
     e.setAttribute('autocomplete', 'off');
-    e.setAttribute('aria-label', i ? 'Highest value of the colours' : 'Lowest value of the colours');
+    e.setAttribute('aria-label', i ? tx.highest_ : tx.lowest_);
     e.onchange = () => {
       const [lo, hi] = ends.map((x) => (x.value.trim() ? Number(x.value.replace(',', '.').replace('−', '-')) : NaN));
-      wrong.textContent = !Number.isFinite(lo) || !Number.isFinite(hi) ? 'Type a number, such as 0.5.' : lo >= hi ? 'The left value must be lower than the right one.' : '';
+      wrong.textContent = !Number.isFinite(lo) || !Number.isFinite(hi) ? tx.typeNumber : lo >= hi ? tx.leftLower : '';
       wrong.hidden = !wrong.textContent;
       if (wrong.hidden && (lo !== range![0] || hi !== range![1])) { range = [lo, hi]; ownRange = true; begin('New colours'); void draw(); }
     };
@@ -278,10 +280,10 @@ function customKey(): Node[] {
   });
   const hazy = [now, then].some((s) => s?.hazy);
   return [
-    el('div', { className: 'scale own' }, bar, ends[0], el('button', { type: 'button', textContent: 'Fit to view', onclick: () => { range = null; ownRange = false; begin('New colours'); void draw(); } }), ends[1]),
+    el('div', { className: 'scale own' }, bar, ends[0], el('button', { type: 'button', textContent: tx.fitView, onclick: () => { range = null; ownRange = false; begin('New colours'); void draw(); } }), ends[1]),
     el('div', { className: 'about' }, el('b', { textContent: name }), el('code', { textContent: formula!.text }),
-      el('p', { textContent: [means, detailOf(formula!.bands), 'Grey is cloud, shadow or thick smoke. Thinner smoke and haze can make values wrong.'].filter(Boolean).join(' ') })),
-    wrong, ...(hazy ? [el('p', { className: 'warn', textContent: 'This image is hazy, so these values may be off.' })] : []),
+      el('p', { textContent: [means, detailOf(formula!.bands), tx.greyAll].filter(Boolean).join(' ') })),
+    wrong, ...(hazy ? [el('p', { className: 'warn', textContent: tx.hazyValues })] : []),
   ];
 }
 
@@ -344,7 +346,7 @@ async function swap(l: MapLayer) {
     const alone = !then?.day;
     if (alone) { then = null; closeOver(); }
     editing = 'now'; drawDate();
-    if (alone && !radar()) notice(`Only one clear photo was found near both dates, ${longDate(now.day)}. To compare, choose a second date.`, 'Choose a second date', askSecond);
+    if (alone && !radar()) notice(tx.onlyOne(longDate(now.day)), tx.chooseSecondDo, askSecond);
   }
   if (me === turn && radar() && photos) photos.with = daysNow();
 }
@@ -352,7 +354,7 @@ async function swap(l: MapLayer) {
 /** Asks which photo dates to take, when the map on show has none that can be used. */
 function askPhotos(from: MapLayer): Promise<DateChoice> {
   const dated = radar() && !!now.day, days = [...new Set((dated ? [now.day, then?.day] : [now.asked]).filter((d): d is string => !!d))].sort(), here = middle();
-  const name = (l: MapLayer) => LAYERS.find((x) => x.id === l)?.name ?? 'Custom';
+  const name = (l: MapLayer) => LAYERS.find((x) => x.id === l)?.name ?? tx.custom;
   return askDate({ days, dated, from: name(from), of: name(layer), taken: async () => (await Promise.all(days.map((d) => engine.question({ what: 'days', from: d, to: d, ...here })))).flat() });
 }
 
@@ -372,7 +374,7 @@ function takeDates(l: MapLayer, how: 'keep' | 'own') {
   const open = (s: Shown): Shown => ({ ...exactly(''), asked: s.day || s.asked });
   now = open(a); then = b?.day ? open(b) : null;
   closeOver(); base.hide(); drawn = false; placeSlider(); legend();
-  notice('Choose a date to see this map.');
+  notice(tx.chooseToSee);
   togglePanel(true, 'now');
 }
 
@@ -431,7 +433,7 @@ function measure() {
   const s = (v: number) => ((v - since) / 1000).toFixed(1), all = sliding() && over ? [base, over.photo] : [base];
   if (!coarse && all.every((m) => m.visible())) coarse = t;
   if (all.every((m) => m.complete('sharp'))) { sharp = t; coarse ||= t; clearTimeout(soon); soon = window.setTimeout(loadAhead, 500); }
-  if (coarse && $('status').textContent === 'Loading…') say();
+  if (coarse && $('status').textContent === tx.loading) say();
   if (coarse) times[what] = `first ${s(coarse)} s, ${sharp ? `sharp ${s(sharp)} s, ${((engine.bytes - before) / 1e6).toFixed(1)} MB` : 'sharpening…'}`;
   drawTimes();
 }
@@ -464,6 +466,7 @@ const reportHooks: AskHooks = {
   above: (v) => { above = v; remember(); },
   link: () => linkNow(),
   found: (d, clear, hazy) => { if (radar()) { photos = { now: { ...photoDates().now, day: d, clear, hazy }, then: null, with: daysNow() }; drawDate(); return; } const { lon, lat } = middle(); now = { ...now, day: d, clear, hazy }; base.place(d, lon, lat); drawDate(); },
+  pair: (a, b) => { const pad = roomBeside($($('plots').hidden ? 'area' : 'plots')), W = map.getContainer().clientWidth; openPair(a, b, (pad.left + W - pad.right) / 2 / W); },
   compare: () => { if (radar()) void choose('photo').then((ok) => { if (ok && !then?.day && opened !== 'dates') askSecond(); }); else askSecond(); },
   fires: () => (radar() ? [] : [now.day, then?.day].filter((d): d is string => !!d).sort().map((day) => ({ day, open: () => void findFires(day) }))),
   go: (lng, lat) => { map.easeTo({ center: [lng, lat], zoom: Math.max(14, map.getZoom()), padding: roomBeside($($('plots').hidden ? 'area' : 'plots')) }); },
@@ -498,7 +501,7 @@ async function findFires(day: string) {
 let home: { lat: number; lon: number; name?: string } = start;
 function nameHome(p: typeof home) {
   home = p;
-  $('to-place').querySelector('span')!.textContent = p.name ?? 'Search or upload';
+  $('to-place').querySelector('span')!.textContent = p.name ?? tx.searchOrUpload;
 }
 
 /** The start of Analyse: which land. */
@@ -527,6 +530,21 @@ function analyse() {
 /** Opens the choice of a second date. */
 function askSecond() { then ??= blank(); hideIntro(); togglePanel(true, 'then'); }
 
+/** Shows one image, or two side by side, with the slider at `line` of the width. */
+function openPair(a: Shown_, b?: Shown_, line = split) {
+  search?.abort(); searching = false;
+  begin('Opening');
+  // The slider goes to the middle of the plot, not under the panel.
+  split = line;
+  if (onGround() || layer === 'change' || radar()) layer = 'photo';
+  photos = null; turn++;
+  if (b) setDay('then', exactly(b.date), b.platform); else if (then) { then = null; closeOver(); placeSlider(); }
+  editing = 'now';
+  setDay('now', { ...exactly(a.date), hazy: a.hazy }, a.platform);
+  if (b) then!.hazy = b.hazy;
+  shown();
+}
+
 /** "My plots". Its code loads when first asked for. */
 let plots: Plots | undefined;
 async function myPlots(): Promise<Plots> {
@@ -544,18 +562,7 @@ async function myPlots(): Promise<Plots> {
       // The dates on show belong to another place, and may not have an image here.
       if (!images && far && map.getZoom() >= MIN_ZOOM) { begin('Opening'); void openHere({ ...middle(), zoom: map.getZoom(), near: today() }); }
       if (!images || same || images.now.date === images.before?.date) return;
-      search?.abort(); searching = false;
-      begin('Opening');
-      // The slider goes to the middle of the plot, not under the panel.
-      split = (padding.left + map.getContainer().clientWidth - padding.right) / 2 / map.getContainer().clientWidth;
-      if (onGround() || layer === 'change' || radar()) layer = 'photo';
-      photos = null; turn++;
-      const { before } = images;
-      if (before) setDay('then', exactly(before.date), before.platform); else if (then) { then = null; closeOver(); placeSlider(); }
-      editing = 'now';
-      setDay('now', { ...exactly(images.now.date), hazy: images.now.hazy }, images.now.platform);
-      if (before) then!.hazy = before.hazy;
-      shown();
+      openPair(images.now, images.before, (padding.left + map.getContainer().clientWidth - padding.right) / 2 / map.getContainer().clientWidth);
     },
   });
   return made;
@@ -582,19 +589,19 @@ function remember() {
 /** What the date box says under one of its dates. */
 function aboutDate(which: 'now' | 'then'): string {
   const s = at(which);
-  if (onMap()) return 'The street map does not depend on a date.';
-  if (onGround()) return 'The map on show is of the ground itself. It does not depend on a date.';
-  if (searching && editing === which) return radar() ? 'Finding a radar image…' : 'Finding a clear image…';
-  if (!s.day) return s.mode === 'exact' ? 'Choose one of these days.' : `Choose a day. The ${radar() ? 'nearest radar' : 'clearest'} image is found for you.`;
-  if (s.mode === 'exact') return `On show: ${longDate(s.day)}.`;
-  return radar() ? `On show: ${longDate(s.day)}, the radar image nearest to ${longDate(s.asked)}.` : `On show: ${longDate(s.day)}, the clearest near ${longDate(s.asked)}${s.clear === null ? '' : `, ${percent(s.clear)} clear`}.`;
+  if (onMap()) return tx.mapNoDate;
+  if (onGround()) return tx.groundNoDate;
+  if (searching && editing === which) return radar() ? tx.findingRadar : tx.findingClear;
+  if (!s.day) return s.mode === 'exact' ? tx.chooseDays : tx.chooseDay(radar());
+  if (s.mode === 'exact') return tx.onShow(longDate(s.day));
+  return radar() ? tx.onShowRadar(longDate(s.day), longDate(s.asked)) : tx.onShowClear(longDate(s.day), longDate(s.asked), s.clear === null ? '' : percent(s.clear));
 }
 
 function drawDate() {
   const both = !!then, line = (text: string) => el('span', { textContent: text });
   // The earlier date comes first, as on the map.
   const days = then?.day && now.day && !onGround() ? [now.day, then.day].sort() : [];
-  $('to-date').querySelector('span')!.replaceChildren(...(days.length ? days.map((d) => line(shortDate(d))) : [line(onGround() ? 'No date needed' : now.day ? shortDate(now.day) : searching ? 'Finding…' : 'Choose a date')]));
+  $('to-date').querySelector('span')!.replaceChildren(...(days.length ? days.map((d) => line(shortDate(d))) : [line(onGround() ? tx.noDateNeeded : now.day ? shortDate(now.day) : searching ? tx.finding : tx.chooseDate)]));
   $('to-date').classList.toggle('two', days.length > 0);
   for (const which of ['now', 'then'] as const) forms[which].draw({ mode: at(which).mode, asked: at(which).asked, info: aboutDate(which), most: most[which], radar: radar(), busy: searching && editing !== which });
   $('date-then').hidden = $('uncompare').hidden = !both;
@@ -654,27 +661,27 @@ async function findClearest(near: string, above?: number, size?: number) {
   searching = true; guessed = '';
   s.mode = 'clearest'; s.asked = near;
   notice(); drawDate();
-  say('Finding a clear image…', true);
+  say(tx.findingClear, true);
   try {
-    const f = await engine.question({ what: 'find', date: near, today: today(), ...middle(), above, size, most: above === undefined && limit ? limit : undefined }, stop.signal, () => say('Cloudy near this date. Looking further…', true), (day, platform) => {
+    const f = await engine.question({ what: 'find', date: near, today: today(), ...middle(), above, size, most: above === undefined && limit ? limit : undefined }, stop.signal, () => say(tx.cloudyFurther, true), (day, platform) => {
       // With nothing on show yet, the likely image comes at once. It changes only if the check finds a better one.
       if (had || limit || stop.signal.aborted || !searching || day === other) return;
       guessed = `${day} ${platform}`;
       setDay(which, { day, mode: 'clearest', asked: near, clear: null, hazy: false }, platform);
       s = at(which);
-      drawDate(); void draw().then(() => { if (searching && !stop.signal.aborted) say('Checking for the clearest image…', true); });
+      drawDate(); void draw().then(() => { if (searching && !stop.signal.aborted) say(tx.checkingClearest, true); });
     });
     if (stop.signal.aborted) return;
     searching = false;
     say();
-    if (f === 'no images') return notice('No satellite images here. Sentinel-2 covers land and coasts, not open ocean.');
-    if (!f && above !== undefined) { closed.add(had); return notice('No clearer image here within six months.'); }
-    if (!f) return notice(`No clear image within six months of ${longDate(near)}. Try another date.`);
-    if (f.date === other) return notice(`The clearest image near that date is ${longDate(f.date)}, already on show. Pick a date further away.`);
+    if (f === 'no images') return notice(tx.noSatellite);
+    if (!f && above !== undefined) { closed.add(had); return notice(tx.noClearer); }
+    if (!f) return notice(tx.noClearSixMonths(longDate(near)));
+    if (f.date === other) return notice(tx.alreadyShown(longDate(f.date)));
     // Nothing is as clear as asked. With a photo on show, the visitor decides about the next best one.
     if (limit && above === undefined && (f.clear < 1 - limit || f.hazy)) {
-      const best = () => { editing = which; showDay({ day: f.date, mode: 'clearest', asked: near, clear: f.clear, hazy: f.hazy }, f.platform); }, says = `No image within six months has at most ${percent(limit)} cloud and no haze here. The best is ${longDate(f.date)}, ${percent(f.clear)} clear${f.hazy ? ' but hazy' : ''}.`;
-      if (had && had !== f.date) return notice(says, `Show ${longDate(f.date)}`, best);
+      const best = () => { editing = which; showDay({ day: f.date, mode: 'clearest', asked: near, clear: f.clear, hazy: f.hazy }, f.platform); }, says = tx.noneWithin(percent(limit), longDate(f.date), percent(f.clear), f.hazy);
+      if (had && had !== f.date) return notice(says, tx.show(longDate(f.date)), best);
       if (had) { s.clear = f.clear; s.hazy = f.hazy; drawDate(); } else best();
       // The look at the clouds would take this message away again.
       checking?.abort(); clearTimeout(timer);
@@ -683,10 +690,10 @@ async function findClearest(near: string, above?: number, size?: number) {
     if (guessed === `${f.date} ${f.platform}`) {
       s.clear = f.clear; s.hazy = f.hazy;
       notice(); drawDate(); void drawMonth(which, f.date.slice(0, 7)); checkSoon();
-      if (!sharp) { say('Loading…', true); settle(); }
+      if (!sharp) { say(tx.loading, true); settle(); }
       return;
     }
-    if (f.date === had) { s.clear = f.clear; s.hazy = f.hazy; drawDate(); return notice('This is the clearest image near this date.'); }
+    if (f.date === had) { s.clear = f.clear; s.hazy = f.hazy; drawDate(); return notice(tx.isClearest); }
     editing = which;
     showDay({ day: f.date, mode: 'clearest', asked: near, clear: f.clear, hazy: f.hazy }, f.platform);
   } catch (e) {
@@ -694,7 +701,7 @@ async function findClearest(near: string, above?: number, size?: number) {
     console.error(e);
     searching = false;
     say();
-    notice('The satellite archive is not answering. Check your connection and try again.', 'Try again', () => { editing = which; void findClearest(near, above, size); });
+    notice(tx.archiveSilent, tx.again, () => { editing = which; void findClearest(near, above, size); });
   }
 }
 
@@ -705,7 +712,7 @@ async function findPass(near: string) {
   searching = true; guessed = '';
   s.mode = 'clearest'; s.asked = near;
   notice(); drawDate();
-  say('Finding a radar image…', true);
+  say(tx.findingRadar, true);
   try {
     let p: { day: string; track: number } | undefined;
     for (const days of [15, 60]) {
@@ -715,14 +722,14 @@ async function findPass(near: string) {
     }
     if (stop.signal.aborted) return;
     searching = false; say(); drawDate();
-    if (!p) return notice(`No radar image here within two months of ${longDate(near)}. Try another date.`);
+    if (!p) return notice(tx.noRadarNear(longDate(near)));
     editing = which;
     showDay({ day: p.day, mode: 'clearest', asked: near, clear: null, hazy: false, track: p.track }, path(p.track));
   } catch (e) {
     if (stop.signal.aborted) return;
     console.error(e);
     searching = false; say(); drawDate();
-    notice('The radar archive is not answering. Check your connection and try again.', 'Try again', () => { editing = which; void findPass(near); });
+    notice(tx.radarSilent, tx.again, () => { editing = which; void findPass(near); });
   }
 }
 
@@ -738,8 +745,8 @@ async function checkPasses(stop: AbortController) {
     const [from, to] = spanAround(s.day, 60, today()), other = which === 'now' ? then : now;
     const p = here[0] ?? nearestPass(await engine.question({ what: 'passes', from, to, ...at }, stop.signal), s.day, other?.track, other?.day);
     $('notice-close').onclick = () => notice();
-    if (!p) return notice('No radar images here around this date.');
-    return notice(`The radar image of ${longDate(s.day)} does not reach here.${p.day === s.day ? '' : ` Nearest: ${longDate(p.day)}.`}`, p.day === s.day ? 'Show the one that does' : `Show ${longDate(p.day)}`, () => { editing = which; turn++; begin('New date'); showDay({ ...exactly(p.day), track: p.track }, path(p.track)); });
+    if (!p) return notice(tx.noRadarHere);
+    return notice(tx.radarShort(longDate(s.day), p.day === s.day ? '' : longDate(p.day)), p.day === s.day ? tx.showOther : tx.show(longDate(p.day)), () => { editing = which; turn++; begin('New date'); showDay({ ...exactly(p.day), track: p.track }, path(p.track)); });
   }
   if (now.track && then?.track) legend();
   notice();
@@ -759,7 +766,7 @@ function stopComparing() {
 }
 
 function openPlace(p: Place) {
-  if (Math.abs(p.lat) > MAX_LAT) return notice('Satellite images stop near the poles. Pick a place closer to the equator.');
+  if (Math.abs(p.lat) > MAX_LAT) return notice(tx.nearPoles);
   for (const k in times) delete times[k];
   begin('Opening');
   hideIntro();
@@ -842,14 +849,14 @@ async function check() {
       // Fires are often under smoke, and Fire view says itself that smoke hides the ground.
       if (here.covered && (layer === 'fire' || here.clear >= 0.8 || closed.has(date) || !$('intro-line').hidden)) continue;
       if (here.covered) {
-        notice(`Cloud or smoke hides ${percent(1 - here.clear)} of this area${then?.day ? ` on ${longDate(date)}` : ''}.`, 'Find a clearer date here', () => { editing = which; begin('New date'); void findClearest(date, here.clear); });
+        notice(tx.cloudHides(percent(1 - here.clear), then?.day ? longDate(date) : ''), tx.findClearer, () => { editing = which; begin('New date'); void findClearest(date, here.clear); });
         $('notice-close').onclick = () => { closed.add(date); notice(); checkSoon(); };
         return;
       }
       $('notice-close').onclick = () => notice();
       const near = await engine.question({ what: 'nearest', date, today: today(), ...at }, stop.signal);
-      if (near) notice(`No image here on ${longDate(date)}. Nearest: ${longDate(near)}.`, `Show ${longDate(near)}`, () => { editing = which; begin('New date'); showDay(exactly(near)); });
-      else notice('No satellite images here. Sentinel-2 covers land and coasts, not open ocean.');
+      if (near) notice(tx.noImageOn(longDate(date), longDate(near)), tx.show(longDate(near)), () => { editing = which; begin('New date'); showDay(exactly(near)); });
+      else notice(tx.noSatellite);
       return;
     }
     notice();
@@ -864,24 +871,24 @@ async function drawMonth(which: 'now' | 'then', m = '') {
   m = month[which] = m || month[which] || (s.day || s.asked || yearsBefore(now.day || today(), 1)).slice(0, 7);
   listing[which]?.abort();
   const stop = listing[which] = new AbortController(), last = isoDay(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5)), 0));
-  f.title.textContent = new Date(m).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  f.title.textContent = monthName(m);
   f.earlier.disabled = m <= FIRST_DAY.slice(0, 7);
   f.later.disabled = m >= today().slice(0, 7);
-  box.replaceChildren(el('span', { className: 'note', textContent: 'Finding days with an image here…' }));
+  box.replaceChildren(el('span', { className: 'note', textContent: tx.findingDays }));
   try {
     const span = { from: `${m}-01`, to: last > today() ? today() : last, ...middle() };
     const days = radar() ? [...new Set((await engine.question({ what: 'passes', ...span }, stop.signal)).map((p) => p.day))].sort() : await engine.question({ what: 'days', ...span }, stop.signal);
     const other = which === 'then' ? now.day : then?.day;
     box.replaceChildren(...(days.length ? days.map((d) => {
-      const b = el('button', { type: 'button', textContent: String(Number(d.slice(8))), ariaLabel: d === other ? `${longDate(d)}, already the other date` : longDate(d), disabled: d === other, onclick: () => { editing = which; pickDay(d); } });
+      const b = el('button', { type: 'button', textContent: String(Number(d.slice(8))), ariaLabel: d === other ? tx.otherAlready(longDate(d)) : longDate(d), disabled: d === other, onclick: () => { editing = which; pickDay(d); } });
       b.setAttribute('aria-pressed', String(d === at(which).day));
       return b;
-    }) : [el('span', { className: 'note', textContent: 'No images here this month.' })]));
-  } catch { if (!stop.signal.aborted) box.replaceChildren(el('span', { className: 'note', textContent: 'The days could not be loaded. Try again.' })); }
+    }) : [el('span', { className: 'note', textContent: tx.noneThisMonth })]));
+  } catch { if (!stop.signal.aborted) box.replaceChildren(el('span', { className: 'note', textContent: tx.daysFailed })); }
 }
 
 /** The two dates of the date box. Each has all the controls. */
-const formOf = (which: 'now' | 'then') => dateForm(which === 'now' ? 'first date' : 'second date', {
+const formOf = (which: 'now' | 'then') => dateForm(which === 'now' ? tx.firstDate : tx.secondDate, {
   mode: (to) => {
     const s = at(which);
     if (to === s.mode) return;
@@ -911,7 +918,7 @@ const formOf = (which: 'now' | 'then') => dateForm(which === 'now' ? 'first date
 const forms = { now: formOf('now'), then: formOf('then') };
 
 function pickDay(d: string) {
-  if (d === (editing === 'then' ? now.day : then?.day)) return notice('That date is already on show. Pick another one.');
+  if (d === (editing === 'then' ? now.day : then?.day)) return notice(tx.alreadyOn);
   if (editing === 'now') keepExact = true;
   hideIntro();
   if (phone) menu();
@@ -968,15 +975,15 @@ async function drawSaved() {
   const mb = Math.round(await savedBytes().catch(() => 0) / 1e6), p = $('saved').querySelector('p')!;
   $('saved').hidden = !mb;
   $('saved-clear').hidden = false;
-  p.textContent = `${mb} MB of images you viewed are saved on this device, so the same places open faster next time.`;
+  p.textContent = tx.savedMb(mb);
 }
 async function removeSaved() {
   const p = $('saved').querySelector('p')!;
   try {
     await clearSaved();
     $('saved-clear').hidden = true;
-    p.textContent = 'Saved images were cleared. New images you view will be saved again.';
-  } catch { p.textContent = 'This browser did not clear the images. Clear the data of this site in the browser settings.'; }
+    p.textContent = tx.savedCleared;
+  } catch { p.textContent = tx.savedStuck; }
 }
 
 function bindSlider() {
@@ -1000,7 +1007,7 @@ function bind() {
   const [first, ...others] = PLACES;
   $('places').append(...[first, FIRES, ...others].map((p) => card(p.thumb!, p.theme!, p.name!, () => openPlace(p))));
   $('maps').append(...GROUPS.map(([name, ids]) => el('div', {}, el('h3', { textContent: name }), el('div', { className: 'cards' }, ...ids.map(([id, what]) => {
-    const own = id === 'custom', b = card(id === 'fire' ? 'firelayer' : id, own ? 'Custom' : LAYERS.find((l) => l.id === id)!.name, what, () => { if (own) toggleCustom(true); else void choose(id); });
+    const own = id === 'custom', b = card(id === 'fire' ? 'firelayer' : id, own ? tx.custom : LAYERS.find((l) => l.id === id)!.name, what, () => { if (own) toggleCustom(true); else void choose(id); });
     b.dataset.id = id;
     return b;
   })))));
@@ -1037,23 +1044,40 @@ function bind() {
   $('forget').onclick = () => void myPlots().then((p) => { p.open(); void p.forget(); });
   bindDrop();
   // Only set after the visitor asked to remember plots on this device.
-  if (localStorage.getItem('geomata-plots')) void myPlots().then((p) => p.restore());
+  if (localStorage.getItem('geomata-plots') || sessionStorage.getItem(HANDED)) {
+    const handed = sessionStorage.getItem(HANDED), styled = map.once('style.load');
+    // The list was open before the language changed, so it opens again.
+    void myPlots().then(async (p) => { await p.restore(!!handed); if (handed === 'open' && p.any) { await styled; p.open(); } });
+  }
+  document.querySelectorAll<HTMLElement>('#langs button').forEach((b) => { b.onclick = () => void speakIn(b.dataset.lang!); });
   $('share-view').onclick = async () => {
     const says = $('share-view').querySelector('span')!;
-    if (plots?.any) notice('The link shows only the map position and dates. Your plots are not in it.');
-    try { await navigator.clipboard.writeText(linkNow()); says.textContent = 'Link copied'; } catch { says.textContent = 'Copy it from the address bar'; }
+    if (plots?.any) notice(tx.linkNoPlots);
+    try { await navigator.clipboard.writeText(linkNow()); says.textContent = tx.linkCopied; } catch { says.textContent = tx.copyFromBar; }
     setTimeout(() => { says.textContent = ''; }, 2500);
   };
   $('intro-close').onclick = () => { hideIntro(); checkSoon(); };
   // The same day of an earlier year keeps the season equal, so real change stands out.
-  $('before').append(...[1, 3, 5].map((n) => { const b = el('button', { type: 'button', textContent: `${n} year${n > 1 ? 's' : ''}`, onclick: () => {
+  $('before').append(...[1, 3, 5].map((n) => { const b = el('button', { type: 'button', textContent: tx.yearsN(n), onclick: () => {
     const d = yearsBefore(now.day, n);
     then ??= blank();
     editing = 'then';
     hideIntro(); if (phone) menu();
     begin('New date'); void findClearest(d < FIRST_DAY ? FIRST_DAY : d);
-  } }); b.dataset.years = String(n); return b; }), el('button', { type: 'button', textContent: 'Other', onclick: askSecond }));
+  } }); b.dataset.years = String(n); return b; }), el('button', { type: 'button', textContent: tx.other, onclick: askSecond }));
   ($('before').lastElementChild as HTMLElement).dataset.years = '';
+}
+
+/** Set while the page opens again in the other language. */
+const HANDED = 'geomata-handed';
+/** Opens the page again in another language, at the same place. Plots of this visit go along, and are not kept after that. */
+async function speakIn(l: string) {
+  if (l === document.documentElement.lang) return;
+  if (!(await (plots?.handOver() ?? true)) && !confirm(tx.switchLoses)) return;
+  try { localStorage.setItem('geomata-lang', l); if (plots?.any) sessionStorage.setItem(HANDED, $('plots').hidden ? 'shut' : 'open'); } catch { /* Without storage the choice cannot be remembered. */ }
+  const at = linkNow();
+  if (at.includes('#')) history.replaceState(null, '', at.slice(at.indexOf('#')));
+  location.reload();
 }
 
 bind();
@@ -1067,7 +1091,7 @@ map.once('style.load', () => {
     map.getCanvas().style.cursor = far && !onMap() ? 'crosshair' : '';
     if (far) { checking?.abort(); clearTimeout(timer); notice(); } else checkSoon();
     if (far && !searching && !onMap()) say(FAR);
-    else if (/^Zoom/.test($('status').textContent!)) say();
+    else if ($('status').textContent === FAR) say();
     placeSlider(); drawDate();
     if (layer === 'slope' && drawn) legend();
     if (home.name && (far || Math.hypot(middle().lon - home.lon, middle().lat - home.lat) > 0.3)) nameHome({ ...home, name: undefined });

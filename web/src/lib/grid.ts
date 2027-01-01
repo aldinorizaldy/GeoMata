@@ -5,7 +5,7 @@ import proj4 from 'proj4';
 export interface Aoi { lon: number; lat: number; /** Side length in metres. */ size: number }
 
 /** A north-up pixel grid in one UTM zone. (x0, y1) is the top-left corner in metres. */
-export interface Grid { zone: number; south: boolean; x0: number; y1: number; res: number; w: number; h: number }
+export interface Grid { zone: number; south: boolean; x0: number; y1: number; res: number; w: number; h: number; /** West, south, east and north in metres of the part that has to be clear, when that is not all of it. */ part?: [number, number, number, number] }
 
 export interface MgrsTile { zone: number; band: string; square: string }
 

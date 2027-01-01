@@ -3,7 +3,9 @@ import { readPhoto, SiteData, type Own } from './data';
 import { $, el, note } from './dom';
 import { hectares, longDate, percent } from './format';
 import { figure } from './figure';
+import { answerNow, answerOf, cutOffWarning } from './lib/answer';
 import { boxRes } from './lib/box';
+import { AFTER_CUT_OFF } from './lib/cutoff';
 import type { DayImage } from './lib/days';
 import { corners, isSouth, tileAt, toUtm, withRes, type Aoi, type Grid, type MgrsTile } from './lib/grid';
 import { mapsOf, namesOf, PARTS, STILL, type Part } from './lib/parts';
@@ -12,10 +14,12 @@ import { sceneMeta, shareOf, type Look } from './lib/scenes';
 import { boundsOf, type Shape } from './lib/shape';
 import { lossIn, readLoss } from './lib/treeloss';
 import type { LayerId } from './link';
+import { cellsOf, resultOf, sidesOf, singleOf } from './measure';
 import { renderReport } from './report';
 import { Save } from './save';
 import { SeriesPanel } from './series';
 import { TrendPanel } from './trend-panel';
+import { coords, tx } from './lib/text';
 
 /** What the map shows now. */
 export interface Showing { /** The radar images, while the map shows radar. The dates below are those of the photos then. */ radar?: { day: string; track?: number }[]; day: string; /** The date to search near when no photo was chosen yet. */ asked: string; then?: string; layer: LayerId; year: number; own: Own | null }
@@ -32,10 +36,9 @@ export interface FullHooks {
 }
 
 /** The land to report. The name and the boundary never leave this device. */
-export interface Land { aoi: Aoi; shape: Shape | null; hectares: number; /** Null when the visitor can type one in the report. */ name: string | null }
+export interface Land { aoi: Aoi; shape: Shape | null; hectares: number; /** The area is a circle around a point, not a real boundary. */ approximate?: boolean; /** Null when the visitor can type one in the report. */ name: string | null }
 export interface At { tile: MgrsTile; grid: Grid }
 
-const degrees = (v: number, pos: string, neg: string) => `${Math.abs(v).toFixed(5)}° ${v < 0 ? neg : pos}`;
 /** The check of plots measures at 10 m, so their report does too. */
 export const landRes = (l: Pick<Land, 'aoi' | 'shape'>) => (l.shape ? 10 : boxRes(l.aoi.size));
 
@@ -66,15 +69,15 @@ export class Full {
     this.own = new SeriesPanel({ aoi: () => this.land?.aoi ?? null, shape: () => this.land?.shape ?? null, name: () => this.name, own: () => hooks.showing().own, hectares: () => this.land?.hectares ?? 0, go: hooks.go, changed: () => this.soon() }, true);
     $('report-series').append(this.own.box);
     this.save = new Save(this.data, this.trend, {
-      land: () => (this.made ? this.land : null), fresh: () => { this.follow(); this.render(); }, name: () => this.name, link: hooks.link, parts: () => this.parts, still: () => this.still, ready: () => this.ready, series: () => this.many ?? this.own,
+      land: () => (this.made ? this.land : null), fresh: () => { this.follow(); this.render(); }, name: () => this.name, link: hooks.link, parts: () => this.parts, still: () => this.still, ready: () => this.ready, answer: () => this.answer, series: () => this.many ?? this.own,
     });
     this.data.onAbove = (v) => { hooks.above(v); this.follow(); };
     $('choose-again').onclick = () => this.again();
     $('share').onclick = async () => {
       const b = $('share');
-      try { await navigator.clipboard.writeText(hooks.link()); b.textContent = 'Link copied'; } catch { b.textContent = 'Copy it from the address bar'; }
-      if (this.land?.shape) $('save-note').textContent = 'The link shows only the map position and dates. Your boundary and its name are not in it.';
-      setTimeout(() => { b.textContent = 'Copy link'; }, 2500);
+      try { await navigator.clipboard.writeText(hooks.link()); b.textContent = tx.linkCopied; } catch { b.textContent = tx.copyFromBar; }
+      if (this.land?.shape) $('save-note').textContent = tx.linkNoBoundary;
+      setTimeout(() => { b.textContent = tx.copyLink; }, 2500);
     };
   }
 
@@ -87,7 +90,7 @@ export class Full {
   reset() {
     this.run++;
     this.made = false;
-    this.land = null; this.at = undefined; this.loss = undefined; this.many = null; this.data.coverSpan = null;
+    this.land = null; this.at = undefined; this.looks = []; this.loss = undefined; this.many = null; this.data.coverSpan = null;
     this.parts = []; this.data.want = [];
     this.trend.stop();
     this.data.comparing = false;
@@ -104,8 +107,29 @@ export class Full {
 
   /** Data comes in many parts, and every one changes the numbers. They are drawn once for a few parts. */
   private soon() { this.drawing ||= window.setTimeout(() => this.render(), 120); }
+  /** The plain sentence of a plot, and what it is made of. */
+  private said: { key: string; text: string } = { key: '', text: '' };
+  private looks: Look[] = [];
+  get answer() { return this.said.text; }
+
+  /** Works out the sentence once everything is here. The list of plots makes it with the same rules from the same numbers. */
+  private answers(ready: boolean) {
+    const { data, land, at, looks } = this, key = ready && land?.shape && at ? [...looks.map((l) => l.scene.id), data.comparing, land.hectares].join('|') : '';
+    if (key !== this.said.key) {
+      this.said = { key, text: '' };
+      if (key && data.comparing) {
+        const sides = sidesOf(data), pair = [...looks].sort((a, b) => a.scene.date.localeCompare(b.scene.date)) as [Look, Look];
+        if (sides) this.said.text = answerOf(resultOf(data, at!.grid, cellsOf(land!.shape!, at!.grid), sides, pair, this.loss ?? null), land!.hectares);
+      } else if (key) { const one = singleOf(data, at!.grid, land!.shape!, looks[0]); if (one) this.said.text = answerNow(one); }
+    }
+    $('answer').hidden = !this.said.text; $('answer').textContent = this.said.text;
+    $('offer').hidden = !this.said.text || data.comparing || !!this.many || looks[0].scene.date < AFTER_CUT_OFF;
+    document.body.classList.toggle('answered', !!this.said.text);
+  }
+
   private render() {
     clearTimeout(this.drawing); this.drawing = 0;
+    this.answers(this.ready);
     const { data, ready } = this, sections = renderReport(data, this.loss, this.still), maps = mapsOf(this.still), years = this.many ? data.coverYears : [undefined];
     // A picture is made once, and again only when what it shows is another.
     const key = !ready ? '' : [...maps, data.now?.photo.scene.id, data.then?.photo.scene.id, data.shownYear, ...years, maps.includes('custom') && [data.own?.formula.text, data.own?.ends]].join('|');
@@ -113,7 +137,7 @@ export class Full {
       this.drawn = key;
       this.figures.clear();
       if (ready) for (const id of maps) {
-        const pics = (id === 'cover' ? years : [undefined]).flatMap((y) => { const c = figure(data, id, 1.8, y); return c ? [el('img', { src: c.toDataURL('image/jpeg', 0.88), alt: `${data.nameOf(id)}, map${y ? ` of ${y}` : ''}` })] : []; });
+        const pics = (id === 'cover' ? years : [undefined]).flatMap((y) => { const c = figure(data, id, 1.8, y); return c ? [el('img', { src: c.toDataURL('image/jpeg', 0.88), alt: `${data.nameOf(id)}${y ? `, ${y}` : ''}` })] : []; });
         if (pics.length) this.figures.set(id, el<'figure'>('figure', {}, el('figcaption', { textContent: data.nameOf(id) }), ...(pics.length > 1 ? [el('ul', { className: 'shots', tabIndex: 0 }, ...pics.map((p) => el('li', {}, p)))] : pics)));
       }
     }
@@ -155,7 +179,7 @@ export class Full {
     this.data.want = mapsOf(parts);
     this.data.onMap = radar;
     this.own.only(parts.includes('fire'));
-    $('in-report').textContent = `In this report: ${namesOf(parts)}.`;
+    $('in-report').textContent = tx.inReport(namesOf(parts));
     $('chosen').hidden = false;
     $('trend').hidden = !parts.includes('trend');
     const s = this.hooks.showing();
@@ -169,7 +193,7 @@ export class Full {
   private say(text: string) { const p = note(text); p.classList.add('busy'); p.setAttribute('role', 'status'); $('image').querySelector('.busy')?.remove(); $('image').append(p); }
 
   fail(text: string, again: () => void) {
-    $('image').replaceChildren(el('p', { className: 'warn', textContent: text }), el('button', { type: 'button', textContent: 'Try again', onclick: again }));
+    $('image').replaceChildren(el('p', { className: 'warn', textContent: text }), el('button', { type: 'button', textContent: tx.again, onclick: again }));
   }
 
   /** The rest of a report of many dates: change between the first and the last clear one, land cover of these years, and what has no date. */
@@ -181,7 +205,7 @@ export class Full {
     const good = [(d: (typeof all)[number]) => quality(d) === 'clear' && clear(d) >= 0.9, (d: (typeof all)[number]) => quality(d) === 'clear' && clear(d) >= 0.7, (d: (typeof all)[number]) => quality(d) !== 'hidden', () => true].map((ok) => all.filter(ok)).find((a, i) => a.length > 1 || (i === 3 && a.length))!;
     const later = good.at(-1)!, earlier = series.parts.includes('change') && good.length > 1 ? good[0] : undefined, grid = withRes(from, landRes(land));
     const go = async () => {
-      const stale = this.start(land, 'Loading the rest…', series.parts);
+      const stale = this.start(land, tx.loadingRest, series.parts);
       this.many = series;
       this.data.want = mapsOf(this.still);
       this.data.coverSpan = [Number(all[0].image.scene.date.slice(0, 4)), Number(all.at(-1)!.image.scene.date.slice(0, 4))];
@@ -189,7 +213,7 @@ export class Full {
       try {
         const looks = await Promise.all([later, ...(earlier ? [earlier] : [])].map(async ({ day, image }): Promise<Look> => { const scene = await sceneMeta(image.scene); if (!scene) throw new Error('A scene file did not load.'); return { scene, clear: day?.clear ?? image.clear, hazy: day?.hazy ?? false, sure: day?.sure ?? true }; }));
         if (!stale()) await this.show({ tile, grid }, looks, stale, () => void go());
-      } catch (e) { if (!stale()) { console.error(e); this.fail('The report could not be loaded. Check your connection and try again.', () => void go()); } }
+      } catch (e) { if (!stale()) { console.error(e); this.fail(tx.reportFailed, () => void go()); } }
     };
     await go();
   }
@@ -199,9 +223,9 @@ export class Full {
     const { data, land } = this;
     if (!land) return;
     try {
-      this.at = at;
+      this.at = at; this.looks = looks;
       this.describe(looks);
-      this.say('Loading the numbers…');
+      this.say(tx.loadingNumbers);
       data.then = undefined;
       data.begin(at.grid, { terrain: true, cover: true }, land.shape);
       data.comparing = looks.length > 1;
@@ -221,7 +245,7 @@ export class Full {
     } catch (e) {
       if (stale()) return;
       console.error(e);
-      this.fail('The report could not be loaded. Check your connection and try again.', again);
+      this.fail(tx.reportFailed, again);
     }
   }
 
@@ -239,21 +263,22 @@ export class Full {
     const { land, at } = this, small = !!land && land.hectares < SMALL_PLOT;
     $('image').replaceChildren(...(this.many ? [] : looks).map((l, i) => ({ l, clear: land?.shape ? seen?.[i] : l.clear })).sort((a, b) => a.l.scene.date.localeCompare(b.l.scene.date)).flatMap(({ l, clear }) => [
       el('h3', { textContent: longDate(l.scene.date) }),
-      note(`${clear === undefined ? '' : `${percent(clear)} of the area is clear · `}${at!.grid.res} m per pixel`),
+      note(tx.areaClear(clear === undefined ? '' : percent(clear), at!.grid.res)),
       ...[
-        l.hazy && 'This image is hazy. Haze makes plants look less green than they are, so choose another date to judge vegetation.',
-        clear !== undefined && clear < 0.8 && `Cloud, smoke, shadow or missing data hides ${percent(1 - clear)} of the area.`,
-        !l.sure && 'The brightness of this image could not be confirmed, so its colours may be off.',
+        l.hazy && tx.hazyImage,
+        clear !== undefined && clear < 0.8 && tx.hides(percent(1 - clear)),
+        !l.sure && tx.notSure,
       ].filter((w): w is string => !!w).map((w) => el('p', { className: 'warn', textContent: w })),
-    ]), ...(small ? [el('p', { className: 'warn', textContent: 'Small plot, numbers are rough.' })] : []));
+    ]), ...(looks.length > 1 && land?.shape ? [cutOffWarning(looks.map((l) => l.scene.date).sort()[0])] : []).filter((t): t is string => !!t).map((t) => el('p', { className: 'warn', textContent: t })),
+      ...(land?.approximate ? [el('p', { className: 'warn', textContent: tx.approximate })] : []), ...(small ? [el('p', { className: 'warn', textContent: tx.smallPlot })] : []));
   }
 
   private facts() {
     const { aoi: a, hectares: ha } = this.land!, t = tileAt(a.lon, a.lat), south = isSouth(t.band), [x, y] = toUtm(t.zone, south, a.lon, a.lat);
     $('facts').replaceChildren(...[
-      ['Centre', `${degrees(a.lat, 'N', 'S')}, ${degrees(a.lon, 'E', 'W')}`],
+      [tx.centre, coords(a.lat, a.lon)],
       [`UTM ${t.zone}${south ? 'S' : 'N'}`, `${Math.round(x)} E, ${Math.round(y)} N`],
-      ['Area', hectares(ha)],
+      [tx.area, hectares(ha)],
     ].map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))));
   }
 }

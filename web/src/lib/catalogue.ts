@@ -4,7 +4,7 @@
  */
 import { tileKey, type MgrsTile } from './grid';
 import { inside } from './mosaic';
-import { metaFrom, once, sceneById, type Hint, type SceneFile } from './scenes';
+import { expect, FAR, metaFrom, once, sceneById, spanAround, type Helper, type Hint, type SceneFile } from './scenes';
 
 const SEARCH = 'https://earth-search.aws.element84.com/v1/search';
 const FIELDS = ['id', 'geometry', 'properties.eo:cloud_cover', 'properties.s2:nodata_pixel_percentage', 'properties.s2:processing_baseline', 'properties.earthsearch:boa_offset_applied', '-links', '-assets', '-bbox'];
@@ -45,3 +45,9 @@ export function imagesIn(answer: { features: (SceneFile & { id: string })[]; num
   }
   return { days: [...days].sort(), in: (t) => bySquare.get(tileKey(t)) ?? [] };
 }
+
+/** The catalogue lists a year of images in one answer. It is asked about a point near the land, never about a boundary. */
+export const helperFor = (lon: number, lat: number, today: string) => async (t: MgrsTile, date: string): Promise<Helper | undefined> => {
+  const images = (await findImages(+lon.toFixed(2), +lat.toFixed(2), ...spanAround(date, FAR, today)))?.in(t);
+  return images?.length ? { images, hazy: async () => null, expect } : undefined;
+};

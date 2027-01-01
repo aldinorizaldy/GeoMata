@@ -26,7 +26,7 @@ branch **gh-pages**, folder **/ (root)**, under Settings > Pages.
 | Land cover | Impact Observatory, Microsoft and Esri, 10 m, yearly from 2017, CC BY 4.0, `io-10m-annual-lulc` bucket on AWS |
 | Tree loss, for My plots | Hansen Global Forest Change 2000-2025 v1.13, University of Maryland, about 30 m, CC BY 4.0 |
 | Elevation, slope | Terrain Tiles on AWS (SRTM and others), about 30 m |
-| Place search | OpenStreetMap Nominatim, one request per search |
+| Place search | OpenStreetMap Nominatim, at most one request per second |
 
 ## How the map works
 
@@ -84,6 +84,19 @@ A custom map adds `formula=`, `range=` (the two ends of its colours) and `above=
 above, only when it was changed). A formula from a link is read by the same strict reader as a typed one, and is never
 run as code. When it does not work, the photo opens and the formula box says what is wrong.
 
+## Languages and the first line
+
+- Every text is in `src/lang/en.ts` and `src/lang/id.ts`, with the same keys (`tests/text.test.ts` checks that). Code uses
+  `tx.key` from `lib/text.ts`. The HTML holds the English words, and `fill.ts` replaces them by the key in `data-t`.
+- `src/main.ts` is the start file. It loads one language, then the map. A small plugin in `vite.config.ts` names both in the
+  page, so they load at the same time. Workers send keys, never words.
+- Indonesian when the browser is Indonesian, else English. ID / EN remembers the choice and opens the page again at the same
+  place. Plots go along once through IndexedDB and are deleted there, unless they are remembered.
+- Dates and numbers follow the language. Coordinates keep a point, and column names in files stay English.
+- The line with the name has its own place above the map (`--top` in `style.css`).
+- `about.html` explains how it works and how accurate it is. Keep its numbers equal to this file.
+- **Place search:** when nothing is found, it tries again without words such as desa, kelurahan, kecamatan and kabupaten.
+
 ## The street map
 
 The layer "Map" is OpenStreetMap data in the coloured "Liberty" style of OpenFreeMap. It shares its data, letters and icons
@@ -111,12 +124,16 @@ The example "Flood 2025" shows Aceh Utara on 16 and 28 November 2025, before and
 
 ## The report
 
-- **The visitor ticks what goes in it** before it is made (`src/choose.ts`, list in `src/lib/parts.ts`). Nothing is ticked at
-  first. The page, the PDF and the CSV hold the ticked parts only, whatever layer is on the map. What could not be loaded
+- **The visitor ticks what goes in it** before it is made (`src/choose.ts`, list in `src/lib/parts.ts`). Photo, Vegetation,
+  Land cover, Tree loss and, with two dates, Change are ticked at first. The page, the PDF and the CSV hold the ticked parts only, whatever layer is on the map. What could not be loaded
   is named in the PDF. "Choose again" goes back to the list. Ticks stay until the page is closed. They are not in the link.
 - There is one full report (`src/full.ts`), the same for a box, an uploaded plot and a drawn one, and for one date, two
   dates and several. All can hold the same parts. Change needs two dates.
-- With a boundary, every picture shows only the land inside it, on the page, in the PDF and in the timelapse.
+- With a boundary, every picture shows only the land inside it, and is cut to the plot with a small margin (`lib/crop.ts`).
+  This holds for the page, the PDF, the saved image, multiple dates and the timelapse. Data is still loaded, and haze judged,
+  over a square of at least 2 km. Plots under about 430 m wide are drawn as plain squares, one for each pixel, without smoothing.
+- A plot starts with **one plain sentence** (`lib/answer.ts`), made from the same numbers and rules as the list (`measure.ts`).
+  With one date it says what is there now, and offers to compare with the end of 2020. It never judges a law or rule.
 - Only the land itself is counted. With a boundary, pixels count when their middle is inside (`maskOn` in `lib/shape.ts`),
   and this holds for the numbers, the trend, the map files and the colours of a fitted map. Pictures show the outline, with
   the surroundings faded.
@@ -206,14 +223,20 @@ site must never say otherwise.
 
 - **Files:** KML, KMZ, GeoJSON and zipped Shapefile, also in UTM or another system that its `.prj` describes. Up to 200
   plots per file, each at most 9 km wide and high. Boundaries are never moved or repaired: a boundary that crosses
-  itself, swapped coordinates or a missing coordinate system are explained instead. Points are listed as "Needs a
-  boundary". The readers load only when a file is added: `@tmcw/togeojson` (BSD-2), `but-unzip` (Apache-2.0) and
+  itself, swapped coordinates or a missing coordinate system are explained instead. Lines and empty shapes are listed as
+  "Needs a boundary". The readers load only when a file is added: `@tmcw/togeojson` (BSD-2), `but-unzip` (Apache-2.0) and
   `parsedbf` (MIT), about 4 KB together. The `.shp` part is read by `lib/plotfile.ts` itself.
+- **Points:** the EU deforestation rule allows a single point for plots under 4 ha. The page asks once for the size, 2 ha unless
+  changed, or takes it from a clear area column. A circle of exactly that size is checked and labelled "Approximate area around a
+  point, not the real boundary" everywhere. GeoJSON keeps the point as `geomata_original_point`. From 4 ha on, a boundary is needed.
 - **Hectares** come from the boundary on the WGS 84 ellipsoid (`lib/shape.ts`), minus holes. A pixel counts when its
   centre is inside. Under 0.5 ha the plot says that its numbers are rough.
 - **Images** are chosen by the same code as the report (`imagesFor` in `lib/scenes.ts`). Neighbours are checked together
   in squares of up to 10 km that stay inside one block of the image files, so nothing is loaded twice. Both dates of a
-  plot come from the same Sentinel-2 square. A plot that stays unclear gets one more search of its own.
+  plot come from the same Sentinel-2 square. Clear is judged
+  over the square. A plot that stays unclear gets one more search, for an image in which the plot itself is in sight.
+- **The image before** is the clear one nearest to 31 December 2020, the EU cut-off date (`lib/cutoff.ts`): 60 days on both sides
+  first, then up to 180. Its real date always shows, with a warning above 60 days. Visitors can choose another date.
 - **A worker** (`plots.worker.ts`) does the reading: one square at a time on a phone, two on a computer. It never gets
   the names. "Stop" ends it.
 
@@ -223,13 +246,33 @@ site must never say otherwise.
 | Not enough clear data | Less than 70% of the plot is in sight on both dates, an image is hazy, or thin haze alone can explain the loss of green |
 | No clear change | Everything else. The plot may have become greener |
 
-These limits were tried on real places in 2020 and 2026. Untouched forest in Tanjung Puting, Gunung Palung, Bukit
-Tigapuluh, Kayan and Leuser lost green on 0 to 3% of its area. Cleared land at Nusantara and Merauke lost 90 to 100%, and
-an oil palm area near Dumai 43%. Forest near Kerinci seemed to lose 40%, only because the later image had thin haze, too
-little to count as hazy. So a loss of green is not trusted when the later image is more than 0.02 brighter in blue over
-plants, unless NDVI fell by 0.3 or more, which thin haze cannot do. "Greener" never leads to "Look closer", because the
-same forests seemed 4 to 74% greener where the older image had thin cloud. Rice fields change with their season, so they
-can say "Look closer" without any lasting change.
+These limits were tried on squares of 1 km, with the image before nearest to 31 December 2020:
+
+| Place | Images | Less green | Not in sight | Result |
+|---|---|---|---|---|
+| Forest, Leuser | 27 Dec 2020, 28 Aug 2026 | 0% | 1% | No clear change |
+| Forest, Kerinci | 4 Dec 2020, 15 Aug 2026 | 0% | 0% | No clear change |
+| Forest, Kerinci | 4 Dec 2020, 3 Dec 2026 | 40%, thin haze | 0% | Not enough clear data |
+| Forest, Kayan | 10 Jan 2021, 9 Aug 2026 | 0% | 9% | No clear change |
+| Forest, Bukit Tigapuluh | 6 Nov 2020, 5 Dec 2026 | 0% | 13% | No clear change |
+| Forest, Gunung Palung | 15 Feb 2021, 8 Aug 2026 | 0% | 0% | No clear change |
+| Forest, Tanjung Puting | 24 Dec 2020, 20 Aug 2026 | 0% | 0% | No clear change |
+| Forest, Bukit Tigapuluh | 6 Nov 2020, 2 Aug 2026 | 4% | 27% | No clear change |
+| Forest near Siak, 31 ha | 1 Dec 2020, 22 Aug 2026 | 3% | 0% | No clear change |
+| Cleared, near Siak, 31 ha | 18 Apr 2021, 15 Aug 2026 | 94% | 0% | Look closer |
+| Cleared, Nusantara | 13 Nov 2020, 16 Aug 2026 | 82% | 2% | Look closer |
+| Cleared, Merauke | 18 Dec 2020, 27 Nov 2026 | 100% | 5% | Look closer |
+| Cleared, Merauke | 18 Dec 2020, 4 Aug 2026 | 8% | 5% | No clear change: **missed**, the land was green again that day |
+| Oil palm near Dumai | 22 Feb 2021, 15 Aug 2026 | 36% | 27% | Look closer |
+
+With the earlier default, the same season in 2020, the same forests lost green on 0 to 5% of their area. So untouched forest is
+not flagged more often with the new one, and no limit was changed. A search that always asked only for a clear plot, not a clear
+square, was tried and left out: it took a hazier image at Bukit Tigapuluh, where forest then seemed 17% less green, and showed less of the clearing at Nusantara.
+
+A loss of green is not trusted when the later image is more than 0.02 brighter in blue over plants, unless NDVI fell by 0.3 or
+more, which thin haze cannot do. Known weakness: the class map misses some thin cloud edges and shadows. A plot near 0.758,
+102.048 has such an edge on 30 December 2026, and part of its loss of green comes from it. "Greener" never leads to "Look closer", because forests seemed up to 20% greener where the older image had thin cloud. Rice
+fields change with their season, so they can say "Look closer" without any lasting change.
 
 **Tree loss** counts the values 21 to 25 of the Hansen map (`lib/treeloss.ts`), each pixel with its true size at that
 latitude. Tree loss can also be replanting or harvest of oil palm, rubber or timber. It ends in 2025.

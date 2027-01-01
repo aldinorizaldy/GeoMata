@@ -1,20 +1,21 @@
 /** Impact Observatory / Esri / Microsoft 10 m annual land cover (CC BY 4.0), read from AWS. */
 import { isSouth, tileAt, toLonLat, toUtm, type Grid } from './grid';
 import { readGrid } from './raster';
+import { tx } from './text';
 
 const BUCKET = 'https://io-10m-annual-lulc.s3.us-west-2.amazonaws.com/';
 
 export interface LcClass { id: number; name: string; color: string }
 
 export const CLASSES: LcClass[] = [
-  { id: 2, name: 'Trees', color: '#2f7a43' },
-  { id: 5, name: 'Crops', color: '#e0a92e' },
-  { id: 11, name: 'Rangeland', color: '#cfc48f' },
-  { id: 7, name: 'Built area', color: '#c4413b' },
-  { id: 1, name: 'Water', color: '#2f74b5' },
-  { id: 4, name: 'Flooded vegetation', color: '#63b5a3' },
-  { id: 8, name: 'Bare ground', color: '#a08c7d' },
-  { id: 9, name: 'Snow or ice', color: '#c9e6f2' },
+  { id: 2, name: tx.cTrees, color: '#2f7a43' },
+  { id: 5, name: tx.cCrops, color: '#e0a92e' },
+  { id: 11, name: tx.cRange, color: '#cfc48f' },
+  { id: 7, name: tx.cBuilt, color: '#c4413b' },
+  { id: 1, name: tx.water, color: '#2f74b5' },
+  { id: 4, name: tx.cFlooded, color: '#63b5a3' },
+  { id: 8, name: tx.cBare, color: '#a08c7d' },
+  { id: 9, name: tx.cSnow, color: '#c9e6f2' },
 ];
 const BY_ID = new Map(CLASSES.map((c) => [c.id, c]));
 export const classOf = (id: number) => BY_ID.get(id);

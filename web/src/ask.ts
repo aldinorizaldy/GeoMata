@@ -1,20 +1,28 @@
 /** Asks what a report should hold: how many dates, and which layers. It is one page for a box, a drawn plot and an uploaded plot. */
 import { Checklist } from './choose';
-import { $, el } from './dom';
+import { $, el, note } from './dom';
 import { longDate } from './format';
 import { fullReport, landRes, type Full, type FullHooks, type Land, type Showing } from './full';
 import { boxGrid } from './lib/box';
+import { helperFor } from './lib/catalogue';
+import { CUT_OFF, CUT_OFF_DAYS } from './lib/cutoff';
+import { ENOUGH_SEEN, type Shown } from './lib/plots';
+import { shownOf } from './measure';
 import { makeGrid, withRes } from './lib/grid';
 import { megabytesForExtras, megabytesForReport, megabytesPerDate } from './lib/series';
-import { findClear, imagesFor, resolveTile, type Look } from './lib/scenes';
+import { clearShare, findClear, imagesFor, resolveTile, withPart, type Look } from './lib/scenes';
 import { today } from './link';
+import { boundsOf, type Bounds } from './lib/shape';
 import { mb, SeriesPanel } from './series';
+import { listed, tx } from './lib/text';
 
 export interface AskHooks extends FullHooks {
   /** The clearest image was looked up, because the map had none yet. */
   found(day: string, clear: number, hazy: boolean): void;
   /** Asks for a second date. */
   compare(): void;
+  /** Puts two images side by side on the map, which stays where it is. */
+  pair(now: Shown, before: Shown): void;
 }
 
 /** The panel that shows the page now, and its land. */
@@ -28,7 +36,7 @@ interface Around {
 }
 
 type Ways = 'one' | 'two' | 'several';
-const WAYS: Record<Ways, string> = { one: 'One date', two: 'Two dates', several: 'Multiple dates' };
+const WAYS: Record<Ways, string> = { one: tx.oneDate, two: tx.twoDates, several: tx.manyDates };
 
 /** Two dates are on the map, of photos or of radar. */
 const pairOn = (s: Showing) => !!s.then || s.radar?.length === 2;
@@ -42,6 +50,8 @@ export class Ask {
   private compared = false;
   private series: SeriesPanel;
   private list: Checklist;
+  /** A plot has no second date yet: the end of 2020, or a date of the visitor's own. */
+  private second: HTMLElement;
 
   constructor(private hooks: AskHooks) {
     const land = () => this.around?.land() ?? null;
@@ -54,7 +64,10 @@ export class Ask {
     $('area-parts').append(this.list.box);
     $('area-series').append(this.series.box);
     $('area-ways').append(...(Object.keys(WAYS) as Ways[]).map((w) => { const b = el('button', { type: 'button', textContent: WAYS[w], onclick: () => this.choose(w) }); b.dataset.way = w; return b; }));
+    this.second = el('div', { id: 'second', hidden: true }, el('button', { type: 'button', className: 'main', textContent: tx.compare2020, onclick: () => void this.since2020() }), el('button', { type: 'button', textContent: tx.ownSecond, onclick: () => hooks.compare() }));
+    $('area-two').after(this.second);
     $('area-make').onclick = () => void this.make();
+    $('offer').append(el('button', { type: 'button', textContent: tx.compare2020, onclick: () => void this.since2020() }), note(tx.compare2020Why(longDate(CUT_OFF))));
   }
 
   /** Moves the page into a panel. It starts with the dates that are on the map. */
@@ -84,7 +97,7 @@ export class Ask {
   private choose(w: Ways) {
     this.ways = w;
     this.reset();
-    if (w === 'two' && !pairOn(this.hooks.showing())) this.hooks.compare();
+    if (w === 'two' && !pairOn(this.hooks.showing()) && this.second.hidden) this.hooks.compare();
   }
 
   /** The land has another size or place. */
@@ -95,14 +108,16 @@ export class Ask {
     const s = this.hooks.showing(), land = this.around?.land(), several = this.ways === 'several';
     $('area-ways').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.way === this.ways)));
     $('area-series').hidden = !several;
-    $('area-make').hidden = $('area-parts').hidden = several || this.shown;
+    $('area-parts').hidden = several || this.shown;
+    this.second.hidden = this.ways !== 'two' || this.shown || pairOn(s) || !land?.shape || !s.day;
+    $('area-make').hidden = several || this.shown || !this.second.hidden;
     this.list.draw();
     const { parts } = this.list;
     $<HTMLButtonElement>('area-make').disabled = !parts.length || (this.ways === 'two' && !pairOn(s));
     $('area-two').hidden = several || this.shown || (this.ways === 'one' && !s.day && !s.radar);
-    const on = s.radar ? `. Radar, if ticked, is of ${this.radarOf(s).map((r) => r.day).sort().map(longDate).join(' and ')}, as on the map.` : ', as on the map.';
-    $('area-two').textContent = this.ways === 'one' ? s.day ? `The image of ${longDate(s.day)}${on}` : `The clearest image near ${longDate(s.asked || today())}${s.radar ? on : '.'}` : s.then ? `${longDate(s.day < s.then ? s.day : s.then)} and ${longDate(s.day < s.then ? s.then : s.day)}${on}` : s.radar?.length === 2 ? `The clearest images near ${this.radarOf(s).map((r) => r.day).sort().map(longDate).join(' and ')}${on}` : 'Choose the second date under the date button.';
-    if (land && !several && (this.ways === 'one' || pairOn(s))) { const g = withRes(boxGrid(land.aoi), landRes(land)), n = this.ways === 'one' ? 1 : 2; $('area-two').append(` About ${mb(megabytesForReport(g, n) + n * megabytesPerDate(g, { plants: false, fire: true }) * Number(parts.includes('fire')) + megabytesForExtras(parts, n))} MB of data.`); }
+    const on = s.radar ? tx.askRadarDays(listed(this.radarOf(s).map((r) => r.day).sort().map(longDate))) : tx.asOnMap;
+    $('area-two').textContent = this.ways === 'one' ? s.day ? tx.imageOf(longDate(s.day), on) : tx.clearestNear(longDate(s.asked || today()), s.radar ? on : '.') : s.then ? `${listed([s.day, s.then].sort().map(longDate))}${on}` : s.radar?.length === 2 ? tx.clearestNearDays(listed(this.radarOf(s).map((r) => r.day).sort().map(longDate)), on) : this.second.hidden ? tx.chooseSecond : tx.compare2020Why(longDate(CUT_OFF));
+    if (land && !several && (this.ways === 'one' || pairOn(s))) { const g = withRes(boxGrid(land.aoi), landRes(land)), n = this.ways === 'one' ? 1 : 2; $('area-two').append(tx.aboutMb(mb(megabytesForReport(g, n) + n * megabytesPerDate(g, { plants: false, fire: true }) * Number(parts.includes('fire')) + megabytesForExtras(parts, n)))); }
     this.around?.changed();
   }
 
@@ -129,6 +144,31 @@ export class Ask {
     if (this.around) this.around.panel.scrollTop = 0;
   }
 
+  /** Compares the plot on show with the clear image nearest to the end of 2020. */
+  private async since2020() {
+    const land = this.around?.land(), { full } = this, { day } = this.hooks.showing();
+    if (!land || !day) return;
+    const { aoi } = land, again = () => void this.since2020(), stale = full.start(land, tx.finding2020, this.list.parts);
+    if (this.around) this.around.panel.scrollTop = 0;
+    try {
+      const first = await resolveTile(aoi), box = land.shape ? boundsOf(land.shape.flat()) : undefined;
+      const find = (plot?: Bounds) => imagesFor(aoi, first!, landRes(land), [{ date: day, exact: true }, { date: CUT_OFF, exact: false, near: CUT_OFF_DAYS }], today(), stale, helperFor(aoi.lon, aoi.lat, today()), plot);
+      let best = first && !stale() ? await find() : null;
+      // As in the list of plots: when a cloud hides the plot itself, one more search for an image in which it is clear.
+      if (best && box && !stale() && await clearShare(best.looks[1].scene, withPart(best.at.grid, box)).catch(() => 1) < ENOUGH_SEEN) best = await find(box) ?? best;
+      if (stale()) return;
+      if (!best || best.looks[1].clear < 0.05 || best.looks[1].scene.date >= day) return full.fail(tx.none2020, again);
+      const [now, before] = best.looks.map(shownOf);
+      this.hooks.pair(now, before);
+      this.ways = 'two'; this.compared = true;
+      await this.make();
+    } catch (e) {
+      if (stale()) return;
+      console.error(e);
+      full.fail(tx.reportFailed, again);
+    }
+  }
+
   /** Finds the images on show over the land, and reports them. */
   async make() {
     const land = this.around?.land(), { full } = this;
@@ -136,30 +176,30 @@ export class Ask {
     this.reset();
     const { aoi } = land, s = this.hooks.showing(), asked = { ...s, then: this.ways === 'two' ? s.then : undefined }, res = landRes(land), again = () => void this.make();
     this.key = this.keyOf(s);
-    const stale = full.start(land, asked.day ? 'Loading the image…' : 'Finding a clear image…', this.list.parts, this.radarOf(s));
+    const stale = full.start(land, asked.day ? tx.loadingImage : tx.findingClear, this.list.parts, this.radarOf(s));
     this.showWays();
     this.around?.started?.();
     try {
       const first = await resolveTile(aoi);
       if (stale()) return;
-      if (!first) return full.fail('No satellite images here. Sentinel-2 covers land and coasts, not open ocean.', again);
+      if (!first) return full.fail(tx.noSatellite, again);
       let at = { tile: first, grid: makeGrid(aoi, first, res) }, looks: Look[];
       if (this.ways === 'two' && !asked.then && s.radar) {
         // Only radar dates are known, so the clearest photo near each of them is taken.
         const best = await imagesFor(aoi, first, res, s.radar.map((r) => ({ date: r.day, exact: false })), today(), stale);
         if (stale()) return;
-        if (!best) return full.fail('No clear photo was found near these dates. Try another date.', again);
+        if (!best) return full.fail(tx.noClearNear, again);
         at = best.at;
         looks = best.looks.filter((l, i, all) => all.findIndex((x) => x.scene.id === l.scene.id) === i);
       } else if (asked.day) {
         const days = [asked.day, ...(asked.then ? [asked.then] : [])], best = await imagesFor(aoi, first, res, days.map((date) => ({ date, exact: true })));
         if (stale()) return;
-        if (!best) return full.fail(`No single image covers this area on ${days.map(longDate).join(' and ')}. ${land.shape ? 'Choose' : 'Move the box, or choose'} another date.`, again);
+        if (!best) return full.fail(tx.noSingleImage(listed(days.map(longDate)), !!land.shape), again);
         ({ at, looks } = best);
       } else {
         const l = await findClear(at.tile, at.grid, asked.asked, today(), stale);
         if (stale()) return;
-        if (!l || l.clear < 0.05) return full.fail(`No clear image within six months of ${longDate(asked.asked)}. Try another date.`, again);
+        if (!l || l.clear < 0.05) return full.fail(tx.noClearSixMonths(longDate(asked.asked)), again);
         this.key = this.keyOf({ ...s, day: l.scene.date });
         looks = [l];
         this.hooks.found(l.scene.date, l.clear, l.hazy);
@@ -170,7 +210,7 @@ export class Ask {
     } catch (e) {
       if (stale()) return;
       console.error(e);
-      full.fail('The report could not be loaded. Check your connection and try again.', again);
+      full.fail(tx.reportFailed, again);
     }
   }
 }

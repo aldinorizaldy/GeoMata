@@ -2,12 +2,13 @@
  * Reads and works out a map formula such as "(B08 - B04) / (B08 + B04)". A formula can arrive in a shared
  * link, so it is never run as code: it is taken apart into the few steps allowed here. No I/O.
  */
+import { tx } from './text';
 
 /** Bands a formula can use, with a plain name and the size of a pixel in metres. */
 export const FORMULA_BANDS = {
-  B01: ['coastal blue', 60], B02: ['blue', 10], B03: ['green', 10], B04: ['red', 10],
-  B05: ['red edge 1', 20], B06: ['red edge 2', 20], B07: ['red edge 3', 20], B08: ['near-infrared', 10],
-  B8A: ['narrow near-infrared', 20], B09: ['water vapour', 60], B11: ['shortwave infrared 1', 20], B12: ['shortwave infrared 2', 20],
+  B01: [tx.bCoastal, 60], B02: [tx.bBlue, 10], B03: [tx.bGreen, 10], B04: [tx.bRed, 10],
+  B05: [tx.bEdge1, 20], B06: [tx.bEdge2, 20], B07: [tx.bEdge3, 20], B08: [tx.bNir, 10],
+  B8A: [tx.bNarrow, 20], B09: [tx.bVapour, 60], B11: [tx.bSwir1, 20], B12: [tx.bSwir2, 20],
 } as const satisfies Record<string, readonly [string, number]>;
 export type FormulaBand = keyof typeof FORMULA_BANDS;
 
@@ -25,7 +26,7 @@ function bandNamed(word: string): FormulaBand | null {
   const m = /^B0*(\d{1,2}A?)$/i.exec(word);
   if (!m) return null;
   const name = `B${m[1].toUpperCase().padStart(2, '0')}`;
-  return name in FORMULA_BANDS ? (name as FormulaBand) : wrong(`${name} is not available. Pick one of the bands below.`);
+  return name in FORMULA_BANDS ? (name as FormulaBand) : wrong(tx.fNoBand(name));
 }
 
 /** The formula, or one plain sentence on what is wrong with it. */
@@ -36,16 +37,16 @@ export function readFormula(input: string): Formula | string {
 function parse(input: string): Formula {
   // Phones and documents like to swap in their own signs.
   const text = input.replace(/[×∙·]/g, '*').replace(/÷/g, '/').replace(/[−–—]/g, '-').replace(/\s+/g, ' ').trim();
-  if (!text) wrong('Type a formula, or start with a band.');
-  if (text.length > LONGEST) wrong(`This formula is too long. The limit is ${LONGEST} characters.`);
+  if (!text) wrong(tx.fEmpty);
+  if (text.length > LONGEST) wrong(tx.fLong(LONGEST));
   const words = text.match(/\d+\.?\d*|\.\d+|[a-z_]\w*|\S/gi)!;
   let i = 0, depth = 0;
   const bands: FormulaBand[] = [], steps: Step[] = [];
   const take = (w: string) => words[i] === w && !!++i;
-  const close = () => { if (!take(')')) wrong(i < words.length ? `Something is wrong before "${words[i]}". Is a sign or a ")" missing?` : 'A closing ")" is missing.'); };
+  const close = () => { if (!take(')')) wrong(i < words.length ? tx.fBefore(words[i]) : tx.fClose); };
 
   const sum = () => {
-    if (++depth > DEEPEST) wrong('This formula has too many brackets inside each other.');
+    if (++depth > DEEPEST) wrong(tx.fDeep);
     product();
     for (let s = words[i]; s === '+' || s === '-'; s = words[i]) { i++; product(); steps.push(s); }
     depth--;
@@ -62,35 +63,35 @@ function parse(input: string): Formula {
   };
   const value = () => {
     const w = words[i++];
-    if (w === undefined) return wrong(`Something is missing after "${words[words.length - 1]}".`);
+    if (w === undefined) return wrong(tx.fAfter(words[words.length - 1]));
     if (w === '(') { sum(); return close(); }
     if (/^[\d.]/.test(w) && w !== '.') return void steps.push(Number(w));
     const name = w.toLowerCase();
     if (name === 'min' || name === 'max' || name === 'abs' || name === 'sqrt') {
-      if (!take('(')) wrong(`Write ${name} with brackets, such as ${name}(${name === 'min' || name === 'max' ? 'B08, B04' : 'B08'}).`);
+      if (!take('(')) wrong(tx.fBrackets(name, name === 'min' || name === 'max' ? 'B08, B04' : 'B08'));
       sum();
       if (name === 'min' || name === 'max') {
-        if (words[i] !== ',') wrong(`${name} needs two values with a comma, such as ${name}(B08, B04).`);
+        if (words[i] !== ',') wrong(tx.fTwo(name));
         while (take(',')) { sum(); steps.push(name); }
       } else steps.push(name);
       return close();
     }
     const band = bandNamed(w);
     if (band) { if (!bands.includes(band)) bands.push(band); return void steps.push({ band: bands.indexOf(band) }); }
-    if (/^[a-z_]/i.test(w)) wrong(`"${w}" is not known. Use band names such as B08, numbers, and min, max, abs or sqrt.`);
-    if ('+-*/),'.includes(w)) wrong(`Something is missing before "${w}".`);
-    wrong(`"${w}" cannot be used. Use + - * / and brackets.`);
+    if (/^[a-z_]/i.test(w)) wrong(tx.fUnknown(w));
+    if ('+-*/),'.includes(w)) wrong(tx.fMissing(w));
+    wrong(tx.fCannot(w));
   };
 
   sum();
   if (i < words.length) {
     const w = words[i], last = words[i - 1];
-    if (w === ')') wrong('There is one ")" too many.');
-    if (w === ',') wrong('Write decimals with a point, such as 0.5. Commas are only for min and max.');
-    if (/^[\w.(]/.test(w)) wrong(`A sign is missing between "${last}" and "${w}", such as * or +.`);
-    wrong(`"${w}" cannot be used. Use + - * / and brackets.`);
+    if (w === ')') wrong(tx.fMany);
+    if (w === ',') wrong(tx.fPoint);
+    if (/^[\w.(]/.test(w)) wrong(tx.fSign(last, w));
+    wrong(tx.fCannot(w));
   }
-  if (!bands.length) wrong('Use at least one band, such as B08.');
+  if (!bands.length) wrong(tx.fOneBand);
   return { text, bands, steps };
 }
 
@@ -130,20 +131,20 @@ export function rangeOf(values: ArrayLike<number>): [number, number] | null {
 /** Pixel sizes behind a formula, coarser than the photo's 10 m, in words. */
 export function detailOf(bands: FormulaBand[]): string {
   const of = (m: number) => bands.filter((b) => FORMULA_BANDS[b][1] === m);
-  return [20, 60].filter((m) => of(m).length).map((m) => `${of(m).join(', ')}: ${m} m detail.`).join(' ');
+  return [20, 60].filter((m) => of(m).length).map((m) => tx.detailM(of(m).join(', '), m)).join(' ');
 }
 
 /** What a map of a formula is called, also in short for file names. */
 export function titleOf(f: Formula): { name: string; short: string; what: string; plants: boolean } {
   const bare = (t: string) => t.replace(/\s/g, '').toUpperCase(), r = READY.find((x) => bare(x.formula) === bare(f.text));
-  return r ? { name: r.name, short: /\((\w+)\)/.exec(r.name)![1], what: r.what, plants: !!r.plants } : { name: 'Your formula', short: 'Custom', what: '', plants: false };
+  return r ? { name: r.name, short: r.short, what: r.what, plants: !!r.plants } : { name: tx.yourFormula, short: 'Custom', what: '', plants: false };
 }
 
 /** Formulas that are ready to use. */
-export const READY: { name: string; what: string; formula: string; /** About plants, so water is left out when the colours are fitted. */ plants?: true }[] = [
-  { name: 'Oil palm and crop chlorophyll (NDRE)', what: 'Higher means greener, better-fed leaves, also in dense palm where NDVI stops rising.', formula: '(B8A - B05) / (B8A + B05)', plants: true },
-  { name: 'Plant moisture (NDMI)', what: 'Higher means more water in the leaves. Low can mean dry plants or bare soil. Ignore water and snow.', formula: '(B8A - B11) / (B8A + B11)', plants: true },
-  { name: 'Burned land (NBR)', what: 'Low values can be burned land, but also bare soil. Ignore water and snow.', formula: '(B8A - B12) / (B8A + B12)' },
-  { name: 'Dense vegetation (EVI)', what: 'Shows differences in thick forest and mature crops, where NDVI looks the same.', formula: '2.5 * (B08 - B04) / (B08 + 6 * B04 - 7.5 * B02 + 1)', plants: true },
-  { name: 'Sparse vegetation (SAVI)', what: 'For young or thin plants, with less influence of the soil between them.', formula: '1.5 * (B08 - B04) / (B08 + B04 + 0.5)', plants: true },
+export const READY: { name: string; short: string; what: string; formula: string; /** About plants, so water is left out when the colours are fitted. */ plants?: true }[] = [
+  { name: tx.yNdre, short: 'NDRE', what: tx.yNdreWhat, formula: '(B8A - B05) / (B8A + B05)', plants: true },
+  { name: tx.yNdmi, short: 'NDMI', what: tx.yNdmiWhat, formula: '(B8A - B11) / (B8A + B11)', plants: true },
+  { name: tx.yNbr, short: 'NBR', what: tx.yNbrWhat, formula: '(B8A - B12) / (B8A + B12)' },
+  { name: tx.yEvi, short: 'EVI', what: tx.yEviWhat, formula: '2.5 * (B08 - B04) / (B08 + 6 * B04 - 7.5 * B02 + 1)', plants: true },
+  { name: tx.ySavi, short: 'SAVI', what: tx.ySaviWhat, formula: '1.5 * (B08 - B04) / (B08 + B04 + 0.5)', plants: true },
 ];

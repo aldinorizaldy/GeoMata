@@ -1,5 +1,6 @@
 /** Plot boundaries: their hectares, their mistakes, and the pixels inside them. No I/O. */
 import { toUtm, type Grid } from './grid';
+import { coords, num, tx } from './text';
 
 export type Pt = [lon: number, lat: number];
 /** One or more parts. Each part is an outer ring followed by its holes, and every ring ends where it starts. */
@@ -118,24 +119,24 @@ export function crossingIn(rings: Pt[][]): Pt | null {
 export const WIDEST_PLOT = 9000;
 export const MOST_CORNERS = 20_000;
 
-const near = ([lon, lat]: Pt) => `${Math.abs(lat).toFixed(5)}° ${lat < 0 ? 'S' : 'N'}, ${Math.abs(lon).toFixed(5)}° ${lon < 0 ? 'W' : 'E'}`;
+const near = ([lon, lat]: Pt) => coords(lat, lon);
 
 /** What is wrong with a boundary, in plain words. Empty when it can be measured. Nothing is ever repaired. */
 export function mistakeIn(shape: Shape): string {
   const rings = shape.flat();
-  if (!rings.length || rings.some((r) => new Set(r.map(String)).size < 3)) return 'This boundary has fewer than three corners.';
-  if (rings.reduce((n, r) => n + r.length, 0) > MOST_CORNERS) return `This boundary has more than ${MOST_CORNERS.toLocaleString('en')} corners. Simplify it in your map program.`;
+  if (!rings.length || rings.some((r) => new Set(r.map(String)).size < 3)) return tx.mCorners;
+  if (rings.reduce((n, r) => n + r.length, 0) > MOST_CORNERS) return tx.mMany(num(MOST_CORNERS));
   const b = boundsOf(rings), [w, h] = extent(b);
-  if (b[1] < -80 || b[3] > 80) return 'Satellite images stop near the poles, so this plot cannot be checked.';
-  if (w > WIDEST_PLOT || h > WIDEST_PLOT) return `This plot is ${(w / 1000).toFixed(1)} km wide and ${(h / 1000).toFixed(1)} km high. The limit is ${WIDEST_PLOT / 1000} km each way. Split it into smaller plots.`;
+  if (b[1] < -80 || b[3] > 80) return tx.mPoles;
+  if (w > WIDEST_PLOT || h > WIDEST_PLOT) return tx.mLarge(num(w / 1000, 1), num(h / 1000, 1), WIDEST_PLOT / 1000);
   const at = crossingIn(rings);
-  if (at) return `The boundary crosses itself near ${near(at)}. Correct it in your map program and add the file again.`;
+  if (at) return tx.mCrosses(near(at));
   const inside = shape.map((p) => pointIn(p));
   for (let i = 0; i < shape.length; i++) {
-    if (shape[i].slice(1).some((hole) => !holds([shape[i][0]], pointIn([hole])))) return 'A hole of this boundary lies outside the plot. Correct it in your map program.';
-    for (let j = 0; j < shape.length; j++) if (i !== j && holds(shape[j], inside[i])) return 'Two parts of this boundary lie on top of each other. Correct it in your map program.';
+    if (shape[i].slice(1).some((hole) => !holds([shape[i][0]], pointIn([hole])))) return tx.mHole;
+    for (let j = 0; j < shape.length; j++) if (i !== j && holds(shape[j], inside[i])) return tx.mOverlap;
   }
-  return hectaresOf(shape) < 0.0001 ? 'This boundary has no area.' : '';
+  return hectaresOf(shape) < 0.0001 ? tx.mNoArea : '';
 }
 
 /** The cells of a grid whose centre is inside a shape: a window of the grid, 1 where inside. */
@@ -174,3 +175,12 @@ export function maskOn(shape: Shape | null | undefined, g: Grid): Uint8Array | n
 
 /** Overwrites what lies outside. */
 export const cutOff = <T extends { [i: number]: number; length: number }>(values: T, on: Uint8Array | null, empty: number): T => { if (on) for (let i = 0; i < values.length; i++) if (!on[i]) values[i] = empty; return values; };
+
+/** A circle with exactly this many hectares around a point, for plots that are known by a point alone. */
+export function circleAround([lon, lat]: Pt, hectares: number): Shape {
+  const N = 64, of = (r: number): Shape => {
+    const ring = Array.from({ length: N }, (_, i): Pt => { const a = (i / N) * 2 * Math.PI; return [lon + (r * Math.cos(a)) / (EAST * Math.cos(lat * RAD)), lat + (r * Math.sin(a)) / 110_574]; });
+    return [[[...ring, ring[0]]]];
+  }, r = Math.sqrt((hectares * 10_000) / Math.PI);
+  return of(r * Math.sqrt(hectares / hectaresOf(of(r))));
+}

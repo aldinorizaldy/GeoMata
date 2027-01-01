@@ -3,10 +3,16 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <script>
+    // The language is known before anything is drawn: the one chosen here before, or that of the browser.
+    { let l; try { l = localStorage.getItem('geomata-lang'); } catch { /* Not allowed. */ }
+      document.documentElement.lang = l === 'id' || l === 'en' ? l : /^(id|in)\b/i.test(navigator.language) ? 'id' : 'en'; }
+  </script>
+  <style>html[lang=id]:not(.ready) [data-t] { visibility: hidden; }</style>
   <meta name="theme-color" content="#ffffff" />
-  <title>GeoMata: free satellite maps of any place on Earth</title>
-  <meta name="description" content="See any place on Earth from space, compare two dates with a slider, and get a report in hectares. Open satellite data, free, no account." />
-  <meta property="og:title" content="GeoMata: free satellite maps of any place on Earth" />
+  <title data-t="pageTitle">GeoMata: free satellite maps and land reports for any place</title>
+  <meta name="description" content="See any place on Earth from space, compare two dates with a slider, and get a report in hectares. Open satellite data, free, no account." data-c="pageAbout" />
+  <meta property="og:title" content="GeoMata: free satellite maps and land reports for any place" />
   <meta property="og:description" content="See any place on Earth from space, and compare two dates with a slider." />
   <script>
     // Without a link, the opening pictures are needed first.
@@ -19,160 +25,167 @@
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
 </head>
 <body>
-  <div id="map" aria-label="Satellite map"></div>
+  <div id="brand">
+    <h1><img src="./icon.svg" alt="" width="22" height="22" />GeoMata</h1>
+    <p data-t="tagline">Free satellite maps and land reports for any place</p>
+    <div id="langs" role="group" aria-label="Language, bahasa"><button type="button" lang="id" data-lang="id" aria-label="Bahasa Indonesia">ID</button><button type="button" lang="en" data-lang="en" aria-label="English">EN</button></div>
+  </div>
+  <div id="map" aria-label="Satellite map" data-l="h3"></div>
   <div id="over" aria-hidden="true" hidden></div>
   <canvas id="plotlines" aria-hidden="true" hidden></canvas>
   <canvas id="firemarks" aria-hidden="true" hidden></canvas>
-  <div id="swipe" role="slider" tabindex="0" aria-label="Slide between the two dates" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
+  <div id="swipe" role="slider" tabindex="0" aria-label="Slide between the two dates" data-l="h4" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
   <div id="tags" hidden><span id="tag-a"></span><span id="tag-b"></span></div>
   <div id="box" hidden>
     <svg aria-hidden="true"><polygon class="edge"></polygon><polygon class="line"></polygon></svg>
-    <button type="button" class="nw" aria-label="Resize from the top left corner"></button>
-    <button type="button" class="ne" aria-label="Resize from the top right corner"></button>
-    <button type="button" class="nw" aria-label="Resize from the bottom right corner"></button>
-    <button type="button" class="ne" aria-label="Resize from the bottom left corner"></button>
-    <button type="button" class="grip" aria-label="Move the box"></button>
+    <button type="button" class="nw" aria-label="Resize from the top left corner" data-l="h5"></button>
+    <button type="button" class="ne" aria-label="Resize from the top right corner" data-l="h6"></button>
+    <button type="button" class="nw" aria-label="Resize from the bottom right corner" data-l="h7"></button>
+    <button type="button" class="ne" aria-label="Resize from the bottom left corner" data-l="h8"></button>
+    <button type="button" class="grip" aria-label="Move the box" data-l="h9"></button>
   </div>
   <div id="plotdraw" hidden><i id="plotcross" aria-hidden="true"></i></div>
   <header id="bar">
-    <h1><img src="./icon.svg" alt="GeoMata" width="28" height="28" /></h1>
-    <button id="to-place" type="button" aria-expanded="false" aria-controls="where"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><span>Search or upload</span></button>
-    <nav id="tools" aria-label="Tools">
+    <button id="to-place" type="button" aria-expanded="false" aria-controls="where"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><span data-t="searchOrUpload">Search or upload</span></button>
+    <nav id="tools" aria-label="Tools" data-l="h10">
       <button id="to-date" type="button" aria-expanded="false" aria-controls="dates"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg><span></span></button>
-      <button id="to-layers" type="button" aria-expanded="false" aria-controls="layers"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4l9 5-9 5-9-5zM3 14l9 5 9-5"/></svg><span>Photo</span></button>
-      <button id="to-analyse" type="button" class="main"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></svg><span>Analyse</span></button>
+      <button id="to-layers" type="button" aria-expanded="false" aria-controls="layers"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4l9 5-9 5-9-5zM3 14l9 5 9-5"/></svg><span data-t="photo">Photo</span></button>
+      <button id="to-analyse" type="button" class="main"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></svg><span data-t="h19">Analyse</span></button>
     </nav>
-    <button id="share-view" type="button" aria-label="Copy link" title="Copy link"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 14a4 4 0 006 0l3-3a4 4 0 00-6-6l-1 1M14 10a4 4 0 00-6 0l-3 3a4 4 0 006 6l1-1"/></svg><span role="status"></span></button>
-    <button id="to-more" type="button" aria-label="More" title="More" aria-expanded="false" aria-controls="more"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></svg></button>
+    <button id="share-view" type="button" aria-label="Copy link" title="Copy link" data-l="copyLink" data-ti="copyLink"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 14a4 4 0 006 0l3-3a4 4 0 00-6-6l-1 1M14 10a4 4 0 00-6 0l-3 3a4 4 0 006 6l1-1"/></svg><span role="status"></span></button>
+    <button id="to-more" type="button" aria-label="More" title="More" data-l="h17" data-ti="h17" aria-expanded="false" aria-controls="more"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></svg></button>
   </header>
   <section id="where" class="menu" aria-labelledby="where-title" hidden>
-    <h2 id="where-title">Where?</h2>
-    <button class="shut" type="button" aria-label="Close">×</button>
+    <h2 id="where-title" data-t="h20">Where?</h2>
+    <button class="shut" type="button" aria-label="Close" data-l="close">×</button>
     <form id="search" role="search">
-      <label class="sr" for="q">Place name or coordinates</label>
-      <input id="q" type="search" placeholder="Place or coordinates" autocomplete="off" enterkeyhint="search" />
-      <button class="main">Search</button>
+      <label class="sr" for="q" data-t="h21">Place name or coordinates</label>
+      <input id="q" type="search" placeholder="Place or coordinates" data-p="h18" autocomplete="off" enterkeyhint="search" />
+      <button class="main" data-t="h22">Search</button>
     </form>
     <div id="results" aria-live="polite"></div>
-    <h3>My area</h3>
+    <h3 data-t="h23">My area</h3>
     <div class="three">
-      <button type="button" class="do-upload">Upload a file</button>
-      <button type="button" class="do-draw">Draw</button>
-      <button type="button" class="do-box">Place a box</button>
+      <button type="button" class="do-upload" data-t="h24">Upload a file</button>
+      <button type="button" class="do-draw" data-t="h25">Draw</button>
+      <button type="button" class="do-box" data-t="h26">Place a box</button>
     </div>
     <button type="button" class="my-plots" hidden></button>
-    <p class="note">KML, KMZ, GeoJSON or zipped Shapefile. Your file stays on this device.</p>
-    <h3>Explore</h3>
+    <p class="note" data-t="h27">KML, KMZ, GeoJSON or zipped Shapefile. Your file stays on this device.</p>
+    <h3 data-t="h28">Explore</h3>
     <div id="places" class="cards"></div>
   </section>
   <section id="dates" class="menu" aria-labelledby="dates-title" hidden>
-    <h2 id="dates-title">Which date?</h2>
-    <button class="shut" type="button" aria-label="Close">×</button>
+    <h2 id="dates-title" data-t="whichDate">Which date?</h2>
+    <button class="shut" type="button" aria-label="Close" data-l="close">×</button>
     <div id="date-now"></div>
     <div id="compare">
-      <h2>Compare</h2>
-      <p class="note">Compare with another date, side by side on the map.</p>
-      <div id="before" class="three" role="group" aria-label="Compare with a date this long before"></div>
-      <div id="date-then" hidden><h3>Second date</h3></div>
-      <button id="uncompare" type="button" hidden>Stop comparing</button>
+      <h2 data-t="h29">Compare</h2>
+      <p class="note" data-t="h30">Compare with another date, side by side on the map.</p>
+      <div id="before" class="three" role="group" aria-label="Compare with a date this long before" data-l="h11"></div>
+      <div id="date-then" hidden><h3 data-t="h31">Second date</h3></div>
+      <button id="uncompare" type="button" hidden data-t="h32">Stop comparing</button>
     </div>
   </section>
   <section id="layers" class="menu" aria-labelledby="layers-title" hidden>
-    <h2 id="layers-title">Layers</h2>
-    <button class="shut" type="button" aria-label="Close">×</button>
+    <h2 id="layers-title" data-t="h33">Layers</h2>
+    <button class="shut" type="button" aria-label="Close" data-l="close">×</button>
     <div id="maps"></div>
     <section id="custom" aria-labelledby="custom-title" hidden>
-      <button id="custom-close" type="button" class="back">‹ All layers</button>
-      <h3 id="custom-title">Custom map</h3>
+      <button id="custom-close" type="button" class="back" data-t="h34">‹ All layers</button>
+      <h3 id="custom-title" data-t="customMap">Custom map</h3>
     </section>
   </section>
   <section id="more" class="menu" aria-labelledby="more-title" hidden>
-    <h2 id="more-title">More</h2>
-    <button class="shut" type="button" aria-label="Close">×</button>
-    <div id="saved" hidden><p class="note" role="status"></p><button id="saved-clear" type="button">Clear saved images</button></div>
-    <button id="forget" type="button" class="if-plots" hidden>Forget my plots</button>
-    <h3>About GeoMata</h3>
-    <p>Free satellite maps of any place on Earth, from open data. No account, and nothing to install.</p>
-    <p class="note">Images are from Sentinel-2, which passes every 5 days or so and sees details of about 10 m. Cloud and smoke can hide the ground. The Radar layer is from Sentinel-1, which sees through both. This is a first look. It does not replace a field survey or a legal boundary check.</p>
-    <p class="note">The sources of all data are behind the i on the map. The code is open on <a href="https://github.com/aldinorizaldy/GeoMata" target="_blank" rel="noopener">GitHub</a>.</p>
+    <h2 id="more-title" data-t="h17">More</h2>
+    <button class="shut" type="button" aria-label="Close" data-l="close">×</button>
+    <div id="saved" hidden><p class="note" role="status"></p><button id="saved-clear" type="button" data-t="h35">Clear saved images</button></div>
+    <button id="forget" type="button" class="if-plots" hidden data-t="forgetPlots">Forget my plots</button>
+    <a class="about-link" href="./about.html" data-t="aboutTitle">How it works and how accurate it is</a>
+    <h3 data-t="h36">About GeoMata</h3>
+    <p data-t="h37">Free satellite maps of any place on Earth, from open data. No account, and nothing to install.</p>
+    <p class="note" data-t="h38">Images are from Sentinel-2, which passes every 5 days or so and sees details of about 10 m. Cloud and smoke can hide the ground. The Radar layer is from Sentinel-1, which sees through both. This is a first look. It does not replace a field survey or a legal boundary check.</p>
+    <p class="note"><span data-t="h57">The sources of all data are behind the i on the map. The code is open on </span><a href="https://github.com/aldinorizaldy/GeoMata" target="_blank" rel="noopener">GitHub</a>.</p>
   </section>
   <div id="bottom">
-    <div id="intro-line" hidden><p>Nusantara, East Kalimantan, in 2019 and 2026. Drag the line, or search for your own place.</p><button id="intro-close" type="button" aria-label="Close">×</button></div>
-    <div id="notice" role="status" hidden><p></p><button id="notice-do" type="button" class="main"></button><button id="notice-close" type="button" aria-label="Close">×</button></div>
-    <dl id="speed" aria-label="Loading times"></dl>
+    <div id="intro-line" hidden><p data-t="h39">Nusantara, East Kalimantan, in 2019 and 2026. Drag the line, or search for your own place.</p><button id="intro-close" type="button" aria-label="Close" data-l="close">×</button></div>
+    <div id="notice" role="status" hidden><p></p><button id="notice-do" type="button" class="main"></button><button id="notice-close" type="button" aria-label="Close" data-l="close">×</button></div>
+    <dl id="speed" aria-label="Loading times" data-l="h12"></dl>
     <div id="key" aria-live="polite" hidden></div>
   </div>
   <aside id="hub" class="panel" aria-labelledby="hub-title" hidden>
-    <button id="hub-close" class="shut" type="button" aria-label="Close">×</button>
-    <h2 id="hub-title" tabindex="-1">Analyse</h2>
-    <p>Which land do you want to know about?</p>
+    <button id="hub-close" class="shut" type="button" aria-label="Close" data-l="close">×</button>
+    <h2 id="hub-title" tabindex="-1" data-t="h19">Analyse</h2>
+    <p data-t="h40">Which land do you want to know about?</p>
     <button type="button" class="my-plots main" hidden></button>
     <div class="choices">
-      <button type="button" class="do-upload"><b>Upload a file</b><span>Your own boundaries: KML, KMZ, GeoJSON or zipped Shapefile</span></button>
-      <button type="button" class="do-draw"><b>Draw an area</b><span>Tap each corner on the map</span></button>
-      <button type="button" class="do-box"><b>Place a box</b><span>A square of 1 to 10 km</span></button>
+      <button type="button" class="do-upload"><b data-t="h24">Upload a file</b><span data-t="h41">Your own boundaries: KML, KMZ, GeoJSON or zipped Shapefile</span></button>
+      <button type="button" class="do-draw"><b data-t="h42">Draw an area</b><span data-t="h43">Tap each corner on the map</span></button>
+      <button type="button" class="do-box"><b data-t="h26">Place a box</b><span data-t="h44">A square of 1 to 10 km</span></button>
     </div>
-    <p class="note">For one date, two dates or many. You choose what goes in the report. Your boundaries stay on this device.</p>
+    <p class="note" data-t="h45">For one date, two dates or many. You choose what goes in the report. Your boundaries stay on this device.</p>
   </aside>
   <aside id="area" class="panel" aria-labelledby="area-title" hidden>
-    <button id="area-close" type="button" aria-label="Close the report">×</button>
-    <button type="button" class="back to-hub">‹ Analyse</button>
-    <h2 id="area-title">Report this area</h2>
+    <button id="area-close" type="button" aria-label="Close the report" data-l="h13">×</button>
+    <button type="button" class="back to-hub" data-t="h46">‹ Analyse</button>
+    <h2 id="area-title" data-t="h47">Report this area</h2>
     <p id="area-size" aria-live="polite"></p>
-    <p id="area-help" class="note">Move the box by its top handle. Drag a corner to change its size, from 1 to 10 km.</p>
+    <p id="area-help" class="note" data-t="h48">Move the box by its top handle. Drag a corner to change its size, from 1 to 10 km.</p>
     <div id="ask">
-      <div id="area-ways" class="three" role="group" aria-label="How many dates"></div>
+      <div id="area-ways" class="three" role="group" aria-label="How many dates" data-l="h14"></div>
       <p id="area-two" class="note" hidden></p>
       <div id="area-parts"></div>
-      <button id="area-make" type="button" class="main">Make the report</button>
+      <button id="area-make" type="button" class="main" data-t="makeReport">Make the report</button>
       <div id="area-series" hidden></div>
     </div>
     <div id="area-out" hidden>
-      <div id="chosen"><p id="in-report"></p><button id="choose-again" type="button">Choose again</button></div>
+      <div id="chosen"><p id="in-report"></p><button id="choose-again" type="button" data-t="chooseAgain">Choose again</button></div>
+      <p id="answer" class="answer" role="status" hidden></p>
+      <div id="offer" hidden></div>
       <div id="image"></div>
       <div id="report"></div>
       <div id="report-series"></div>
       <section id="trend">
-        <h2>Vegetation over time</h2>
+        <h2 data-t="vegTime">Vegetation over time</h2>
         <div id="spans"></div>
         <div id="trend-chart" aria-live="off"></div>
       </section>
-      <h2>Selected area</h2>
+      <h2 data-t="h49">Selected area</h2>
       <dl id="facts"></dl>
       <section id="save">
-        <h2>Save and share</h2>
-        <label class="field" for="name">Name, optional<input id="name" type="text" maxlength="80" autocomplete="off" enterkeyhint="done" /></label>
+        <h2 data-t="h50">Save and share</h2>
+        <label class="field" for="name"><span data-t="h56">Name, optional</span><input id="name" type="text" maxlength="80" autocomplete="off" enterkeyhint="done" /></label>
         <div id="save-buttons">
-          <button id="save-pdf" type="button">PDF report</button>
-          <button id="save-image" type="button">Save image</button>
-          <button id="save-csv" type="button">Numbers (CSV)</button>
-          <button id="save-tiff" type="button" aria-expanded="false" aria-controls="mapfiles">Map files (GeoTIFF)</button>
-          <button id="share" type="button">Copy link</button>
+          <button id="save-pdf" type="button" data-t="h51">PDF report</button>
+          <button id="save-image" type="button" data-t="h52">Save image</button>
+          <button id="save-csv" type="button" data-t="h53">Numbers (CSV)</button>
+          <button id="save-tiff" type="button" aria-expanded="false" aria-controls="mapfiles" data-t="h54">Map files (GeoTIFF)</button>
+          <button id="share" type="button" data-t="copyLink">Copy link</button>
         </div>
         <div id="mapfiles" hidden></div>
         <div id="save-more"></div>
         <p id="save-note" class="note" aria-live="polite"></p>
       </section>
-      <p class="note">Good for a first look. It does not replace a field survey or a legal boundary check.</p>
+      <p class="note" data-t="caution">Good for a first look. It does not replace a field survey or a legal boundary check.</p>
     </div>
   </aside>
   <aside id="fires" class="panel" aria-labelledby="fires-title" hidden>
-    <button id="fires-close" class="shut" type="button" aria-label="Close the possible fires">×</button>
-    <button type="button" class="back to-hub">‹ Analyse</button>
-    <h2 id="fires-title" tabindex="-1">Possible fires</h2>
+    <button id="fires-close" class="shut" type="button" aria-label="Close the possible fires" data-l="h15">×</button>
+    <button type="button" class="back to-hub" data-t="h46">‹ Analyse</button>
+    <h2 id="fires-title" tabindex="-1" data-t="possibleFires">Possible fires</h2>
     <div id="fires-body"></div>
   </aside>
   <aside id="plots" class="panel" aria-labelledby="plots-title" hidden>
-    <button id="plots-close" class="shut" type="button" aria-label="Close my plots">×</button>
-    <button type="button" class="back to-hub">‹ Analyse</button>
-    <h2 id="plots-title" tabindex="-1">My plots</h2>
+    <button id="plots-close" class="shut" type="button" aria-label="Close my plots" data-l="h16">×</button>
+    <button type="button" class="back to-hub" data-t="h46">‹ Analyse</button>
+    <h2 id="plots-title" tabindex="-1" data-t="myPlots">My plots</h2>
     <div id="plots-body"></div>
     <div id="plots-report"></div>
     <div id="plots-end"></div>
   </aside>
-  <div id="drop" aria-hidden="true" hidden><p>Drop your plot file here</p></div>
+  <div id="drop" aria-hidden="true" hidden><p data-t="h55">Drop your plot file here</p></div>
   <p id="status" role="status" hidden></p>
   <div id="print"></div>
-  <script type="module" src="./src/explore.ts"></script>
+  <script type="module" src="./src/main.ts"></script>
 </body>
 </html>

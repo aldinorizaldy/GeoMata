@@ -4,10 +4,11 @@
  */
 import proj4, { type Converter } from 'proj4';
 import { boundsOf, hectaresOf, holds, mistakeIn, pointIn, type Pt, type Shape } from './shape';
+import { num, tx } from './text';
 
 /** Simple values that came with a plot in its file. */
 export type Values = Record<string, string | number | boolean>;
-export interface Found { name: string; /** Null for a point, a line, or nothing at all. */ shape: Shape | null; hectares: number; /** Why it cannot be measured. */ problem: string; /** Where a point or line is. */ spot?: Pt; values: Values }
+export interface Found { name: string; /** Null for a point, a line, or nothing at all. */ shape: Shape | null; hectares: number; /** Why it cannot be measured. */ problem: string; /** Where a line is. */ spot?: Pt; /** The plot is known by this point alone, and its size has to be asked. */ point?: Pt; values: Values }
 export interface FileResult { plots: Found[]; /** Columns that could hold the name. */ columns: string[]; /** The one in use, or empty when plots are numbered. */ column: string; /** The visitor should choose. */ unclear: boolean; /** Things to tell. */ notes: string[] }
 
 /** A file that cannot be used, with the reason in plain words. */
@@ -15,17 +16,22 @@ export class FileProblem extends Error {}
 
 export const MOST_PLOTS = 200;
 const LARGEST_FILE = 20e6, LARGEST_UNPACKED = 80e6;
-const NEEDS_BOUNDARY = 'Needs a boundary. The file has only a point or a line here, so there is no area to measure.';
-const SAVE_AGAIN = 'Save it again from your map program in WGS 84 (EPSG:4326).';
+const NEEDS_BOUNDARY = tx.needsBoundary;
 
 interface Geometry { type: string; coordinates?: unknown; geometries?: Geometry[] }
-interface Feature { geometry: Geometry | null; properties?: Record<string, unknown> | null }
+interface Feature { geometry: Geometry | null; /** Which point of a feature with several. */ part?: number; properties?: Record<string, unknown> | null }
 
 /** Text from outside: no line breaks, no signs that turn text around, not too long. */
 export const cleanName = (v: unknown) => String(v ?? '').replace(/[\p{Cc}\p{Zl}\p{Zp}\u200e\u200f\u202a-\u202e\u2066-\u2069]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
 
 const pointsOf = (g: Geometry | null): unknown[] => (!g ? [] : g.geometries ? g.geometries.flatMap(pointsOf) : flat(g.coordinates));
 const flat = (c: unknown): unknown[] => (!Array.isArray(c) ? [] : Array.isArray(c[0]) ? c.flatMap(flat) : c.length ? [c] : []);
+
+/** The points of a geometry that holds nothing else. A label next to an area is not a plot. */
+function spotsOf(g: Geometry | null): number[][] {
+  const parts = (x: Geometry | null): Geometry[] => (!x ? [] : x.geometries ? x.geometries.flatMap(parts) : [x]), all = parts(g);
+  return all.length && all.every((x) => x.type === 'Point' || x.type === 'MultiPoint') ? all.flatMap((x) => flat(x.coordinates)) as number[][] : [];
+}
 
 /** The areas of a geometry. Points and lines next to them, such as a label, are left out. */
 function areasOf(g: Geometry | null): number[][][][] {
@@ -59,8 +65,20 @@ export function nameColumn(rows: Values[]): { columns: string[]; column: string;
   return { columns, column, unclear: sure.length !== 1 && columns.length > 0 && !(columns.length === 1 && column) };
 }
 
+const AREA = /^(luas|area|ha|hektar|hectares?|size|ukuran)([ _-]?(ha|hektar|hectares?|lahan|kebun|petak|plot|blok|m2|sqm|size))*$|^(plot|petak|kebun|lahan|field)[ _-]?(area|size|luas)([ _-]?ha)?$/i;
+/** A size in hectares from a file, also written as "1,5 ha". NaN when there is none. */
+export function sizeIn(v: unknown, column: string): number {
+  const t = typeof v === 'number' ? v : typeof v === 'string' ? Number(v.trim().replace(/\s*(ha|hektar|hectares?)\.?$/i, '').replace(/^(\d+),(\d+)$/, '$1.$2') || NaN) : NaN;
+  return t > 0 ? (/m2|sqm/i.test(column) ? t / 10_000 : t) : NaN;
+}
+/** The column that clearly holds the size of the plots in hectares, or none. Numbers in the hundreds are more likely square metres. */
+export function areaColumn(rows: Values[]): string {
+  const good = [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((k) => AREA.test(k) && ((s) => s.length >= rows.length * 0.8 && s.every((v) => v >= 0.01) && s.sort((a, b) => a - b)[s.length >> 1] < 50)(rows.map((r) => sizeIn(r[k], k)).filter((v) => v > 0)));
+  return good.length === 1 ? good[0] : good.find((k) => /ha|hekt|hect/i.test(k)) ?? '';
+}
+
 /** Names from one column. Empty ones are numbered. */
-export const namesFrom = (rows: Values[], column: string) => rows.map((r, i) => (column && cleanName(r[column])) || `Plot ${i + 1}`);
+export const namesFrom = (rows: Values[], column: string) => rows.map((r, i) => (column && cleanName(r[column])) || tx.plotN(i + 1));
 
 const simple = (p: Record<string, unknown> | null | undefined): Values => {
   const out: Values = {};
@@ -72,34 +90,38 @@ const simple = (p: Record<string, unknown> | null | undefined): Values => {
 };
 
 /** Turns features into plots. `convert` brings coordinates to longitude and latitude, when the file says how. */
-function collect(all: Feature[], notes: string[], convert?: (p: Pt) => Pt): FileResult {
-  if (!all.length) throw new FileProblem('There are no plots in this file.');
-  if (all.length > MOST_PLOTS) notes.push(`This file has ${all.length.toLocaleString('en')} plots. The first ${MOST_PLOTS} were added. Split the file to check the rest.`);
+function collect(found: Feature[], notes: string[], convert?: (p: Pt) => Pt): FileResult {
+  // Several points in one feature are as many plots.
+  const all = found.flatMap((f): Feature[] => { const p = spotsOf(f.geometry); return p.length > 1 ? p.map((c, i) => ({ properties: f.properties, geometry: { type: 'Point', coordinates: c }, part: i + 1 })) : [f]; });
+  if (!all.length) throw new FileProblem(tx.pNone);
+  if (all.length > MOST_PLOTS) notes.push(tx.pMany(num(all.length), MOST_PLOTS));
   const some = all.slice(0, MOST_PLOTS), to = convert ?? ((p: Pt) => p);
   checkPlaces(some.flatMap((f) => pointsOf(f.geometry)).filter((p): p is number[] => Array.isArray(p) && p.length >= 2).map((p) => to([Number(p[0]), Number(p[1])])), !!convert);
   let open = 0;
   const rows = some.map((f) => simple(f.properties)), { columns, column, unclear } = nameColumn(rows), names = namesFrom(rows, column);
   const plots = some.map((f, i): Found => {
-    const base = { name: names[i], values: rows[i], hectares: 0 };
+    const base = { name: names[i] + (f.part ? ` ${f.part}` : ''), values: rows[i], hectares: 0 };
     const shape: Shape = areasOf(f.geometry).map((part) => part.map((ring) => {
       const r = ring.map((p) => to([Number(p[0]), Number(p[1])])), a = r[0], z = r[r.length - 1];
       if (a && (a[0] !== z[0] || a[1] !== z[1])) { open++; r.push(a); }
       return r;
     }));
+    const [at] = shape.length ? [] : spotsOf(f.geometry);
+    if (at) return { ...base, shape: null, problem: '', point: to([Number(at[0]), Number(at[1])]) };
     if (!shape.length) { const p = pointsOf(f.geometry)[0] as number[] | undefined; return { ...base, shape: null, problem: NEEDS_BOUNDARY, spot: p && to([Number(p[0]), Number(p[1])]) }; }
     const problem = mistakeIn(shape);
     return { ...base, shape, problem, hectares: hectaresOf(shape) };
   });
-  if (open) notes.push(`${open === 1 ? 'One boundary does' : `${open} boundaries do`} not end where ${open === 1 ? 'it starts' : 'they start'}. A straight line joins the last corner to the first.`);
+  if (open) notes.push(tx.pOpen(open));
   return { plots, columns, column, unclear, notes };
 }
 
 /** Stops when the numbers cannot be longitude and latitude. */
 function checkPlaces(all: Pt[], converted: boolean) {
-  if (all.some((p) => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) throw new FileProblem(converted ? `The coordinates do not fit the coordinate system of this file. ${SAVE_AGAIN}` : 'Some coordinates in this file are not numbers.');
-  if (all.some(([x, y]) => Math.abs(x) > 180.001 || Math.abs(y) > 180.001)) throw new FileProblem(converted ? `The coordinates do not fit the coordinate system of this file. ${SAVE_AGAIN}` : `This file does not say which coordinate system it uses, and its numbers are not longitude and latitude. ${SAVE_AGAIN}`);
+  if (all.some((p) => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) throw new FileProblem(converted ? tx.pFit : tx.pNotNumbers);
+  if (all.some(([x, y]) => Math.abs(x) > 180.001 || Math.abs(y) > 180.001)) throw new FileProblem(converted ? tx.pFit : tx.pNoSystem);
   const far = all.filter(([, y]) => Math.abs(y) > 90);
-  if (far.length) throw new FileProblem(all.every(([x]) => Math.abs(x) <= 90) ? `Latitude and longitude look swapped: this file has a latitude of ${far[0][1].toFixed(2)}, and the highest possible is 90. The longitude must come first. ${SAVE_AGAIN}` : `This file has a latitude of ${far[0][1].toFixed(2)}, and the highest possible is 90. ${SAVE_AGAIN}`);
+  if (far.length) throw new FileProblem(all.every(([x]) => Math.abs(x) <= 90) ? tx.pSwapped(num(far[0][1], 2)) : tx.pLatitude(num(far[0][1], 2)));
 }
 
 const utmOf = (code: number) => `+proj=utm +zone=${code % 100}${code >= 32700 ? ' +south' : ''} +datum=WGS84 +units=m +no_defs`;
@@ -110,16 +132,16 @@ function systemOf(crs: unknown): ((p: Pt) => Pt) | undefined {
   if (!name || /CRS:?:?84$|EPSG:(?:[\d.]*:)?(?:4326|4979)$/i.test(name)) return undefined;
   const code = Number(/EPSG:(?:[\d.]*:)?(\d{4,6})$/i.exec(name)?.[1]);
   const def = code === 3857 ? 'EPSG:3857' : (code > 32600 && code <= 32660) || (code > 32700 && code <= 32760) ? utmOf(code) : '';
-  if (!def) throw new FileProblem(`This file uses a coordinate system that is not supported here: ${cleanName(name)}. ${SAVE_AGAIN}`);
+  if (!def) throw new FileProblem(tx.pSystem(cleanName(name)));
   const c = proj4(def, 'WGS84');
   return (p) => c.forward(p) as Pt;
 }
 
 function fromJson(text: string): FileResult {
   let j: { type?: string; features?: Feature[]; crs?: unknown } & Geometry;
-  try { j = JSON.parse(text); } catch { throw new FileProblem('This GeoJSON file is damaged or not complete.'); }
+  try { j = JSON.parse(text); } catch { throw new FileProblem(tx.pJson); }
   const features = j?.type === 'FeatureCollection' && Array.isArray(j.features) ? j.features : j?.type === 'Feature' ? [j as unknown as Feature] : j?.coordinates || j?.geometries ? [{ geometry: j }] : null;
-  if (!features) throw new FileProblem('This file has no map data that can be read here. Use KML, KMZ, GeoJSON or a zipped Shapefile.');
+  if (!features) throw new FileProblem(tx.pNoMap);
   return collect(features.filter((f) => f && typeof f === 'object').map((f) => ({ geometry: f.geometry ?? null, properties: f.properties })), [], systemOf(j.crs));
 }
 
@@ -127,10 +149,10 @@ async function fromKml(text: string, xml: (text: string) => Document): Promise<F
   let doc: Document | undefined;
   try { doc = xml(text); } catch { /* Told below. */ }
   const root = doc?.documentElement;
-  if (!doc || !root || doc.getElementsByTagName('parsererror').length) throw new FileProblem('This KML file is damaged or not complete.');
-  if (!/kml$/i.test(root.nodeName)) throw new FileProblem('This file is not a KML file. Use KML, KMZ, GeoJSON or a zipped Shapefile.');
+  if (!doc || !root || doc.getElementsByTagName('parsererror').length) throw new FileProblem(tx.pKml);
+  if (!/kml$/i.test(root.nodeName)) throw new FileProblem(tx.pNotKml);
   const notes: string[] = [];
-  if (doc.getElementsByTagName('NetworkLink').length) notes.push('Part of this file is only a link to another file. That part is not opened.');
+  if (doc.getElementsByTagName('NetworkLink').length) notes.push(tx.pLink);
   // The library closes open rings, so they are counted here.
   let open = 0;
   for (const r of Array.from(doc.getElementsByTagName('LinearRing'))) {
@@ -139,7 +161,7 @@ async function fromKml(text: string, xml: (text: string) => Document): Promise<F
   }
   const { kml } = await import('@tmcw/togeojson');
   const out = collect(kml(doc).features.filter((f) => !!f) as unknown as Feature[], notes);
-  if (open) out.notes.push(`${open === 1 ? 'One boundary does' : `${open} boundaries do`} not end where ${open === 1 ? 'it starts' : 'they start'}. A straight line joins the last corner to the first.`);
+  if (open) out.notes.push(tx.pOpen(open));
   return out;
 }
 
@@ -156,18 +178,19 @@ export function partsOf(rings: Pt[][]): Shape {
   return parts.map((p) => [p.ring, ...p.holes]);
 }
 
-/** The shapes in a .shp file. Areas come back as their rings, points and lines as one spot. */
-export function readShp(v: DataView): { rings?: Pt[][]; spot?: Pt }[] {
-  if (v.byteLength < 100 || v.getInt32(0) !== 9994) throw new FileProblem('The .shp file in this zip is damaged.');
-  const out: { rings?: Pt[][]; spot?: Pt }[] = [], at = (o: number): Pt => [v.getFloat64(o, true), v.getFloat64(o + 8, true)];
+/** The shapes in a .shp file. Areas come back as their rings, points as points, and lines as the spot where they start. */
+export function readShp(v: DataView): { rings?: Pt[][]; spot?: Pt; points?: Pt[] }[] {
+  if (v.byteLength < 100 || v.getInt32(0) !== 9994) throw new FileProblem(tx.pShp);
+  const out: { rings?: Pt[][]; spot?: Pt; points?: Pt[] }[] = [], at = (o: number): Pt => [v.getFloat64(o, true), v.getFloat64(o + 8, true)];
   for (let o = 100; o + 12 <= v.byteLength;) {
     const size = v.getInt32(o + 4) * 2, s = o + 8, type = v.getInt32(s, true) % 10;
-    if (size < 4 || s + size > v.byteLength) throw new FileProblem('The .shp file in this zip is not complete.');
-    if (type === 1) out.push({ spot: at(s + 4) });
+    if (size < 4 || s + size > v.byteLength) throw new FileProblem(tx.pShpPart);
+    if (type === 1) out.push({ points: [at(s + 4)] });
     else if (type === 5 || type === 3 || type === 8) {
       const parts = type === 8 ? 0 : v.getInt32(s + 36, true), points = v.getInt32(s + (type === 8 ? 36 : 40), true), first = s + (type === 8 ? 40 : 44 + parts * 4);
-      if (parts < 0 || points < 0 || first + points * 16 > s + size) throw new FileProblem('The .shp file in this zip is damaged.');
-      if (type !== 5) out.push({ spot: points ? at(first) : undefined });
+      if (parts < 0 || points < 0 || first + points * 16 > s + size) throw new FileProblem(tx.pShp);
+      if (type === 8) out.push({ points: Array.from({ length: points }, (_, i) => at(first + i * 16)) });
+      else if (type !== 5) out.push({ spot: points ? at(first) : undefined });
       else out.push({ rings: Array.from({ length: parts }, (_, p) => {
         const from = v.getInt32(s + 44 + p * 4, true), to = p + 1 < parts ? v.getInt32(s + 48 + p * 4, true) : points;
         return Array.from({ length: Math.max(0, to - from) }, (_, i) => at(first + (from + i) * 16));
@@ -189,19 +212,19 @@ async function fromShapefiles(files: Map<string, Uint8Array>): Promise<FileResul
     if (!/\.shp$/i.test(path)) continue;
     const other = (ending: string) => files.get([...files.keys()].find((k) => k.toLowerCase() === path.slice(0, -3).toLowerCase() + ending) ?? '');
     const prj = text(other('prj'));
-    if (!prj) throw new FileProblem('This Shapefile has no coordinate system: its .prj file is missing. Put the .prj file in the same zip, next to the .shp and .dbf files.');
+    if (!prj) throw new FileProblem(tx.pPrj);
     let c: Converter;
-    try { c = proj4(prj, 'WGS84'); } catch { throw new FileProblem(`The coordinate system of this Shapefile is not supported here. ${SAVE_AGAIN}`); }
+    try { c = proj4(prj, 'WGS84'); } catch { throw new FileProblem(tx.pPrjBad); }
     const datum = /DATUM\["?([^",\]]+)/i.exec(prj)?.[1] ?? '';
-    if (!MODERN.test(datum) && !/TOWGS84/i.test(prj)) notes.push(`This file uses an older coordinate system (${cleanName(datum) || 'unknown'}). The plots may be drawn up to a few hundred metres off. ${SAVE_AGAIN}`);
+    if (!MODERN.test(datum) && !/TOWGS84/i.test(prj)) notes.push(tx.pOld(cleanName(datum)));
     const flatEarth = /^GEOGC/i.test(prj), to = (p: Pt): Pt => { try { return c.forward(p) as Pt; } catch { return [NaN, NaN]; } };
     const shapes = readShp(view(shp)), dbf = other('dbf');
     // Numbers in degrees are checked before they are converted, because converting hides swapped ones.
-    if (flatEarth) checkPlaces(shapes.flatMap((s) => s.rings?.flat() ?? (s.spot ? [s.spot] : [])), true);
+    if (flatEarth) checkPlaces(shapes.flatMap((s) => s.rings?.flat() ?? s.points ?? (s.spot ? [s.spot] : [])), true);
     const rows = dbf ? parseDbf(view(dbf), text(other('cpg')) || undefined) : [];
     shapes.forEach((s, i) => {
       const values = Object.fromEntries(Object.entries(rows[i] ?? {}).map(([k, v]) => [k.replace(/\0.*$/, ''), typeof v === 'string' ? v.replace(/\0/g, '').trim() : v]));
-      features.push({ properties: values, geometry: s.rings ? { type: 'MultiPolygon', coordinates: partsOf(s.rings.map((r) => r.map(to))) } : s.spot ? { type: 'Point', coordinates: to(s.spot) } : null });
+      features.push({ properties: values, geometry: s.rings ? { type: 'MultiPolygon', coordinates: partsOf(s.rings.map((r) => r.map(to))) }  : s.points ? { type: 'MultiPoint', coordinates: s.points.map(to) } : s.spot ? { type: 'LineString', coordinates: [to(s.spot)] } : null });
     });
   }
   return collect(features, notes);
@@ -215,7 +238,7 @@ async function unpack(bytes: Uint8Array): Promise<Map<string, Uint8Array>> {
     const parts: Uint8Array[] = [], r = new Blob([raw as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
     for (let p = await r.read(); !p.done; p = await r.read()) {
       total += p.value.length;
-      if (total > LARGEST_UNPACKED) { void r.cancel(); throw new FileProblem('This file is too large once unpacked. Split it into smaller files.'); }
+      if (total > LARGEST_UNPACKED) { void r.cancel(); throw new FileProblem(tx.pUnpacked); }
       parts.push(p.value);
     }
     const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
@@ -226,7 +249,7 @@ async function unpack(bytes: Uint8Array): Promise<Map<string, Uint8Array>> {
   const files = new Map<string, Uint8Array>();
   try {
     for (const f of iter(bytes, inflate)) if (/\.(shp|dbf|prj|cpg|kml|geojson|json)$/i.test(f.filename) && !/__MACOSX|(^|\/)\._/.test(f.filename)) files.set(f.filename, await f.read());
-  } catch (e) { throw e instanceof FileProblem ? e : new FileProblem('This zip file is damaged or protected with a password.'); }
+  } catch (e) { throw e instanceof FileProblem ? e : new FileProblem(tx.pZip); }
   return files;
 }
 
@@ -234,19 +257,19 @@ const textOf = (b: Uint8Array) => new TextDecoder(b[0] === 0xff && b[1] === 0xfe
 
 /** Reads a file by what is in it, not by its name. `xml` is the browser's own parser. */
 export async function readPlots(bytes: Uint8Array, xml = (t: string) => new DOMParser().parseFromString(t, 'application/xml')): Promise<FileResult> {
-  if (!bytes.length) throw new FileProblem('This file is empty.');
-  if (bytes.length > LARGEST_FILE) throw new FileProblem(`This file is larger than ${LARGEST_FILE / 1e6} MB. Split it, or leave out what is not a plot.`);
+  if (!bytes.length) throw new FileProblem(tx.pEmpty);
+  if (bytes.length > LARGEST_FILE) throw new FileProblem(tx.pLarge(LARGEST_FILE / 1e6));
   if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
     const files = await unpack(bytes), first = (r: RegExp) => [...files].find(([k]) => r.test(k))?.[1];
     if ([...files.keys()].some((k) => /\.shp$/i.test(k))) return fromShapefiles(files);
     const kml = first(/(^|\/)doc\.kml$/i) ?? first(/\.kml$/i), json = first(/json$/i);
     if (kml) return fromKml(textOf(kml), xml);
     if (json) return fromJson(textOf(json));
-    throw new FileProblem('There is no map data in this zip. A Shapefile needs its .shp, .dbf and .prj files in the zip.');
+    throw new FileProblem(tx.pNoData);
   }
   const text = bytes.length > 4 && new DataView(bytes.buffer, bytes.byteOffset).getInt32(0) === 9994 ? '' : textOf(bytes).replace(/^\ufeff/, '').trimStart();
-  if (!text) throw new FileProblem(bytes.length > 4 && bytes[2] === 0x27 ? 'A Shapefile is made of several files. Put the .shp, .dbf and .prj files together in one zip.' : 'This file is empty.');
+  if (!text) throw new FileProblem(bytes.length > 4 && bytes[2] === 0x27 ? tx.pShapefile : tx.pEmpty);
   if (text[0] === '{' || text[0] === '[') return fromJson(text);
   if (text[0] === '<') return fromKml(text, xml);
-  throw new FileProblem('This kind of file cannot be read here. Use KML, KMZ, GeoJSON or a zipped Shapefile.');
+  throw new FileProblem(tx.pKind);
 }

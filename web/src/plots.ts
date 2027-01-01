@@ -3,18 +3,19 @@ import type { Map as GlMap, MapMouseEvent } from 'maplibre-gl';
 import { swatch } from './data';
 import { $, el, note } from './dom';
 import { EXAMPLE_PLOTS } from './exampleplots';
-import { font, scaleBar } from './figure';
+import { font, paintLand, scaleBar } from './figure';
 import { askPage, type Ask, type AskHooks } from './ask';
 import type { Land } from './full';
-import { hectares, longDate, percent, shortDate } from './format';
-import { differentSeasons, yearsBefore } from './lib/change';
+import { hectares, index, longDate, percent, shortDate } from './format';
+import { answerOf, cautionsOf } from './lib/answer';
+import { AFTER_CUT_OFF, CUT_OFF, CUT_OFF_DAYS, daysFromCutOff, farFromCutOff } from './lib/cutoff';
 import { fileName } from './lib/csv';
-import { tileAt, toUtm, type MgrsTile } from './lib/grid';
+import { tileAt, type MgrsTile } from './lib/grid';
 import { classOf } from './lib/landcover';
-import { cleanName, FileProblem, MOST_PLOTS, namesFrom, readPlots, type Found, type Values } from './lib/plotfile';
+import { areaColumn, cleanName, FileProblem, MOST_PLOTS, namesFrom, readPlots, sizeIn, type Found, type Values } from './lib/plotfile';
 import { EVIDENCE, LOSS_NOTE, PLOT_CREDITS, plotsCsv, plotsGeoJson } from './lib/plotout';
-import { blockOf, groupsOf, megabytesFor, SMALL_PLOT, squareOf, VERDICTS, verdictOf, type Result, type Shown, type Verdict } from './lib/plots';
-import { around, boundsOf, extent, hectaresOf, mistakeIn, type Bounds, type Pt, type Shape } from './lib/shape';
+import { blockOf, groupsOf, megabytesFor, squareOf, VERDICTS, verdictOf, type Result, type Shown, type Verdict } from './lib/plots';
+import { around, boundsOf, circleAround, extent, hectaresOf, mistakeIn, type Bounds, type Pt, type Shape } from './lib/shape';
 import { FIRST_COUNTED, LAST_LOSS, recentLoss } from './lib/treeloss';
 import { FIRST_DAY, isDay, today } from './link';
 import { MARKS, PlotMap, type Mark } from './plotmap';
@@ -23,12 +24,17 @@ import { forgetPlots, keepPlots, keptPlots } from './plotstore';
 import type { Dates, Pictures, Report, Task } from './plots.worker';
 import { block, lossBlock, table, warn, type Line } from './report';
 import { keepSheet, roomBeside } from './room';
+import { coords, type Key, listed, num, tx } from './lib/text';
 
 interface Plot {
   id: number; name: string; shape: Shape | null; hectares: number; problem: string; spot?: Pt; values: Values;
+  /** The point in the file. The shape is then a circle around it, once the size is known. */
+  point?: Pt;
+  /** Hectares by the file, where a point is not enough for them. */
+  said?: number;
   state: 'new' | 'waiting' | 'done' | 'failed';
   /** Why the last check failed. */
-  failed?: string;
+  failed?: Key;
   result?: Result; pictures?: Pictures;
   /** The dates that were asked for, to know when a result is out of date. */
   asked?: string;
@@ -41,13 +47,16 @@ interface Hooks extends AskHooks {
   opening(): void;
 }
 
+/** Set in sessionStorage while the page opens again in another language. */
+const HANDED = 'geomata-handed';
 /** Set in localStorage only after "Remember on this device", so that the page knows to look. */
 export const REMEMBER = 'geomata-plots';
-const BEFORE_YEAR = 2020;
-const PRIVATE = 'Your file stays on this device. The site only asks open archives for satellite images of the area.';
+const PRIVATE = tx.private_;
 const phone = innerWidth <= 760;
 
 const button = (textContent: string, onclick: () => void, className = '') => el('button', { type: 'button', textContent, onclick, className });
+/** From this many hectares on, the EU rule asks for a boundary instead of a point. */
+const MOST_POINT = 4;
 const measurable = (p: Plot) => !!p.shape && !p.problem;
 
 export class Plots {
@@ -59,10 +68,12 @@ export class Plots {
   private notes: { text: string; bad?: boolean }[] = [];
   /** Lets the visitor choose the column with the names of the file that was just added. */
   private naming: { ids: number[]; columns: string[]; column: string } | null = null;
+  /** Asks once how large the plots are that came as points. */
+  private sizing: { ids: number[]; column: string; use: boolean; size: number } | null = null;
   private now = { date: today(), exact: false };
-  private before: { date: string; exact: boolean; own: boolean } = { date: yearsBefore(today(), new Date().getFullYear() - BEFORE_YEAR), exact: false, own: false };
+  private before: { date: string; exact: boolean; own: boolean } = { date: CUT_OFF, exact: false, own: false };
   private worker: Worker | null = null;
-  private run = { total: 0, done: 0, bytes: 0, step: '' };
+  private run: { total: number; done: number; bytes: number; step: Key } = { total: 0, done: 0, bytes: 0, step: 'starting' };
   private remember = false;
   private ask: Ask;
   private end = $('plots-end');
@@ -86,20 +97,27 @@ export class Plots {
   /** The map shows something else. */
   sync() { if (!$('plots').hidden && typeof this.view === 'number') this.ask.sync(); }
 
-  private landOf = (p: Plot): Land => ({ aoi: squareOf(boundsOf(p.shape!.flat())), shape: p.shape, hectares: p.hectares, get name() { return p.name; } });
+  private landOf = (p: Plot): Land => ({ aoi: squareOf(boundsOf(p.shape!.flat())), shape: p.shape, hectares: p.hectares, get name() { return p.name; }, approximate: !!p.point });
 
   /** Plots kept from an earlier visit. */
-  async restore() {
+  async restore(handed = false) {
     try {
       const v = await keptPlots() as { version: number; plots: Plot[]; now: Plots['now']; before: Plots['before'] } | undefined;
       if (v?.version !== 1) return;
-      this.remember = true;
-      this.plots = v.plots; this.now = v.now; this.before = v.before;
+      // Plots that only came along to another language are not kept on the device.
+      this.remember = !!localStorage.getItem(REMEMBER);
+      if (handed) { sessionStorage.removeItem(HANDED); if (!this.remember) await forgetPlots(); }
+      this.now = v.now; this.before = v.before.own ? v.before : { date: CUT_OFF, exact: false, own: false };
+      // Words are made again, as the language may be another one now.
+      this.plots = v.plots.map((p) => ({ ...p, problem: this.problemOf(p), failed: p.state === 'failed' ? (p.failed && p.failed in tx ? p.failed : 'endedEarly') : undefined }));
+      this.askSize(this.plots.filter((p) => p.point && !p.shape && !p.problem));
       this.count = Math.max(0, ...this.plots.map((p) => p.id));
-      this.notes = [{ text: `${this.plots.length} plot${this.plots.length === 1 ? '' : 's'} remembered on this device.` }];
+      if (this.remember) this.notes = [{ text: tx.remembered(this.plots.length) }];
       this.render();
     } catch (e) { console.warn('The remembered plots could not be opened.', e); }
   }
+
+  private problemOf = (p: Plot) => (p.shape ? mistakeIn(p.shape) : p.said ? tx.pointLarge(num(p.said)) : p.point ? '' : p.spot ? tx.needsAgain : tx.needsBoundary);
 
   open() {
     if (!$('plots').hidden) return;
@@ -138,7 +156,7 @@ export class Plots {
     if (!files.length) return;
     this.open();
     if (this.view === 'draw') this.endDrawing();
-    this.view = 'list'; this.ask.close(); this.notes = []; this.naming = null;
+    this.view = 'list'; this.ask.close(); this.notes = []; this.naming = null; this.sizing = null;
     let added: Plot[] = [];
     for (const f of files) {
       const about = files.length > 1 ? `${cleanName(f.name)}: ` : '';
@@ -151,13 +169,14 @@ export class Plots {
         if (r.unclear) this.naming = { ids: plots.map((p) => p.id), columns: r.columns, column: r.column };
       } catch (e) {
         console.warn(e);
-        this.notes.push({ text: about + (e instanceof FileProblem ? e.message : 'This file could not be read. It may be damaged.'), bad: true });
+        this.notes.push({ text: about + (e instanceof FileProblem ? e.message : tx.fileUnread), bad: true });
       }
     }
     if (added.length) {
-      const wrong = added.filter((p) => p.shape && p.problem).length, spots = added.filter((p) => !p.shape).length;
-      this.notes.unshift({ text: `${added.length} plot${added.length === 1 ? '' : 's'} added.${wrong ? ` ${wrong} cannot be measured, see the list.` : ''}${spots ? ` ${spots} need${spots === 1 ? 's' : ''} a boundary.` : ''}` });
+      const wrong = added.filter((p) => p.shape && p.problem).length, spots = added.filter((p) => !p.shape && !p.point).length;
+      this.notes.unshift({ text: tx.added(added.length, wrong, spots) });
       this.plots.push(...added);
+      this.askSize(this.plots.filter((p) => p.point && !p.shape && !p.problem));
       // One plot without a question goes straight to its report, like a box.
       if (added.length === 1 && measurable(added[0]) && !this.naming && !this.notes.some((n) => n.bad)) { this.save(); return this.choose(added[0].id); }
       this.lookAt(added);
@@ -165,7 +184,26 @@ export class Plots {
     this.changed();
   }
 
-  private make(p: Pick<Found, 'name' | 'shape' | 'hectares' | 'problem' | 'spot' | 'values'>): Plot { return { id: ++this.count, state: 'new', name: p.name, shape: p.shape, hectares: p.hectares, problem: p.problem, spot: p.spot, values: p.values }; }
+  private make(p: Pick<Found, 'name' | 'shape' | 'hectares' | 'problem' | 'spot' | 'point' | 'values'>): Plot { return { id: ++this.count, state: 'new', name: p.name, shape: p.shape, hectares: p.hectares, problem: p.problem, spot: p.spot, point: p.point, values: p.values }; }
+
+  private askSize(points: Plot[]) {
+    const column = areaColumn(points.map((p) => p.values));
+    this.sizing = points.length ? { ids: points.map((p) => p.id), column, use: !!column, size: 2 } : null;
+  }
+
+  /** Gives the points their circles. A plot of 4 ha or more needs a real boundary. */
+  private setSizes(q: NonNullable<Plots['sizing']>) {
+    const some = this.plots.filter((p) => q.ids.includes(p.id));
+    for (const p of some) {
+      const said = q.use ? sizeIn(p.values[q.column], q.column) : NaN;
+      if (said >= MOST_POINT) p.said = said; else { p.shape = circleAround(p.point!, said || q.size); p.hectares = hectaresOf(p.shape); }
+      p.problem = this.problemOf(p);
+    }
+    this.sizing = null;
+    if (some.length === 1 && this.plots.length === 1 && measurable(some[0]) && !this.naming) { this.save(); return this.choose(some[0].id); }
+    this.changed();
+    $('plots-title').focus();
+  }
 
   /** Opens the panel with the invented plots. */
   examples() {
@@ -173,7 +211,7 @@ export class Plots {
     if (this.view === 'draw') this.endDrawing();
     this.view = 'list'; this.ask.close();
     const added = EXAMPLE_PLOTS.filter((e) => !this.plots.some((p) => p.name === e.name)).map((e) => this.make({ ...e, hectares: hectaresOf(e.shape), problem: '', values: {} }));
-    this.notes = [{ text: 'Example plots: 6 near Siak in Riau, and 2 near Nusantara. They are invented and belong to nobody.' }];
+    this.notes = [{ text: tx.examplesSay }];
     this.naming = null;
     this.plots.push(...added);
     this.lookAt(this.plots.filter((p) => EXAMPLE_PLOTS.some((e) => e.name === p.name)));
@@ -188,7 +226,7 @@ export class Plots {
     requestAnimationFrame(() => this.hooks.show(around(near), roomBeside($('plots'))));
   }
 
-  private boundsFor = (p: Plot): Bounds | null => (p.shape?.length ? boundsOf(p.shape.flat()) : p.spot ? [...p.spot, ...p.spot] as Bounds : null);
+  private boundsFor = (p: Plot): Bounds | null => (p.shape?.length ? boundsOf(p.shape.flat()) : p.point ?? p.spot ? [...(p.point ?? p.spot)!, ...(p.point ?? p.spot)!] as Bounds : null);
 
   // Drawing
 
@@ -201,7 +239,7 @@ export class Plots {
     const n = this.lines.corners?.length ?? 0, shape: Shape = n > 2 ? [[[...this.lines.corners!, this.lines.corners![0]]]] : [];
     const wrong = n > 2 ? mistakeIn(shape) : '', says = document.getElementById('draw-says');
     if (!says) return;
-    says.textContent = n > 2 ? (wrong ? wrong.replace(/ Correct it in your map program.*$/, ' Move or remove a corner.') : `${n} corners, ${hectares(hectaresOf(shape))}`) : n ? `${n} corner${n > 1 ? 's' : ''}. A plot needs at least three.` : 'Tap the map at each corner of the plot.';
+    says.textContent = n > 2 ? (wrong ? wrong.replace(/ (Correct it|Simplify it|Perbaiki|Sederhanakan) .*$/, tx.movePoint) : tx.cornersSize(n, hectares(hectaresOf(shape)))) : n ? tx.needThree(n) : tx.tapCorners;
     says.classList.toggle('warn', !!wrong);
     $<HTMLButtonElement>('draw-undo').disabled = !n;
     $<HTMLButtonElement>('draw-done').disabled = n < 3 || !!wrong;
@@ -211,42 +249,42 @@ export class Plots {
     const corners = this.lines.corners!, name = cleanName($<HTMLInputElement>('draw-name').value), shape: Shape = [[[...corners, corners[0]]]];
     // A map can be turned around the world more than once.
     const turn = 360 * Math.round(corners[0][0] / 360), at = shape.map((p) => p.map((r) => r.map(([x, y]): Pt => [x - turn, y])));
-    const p = this.make({ name: name || `Plot ${this.plots.length + 1}`, shape: at, hectares: hectaresOf(at), problem: mistakeIn(at), values: {} });
+    const p = this.make({ name: name || tx.plotN(this.plots.length + 1), shape: at, hectares: hectaresOf(at), problem: mistakeIn(at), values: {} });
     this.endDrawing();
     this.plots.push(p);
     this.save();
     if (measurable(p)) return this.choose(p.id);
-    this.notes = [{ text: `${p.name} added, but it cannot be measured.` }];
+    this.notes = [{ text: tx.addedWrong(p.name) }];
     this.changed();
     $('plots-title').focus();
   }
 
   // Checking
 
-  private get dates(): Dates { return { now: this.now, before: this.before.own ? { date: this.before.date, exact: this.before.exact } : { year: BEFORE_YEAR } }; }
+  private get dates(): Dates { return { now: this.now, before: this.before.own ? { date: this.before.date, exact: this.before.exact } : { date: CUT_OFF, exact: false, near: CUT_OFF_DAYS } }; }
   private get key() { return JSON.stringify(this.dates); }
   /** Plots without a result for the dates on show. */
   private todo = () => this.plots.filter((p) => measurable(p) && (p.state !== 'done' || p.asked !== this.key));
 
   private wrongDates(): string {
-    if (this.now.date < FIRST_DAY || !isDay(this.now.date)) return `Choose a date from ${longDate(FIRST_DAY)} to today.`;
-    if (this.before.own && !isDay(this.before.date)) return `Choose an earlier date from ${longDate(FIRST_DAY)} on.`;
-    return this.before.own && this.before.date >= this.now.date ? 'The date before must be earlier than the date now.' : !this.before.own && Number(this.now.date.slice(0, 4)) <= BEFORE_YEAR ? 'Choose an earlier date to compare with.' : '';
+    if (this.now.date < FIRST_DAY || !isDay(this.now.date)) return tx.chooseDateFrom(longDate(FIRST_DAY));
+    if (this.before.own && !isDay(this.before.date)) return tx.chooseEarlierFrom(longDate(FIRST_DAY));
+    return this.before.own && this.before.date >= this.now.date ? tx.beforeEarlier : !this.before.own && this.now.date < AFTER_CUT_OFF ? tx.chooseEarlier : '';
   }
 
   private check(some: Plot[]) {
     if (this.worker || !some.length || this.wrongDates()) return;
     const asked = this.key, byId = new Map(some.map((p) => [p.id, p]));
     for (const p of some) Object.assign(p, { state: 'waiting', failed: undefined, result: undefined, pictures: undefined, asked });
-    this.run = { total: some.length, done: 0, bytes: 0, step: 'Starting…' };
+    this.run = { total: some.length, done: 0, bytes: 0, step: 'starting' };
     this.notes = [];
     const w = this.worker = new Worker(new URL('./plots.worker.ts', import.meta.url), { type: 'module' });
     const end = () => {
-      for (const p of byId.values()) if (p.state === 'waiting') Object.assign(p, { state: 'failed', failed: 'The check ended early. Check your connection and try again.' });
+      for (const p of byId.values()) if (p.state === 'waiting') Object.assign(p, { state: 'failed', failed: 'endedEarly' });
       if (this.worker === w) this.worker = null;
       w.terminate();
       const bad = [...byId.values()].filter((p) => p.state === 'failed').length;
-      this.notes = [{ text: bad ? `${bad} plot${bad === 1 ? '' : 's'} could not be checked. Try ${bad === 1 ? 'it' : 'them'} again below.` : `Checked ${some.length} plot${some.length === 1 ? '' : 's'} with ${Math.max(1, Math.round(this.run.bytes / 1e6))} MB.`, bad: !!bad }];
+      this.notes = [{ text: bad ? tx.someFailed(bad) : tx.checkedMb(some.length, Math.max(1, Math.round(this.run.bytes / 1e6))), bad: !!bad }];
       this.changed();
     };
     w.onerror = (e) => { console.error(e.message); end(); };
@@ -269,13 +307,13 @@ export class Plots {
     this.worker?.terminate();
     this.worker = null;
     for (const p of this.plots) if (p.state === 'waiting') p.state = 'new';
-    this.notes = [{ text: `Stopped after ${this.run.done} of ${this.run.total} plots. The results so far stay.` }];
+    this.notes = [{ text: tx.stoppedPlots(this.run.done, this.run.total) }];
     this.changed();
   }
 
   private progress() {
     const p = document.getElementById('plots-step');
-    if (p) p.textContent = `${this.run.done} of ${this.run.total} plots checked, ${Math.round(this.run.bytes / 1e6)} MB. ${this.run.step}`;
+    if (p) p.textContent = tx.progressPlots(this.run.done, this.run.total, Math.round(this.run.bytes / 1e6), tx[this.run.step]);
     const bar = document.getElementById('plots-bar') as HTMLProgressElement | null;
     if (bar) bar.value = this.run.done;
   }
@@ -291,28 +329,36 @@ export class Plots {
   private rename(p: Plot, name: string) { const n = cleanName(name); if (n && n !== p.name) { p.name = n; this.save(); this.paint(); } }
 
   private remove(p: Plot) {
-    if (!confirm(`Delete "${p.name}"?`)) return;
+    if (!confirm(tx.deleteAsk(p.name))) return;
     this.view = 'list'; this.ask.close();
     this.plots = this.plots.filter((q) => q !== p);
-    this.notes = [{ text: `${p.name} was deleted.` }];
+    this.notes = [{ text: tx.deleted(p.name) }];
     this.changed();
     $('plots-title').focus();
   }
 
   async forget() {
-    if (!confirm('Remove all plots, results and saved satellite images from this page and from this device?')) return;
+    if (!confirm(tx.forgetAsk)) return;
     this.worker?.terminate(); this.worker = null;
     this.ask.close();
-    this.plots = []; this.view = 'list'; this.naming = null; this.remember = false;
+    this.plots = []; this.view = 'list'; this.naming = null; this.sizing = null; this.remember = false;
     localStorage.removeItem(REMEMBER);
     this.clearPrint();
     let kept = false;
     // Saved images could show where the plots were.
     try { await forgetPlots(); await clearSaved(); } catch { kept = true; }
-    this.notes = [kept ? { text: 'The plots left this page, but this browser did not remove everything it kept. Clear the data of this site in the browser settings.', bad: true } : { text: 'All plots and saved images were removed.' }];
+    this.notes = [kept ? { text: tx.forgetStuck, bad: true } : { text: tx.forgotten }];
     this.changed();
     $('plots-title').focus();
   }
+
+  /** Puts the plots where the page finds them when it opens again in another language. False when that failed. */
+  async handOver(): Promise<boolean> {
+    if (!this.any) return true;
+    clearTimeout(this.saving);
+    try { await keepPlots(this.kept()); return true; } catch (e) { console.warn(e); return false; }
+  }
+  private kept = () => ({ version: 1, plots: this.plots.map((p) => (p.state === 'waiting' ? { ...p, state: 'new' as const } : p)), now: this.now, before: this.before });
 
   private saving = 0;
   private save() {
@@ -320,8 +366,7 @@ export class Plots {
     if (!this.remember) return;
     this.saving = window.setTimeout(() => {
       if (!this.remember) return;
-      const plots = this.plots.map((p) => (p.state === 'waiting' ? { ...p, state: 'new' as const } : p));
-      keepPlots({ version: 1, plots, now: this.now, before: this.before }).catch((e) => { console.warn(e); this.notes = [{ text: 'This browser could not remember the plots. Private windows often do not allow it.', bad: true }]; this.remember = false; localStorage.removeItem(REMEMBER); this.render(); });
+      keepPlots(this.kept()).catch((e) => { console.warn(e); this.notes = [{ text: tx.notRemembered, bad: true }]; this.remember = false; localStorage.removeItem(REMEMBER); this.render(); });
     }, 500);
   }
 
@@ -334,10 +379,10 @@ export class Plots {
 
   private changed() { this.save(); this.render(); }
   private kindOf = (p: Plot): Verdict | null => (p.result ? verdictOf(p.result, p.hectares).kind : null);
-  private markOf = (p: Plot): Mark => (p.problem || !p.shape ? 'problem' : this.kindOf(p) ?? 'new');
+  private markOf = (p: Plot): Mark => (p.problem || (!p.shape && !p.point) ? 'problem' : this.kindOf(p) ?? 'new');
   private wordsOf(p: Plot): string {
     const k = this.kindOf(p);
-    return !p.shape ? 'Needs a boundary' : p.problem ? 'Not measured' : k ? VERDICTS[k].name : p.state === 'waiting' ? 'Checking…' : p.state === 'failed' ? 'Could not be checked' : 'Not checked yet';
+    return p.point && !p.shape && !p.problem ? tx.sizeNeeded : !p.shape ? tx.needsBoundaryShort : p.problem ? tx.notMeasured : k ? VERDICTS[k].name : p.state === 'waiting' ? tx.checking : p.state === 'failed' ? tx.notCheckable : tx.notYet;
   }
 
   /** The most change first, then those that could not be compared, then the rest in their own order. */
@@ -348,8 +393,8 @@ export class Plots {
   }
 
   private paint() {
-    this.lines.set(this.plots.map((p) => ({ id: p.id, name: p.name, mark: this.markOf(p), words: this.kindOf(p) || p.problem ? this.wordsOf(p) : hectares(p.hectares), shape: p.shape, spot: p.spot, bounds: this.boundsFor(p) })), typeof this.view === 'number' ? this.view : 0);
-    for (const b of document.querySelectorAll<HTMLElement>('.my-plots')) { b.hidden = !this.any; b.textContent = `My plots (${this.plots.length})`; }
+    this.lines.set(this.plots.map((p) => ({ id: p.id, name: p.name, mark: this.markOf(p), words: this.kindOf(p) || p.problem ? this.wordsOf(p) : hectares(p.hectares), shape: p.shape, spot: p.point ?? p.spot, bounds: this.boundsFor(p) })), typeof this.view === 'number' ? this.view : 0);
+    for (const b of document.querySelectorAll<HTMLElement>('.my-plots')) { b.hidden = !this.any; b.textContent = tx.myPlotsN(this.plots.length); }
     for (const b of document.querySelectorAll<HTMLElement>('.if-plots')) b.hidden = !this.any;
   }
 
@@ -367,7 +412,7 @@ export class Plots {
     // Results come in while someone may be typing or tabbing, so the place is kept.
     const active = document.activeElement as HTMLElement | null, key = active?.dataset.key, top = $('plots').scrollTop, inside = !!active && (this.body.contains(active) || this.end.contains(active));
     if (active && (this.body.contains(active) || this.end.contains(active)) && active.matches('input[type=date], #plot-name, #draw-name')) { this.progress(); if (this.worker || this.view === 'draw') return; }
-    $('plots-title').textContent = p ? p.name : this.view === 'draw' ? 'Draw a plot' : 'My plots';
+    $('plots-title').textContent = p ? p.name : this.view === 'draw' ? tx.drawPlot : tx.myPlots;
     this.body.replaceChildren(...(p ? this.onePlot(p) : this.view === 'draw' ? this.drawing() : this.list()));
     this.end.replaceChildren(...(p ? this.owning(p) : []));
     $('plots').scrollTop = top;
@@ -379,42 +424,59 @@ export class Plots {
   private says() { const box = el('div', { className: 'says' }, ...this.notes.map((n) => (n.bad ? warn(n.text) : note(n.text)))); box.setAttribute('role', 'status'); return box; }
 
   private adders() {
-    return el('div', { className: 'adders' }, button('Add a file', () => this.pick.click(), this.any ? '' : 'main'), button('Draw a plot', () => this.startDrawing()), button('Try example plots', () => this.examples()));
+    return el('div', { className: 'adders' }, button(tx.addFile, () => this.pick.click(), this.any ? '' : 'main'), button(tx.drawPlot, () => this.startDrawing()), button(tx.tryExamples, () => this.examples()));
   }
 
   private list(): Node[] {
     if (!this.any) return [
-      note('Add your own plot boundaries. See for each plot what is there now, and what changed.'), this.says(), this.adders(),
-      note(PRIVATE), note(`KML, KMZ, GeoJSON or a zipped Shapefile, up to ${MOST_PLOTS} plots in a file, each at most 9 km wide and high. On a computer you can also drop the file on the map.`), note(EVIDENCE),
+      note(tx.plotsIntro), this.says(), this.adders(),
+      note(PRIVATE), note(tx.fileKinds(MOST_PLOTS)), note(EVIDENCE),
     ];
     const plots = this.sorted(), checked = plots.filter((p) => p.result), out: Node[] = [this.says()];
+    if (this.sizing) out.push(this.chooseSize(this.sizing));
     if (this.naming) out.push(this.chooseColumn(this.naming));
     // Once all is checked, the results matter more than the dates.
     const ready = checked.length > 0 && !this.worker && !this.todo().length;
-    if (!ready) out.push(this.checker());
+    if (!ready && !this.sizing) out.push(this.checker());
     if (checked.length) out.push(this.summary());
     const rows = el('ul', { className: 'plotlist' }, ...plots.map((p) => {
-      const r = p.result, line = r ? (this.kindOf(p) === 'unclear' ? verdictOf(r, p.hectares).why : `Less green ${hectares(r.less.ha)} (${percent(r.less.share)}), greener ${hectares(r.more.ha)}${r.loss ? `, tree loss ${hectares(recentLoss(r.loss))}` : ''}`) : p.problem.replace(/^Needs a boundary\. /, '') || p.failed || '';
-      const b = el('button', { type: 'button', onclick: () => this.choose(p.id) }, el('b', { textContent: p.name }), el('span', { className: 'size', textContent: measurable(p) ? hectares(p.hectares) : '' }), ...(p.state === 'new' && !p.problem && !checked.length ? [] : [this.badge(p)]), ...(line ? [el('span', { className: 'line', textContent: line })] : []));
+      const r = p.result, line = r ? (this.kindOf(p) === 'unclear' ? '' : tx.plotLine(hectares(r.less.ha), percent(r.less.share), hectares(r.more.ha), r.loss ? hectares(recentLoss(r.loss)) : '')) : p.problem.replace(`${tx.needsBoundaryShort}. `, '') || (p.failed ? tx[p.failed] : '');
+      const b = el('button', { type: 'button', onclick: () => this.choose(p.id) }, el('b', { textContent: p.name }), el('span', { className: 'size', textContent: measurable(p) ? hectares(p.hectares) : '' }), ...(p.state === 'new' && !p.problem && !checked.length ? [] : [this.badge(p)]), ...(r ? [el('span', { className: 'line says-it', textContent: answerOf(r, p.hectares) })] : []),
+        ...[line, p.point && p.shape && tx.approximate, r && farFromCutOff(r.before.date) && tx.farShort(daysFromCutOff(r.before.date), longDate(CUT_OFF))].filter((t) => !!t).map((t) => el('span', { className: 'line', textContent: t as string })));
       b.dataset.key = `plot-${p.id}`;
       return el('li', {}, b);
     }));
     out.push(rows);
     if (checked.length) out.push(this.saving_(), this.rules());
-    if (ready) out.push(el('h2', { textContent: 'Other dates' }), this.checker());
-    out.push(el('h2', { textContent: 'Add more plots' }), this.adders(), note(PRIVATE));
+    if (ready) out.push(el('h2', { textContent: tx.otherDates }), this.checker());
+    out.push(el('h2', { textContent: tx.addMore }), this.adders(), note(PRIVATE));
     const keep = el('input', { type: 'checkbox', checked: this.remember, onchange: () => void this.setRemember(keep.checked) });
     keep.dataset.key = 'remember';
-    out.push(el('label', { className: 'choice' }, keep, el('span', { textContent: 'Remember on this device' })), button('Forget my plots', () => void this.forget()),
-      note('Without this, your plots are gone when you close the page. A copied link shows only the map position and dates, never your plots.'),
+    out.push(el('label', { className: 'choice' }, keep, el('span', { textContent: tx.remember })), button(tx.forgetPlots, () => void this.forget()),
+      note(tx.withoutRemember),
       note(EVIDENCE), note(PLOT_CREDITS));
     return out;
   }
 
+  private chooseSize(q: NonNullable<Plots['sizing']>): Node {
+    const some = this.plots.filter((p) => q.ids.includes(p.id)), sizes = some.map((p) => sizeIn(p.values[q.column], q.column)).filter((v) => v > 0);
+    const size = el('input', { id: 'point-size', type: 'number', min: '0.1', max: '3.99', step: 'any', value: String(q.size), inputMode: 'decimal' }), wrong = warn(tx.pointsWrong), label = el('span');
+    const column = el('input', { type: 'checkbox', checked: q.use, onchange: () => { q.use = column.checked; words(); } });
+    const words = () => { label.textContent = q.use ? tx.pointsRest : tx.pointsSize; };
+    size.oninput = () => { wrong.hidden = true; };
+    const use = button(tx.pointsUse, () => { q.size = Number(size.value); wrong.hidden = q.size > 0 && q.size < MOST_POINT; if (wrong.hidden) this.setSizes(q); else size.focus(); }, 'main');
+    size.onkeydown = (e) => { if (e.key === 'Enter') use.click(); };
+    use.id = 'point-use';
+    wrong.hidden = true;
+    words();
+    return el('section', { className: 'checker' }, el('b', { textContent: tx.pointsAsk(some.length) }), ...(q.column ? [el('label', { className: 'choice' }, column, el('span', { textContent: tx.pointsColumn(cleanName(q.column), num(Math.min(...sizes), 0, 2), num(Math.max(...sizes), 0, 2)) }))] : []),
+      el('label', { className: 'field', htmlFor: 'point-size' }, label, size), wrong, use, note(tx.pointsWhy));
+  }
+
   private chooseColumn(n: NonNullable<Plots['naming']>): Node {
-    const s = el('select', { id: 'plot-column' }, new Option('Number them', '', false, !n.column), ...n.columns.map((c) => {
+    const s = el('select', { id: 'plot-column' }, new Option(tx.numberThem, '', false, !n.column), ...n.columns.map((c) => {
       const first = this.plots.filter((p) => n.ids.includes(p.id)).map((p) => cleanName(p.values[c])).find(Boolean) ?? '';
-      return new Option(`${cleanName(c)}, such as "${first.slice(0, 24)}"`, c, false, c === n.column);
+      return new Option(tx.suchAs(cleanName(c), first.slice(0, 24)), c, false, c === n.column);
     }));
     s.dataset.key = 'column';
     s.onchange = () => {
@@ -423,25 +485,24 @@ export class Plots {
       some.forEach((p, i) => { p.name = names[i]; });
       this.changed();
     };
-    return el('label', { className: 'field', htmlFor: 'plot-column' }, 'Which column holds the plot name?', s);
+    return el('label', { className: 'field', htmlFor: 'plot-column' }, tx.whichColumn, s);
   }
 
   private checker(): Node {
     const todo = this.todo(), wrong = this.wrongDates(), any = this.plots.some(measurable), checked = this.plots.some((p) => p.result);
     if (this.worker) {
-      const bar = el('progress', { id: 'plots-bar', max: this.run.total, value: this.run.done }), step = el('p', { id: 'plots-step', className: 'note busy' }), b = button('Stop', () => this.stop());
-      step.setAttribute('role', 'status'); bar.setAttribute('aria-label', 'Plots checked'); b.dataset.key = 'stop';
+      const bar = el('progress', { id: 'plots-bar', max: this.run.total, value: this.run.done }), step = el('p', { id: 'plots-step', className: 'note busy' }), b = button(tx.stop, () => this.stop());
+      step.setAttribute('role', 'status'); bar.setAttribute('aria-label', tx.plotsChecked); b.dataset.key = 'stop';
       requestAnimationFrame(() => this.progress());
       return el('section', { className: 'checker' }, bar, step, b);
     }
-    if (!any) return note('None of these plots can be measured yet.');
+    if (!any) return note(tx.noneMeasurable);
     const date = (title: string, which: 'now' | 'before') => {
       const v = this[which], input = el('input', { type: 'date', value: v.date, min: FIRST_DAY, max: today() }), only = el('input', { type: 'checkbox', checked: v.exact });
       input.dataset.key = `date-${which}`; only.dataset.key = `only-${which}`;
       const set = () => {
         if (which === 'before' && (this.before.own || input.value !== this.before.date || only.checked)) this.before.own = true;
         v.date = input.value; v.exact = only.checked;
-        if (which === 'now' && !this.before.own && isDay(v.date) && Number(v.date.slice(0, 4)) > BEFORE_YEAR) this.before.date = yearsBefore(v.date, Number(v.date.slice(0, 4)) - BEFORE_YEAR);
         this.changed();
       };
       // A date being typed changes with every key, so it counts once the field is left.
@@ -449,15 +510,15 @@ export class Plots {
       input.onchange = () => { if (document.activeElement !== input || phone) set(); };
       input.onkeydown = (e) => { if (e.key === 'Enter') input.blur(); };
       only.onchange = set;
-      return el('fieldset', {}, el('label', { className: 'field' }, title, input), el('label', { className: 'choice' }, only, el('span', { textContent: 'Only this exact day' })));
+      return el('fieldset', {}, el('label', { className: 'field' }, title, input), el('label', { className: 'choice' }, only, el('span', { textContent: tx.onlyThisDay })));
     };
     const mb = todo.length ? megabytesFor(this.squares(todo)) : 0;
-    const b = button(!todo.length ? 'All plots are checked' : checked ? `Check ${todo.length} plot${todo.length === 1 ? '' : 's'}` : 'Check plots', () => this.check(todo), 'main');
+    const b = button(!todo.length ? tx.allChecked : checked ? tx.checkN(todo.length) : tx.checkPlots, () => this.check(todo), 'main');
     b.disabled = !todo.length || !!wrong; b.dataset.key = 'check';
     return el('section', { className: 'checker' },
-      el('div', { className: 'pair' }, date('Before', 'before'), date('Now', 'now')),
-      note(`Each time the clearest image near the date is used${this.before.own ? '' : `, before at the same time of year in ${BEFORE_YEAR}`}.`),
-      ...(wrong ? [warn(wrong)] : todo.length ? [note(`About ${Math.max(5, Math.round(mb / 5) * 5)} MB of data for ${todo.length} plot${todo.length === 1 ? '' : 's'}. In cloudy places it can be more.`)] : []), b);
+      el('div', { className: 'pair' }, date(tx.before, 'before'), date(tx.now, 'now')),
+      note(this.before.own ? tx.eachClearest : tx.eachNearCutOff(longDate(CUT_OFF))),
+      ...(wrong ? [warn(wrong)] : todo.length ? [note(tx.aboutMbPlots(Math.max(5, Math.round(mb / 5) * 5), todo.length))] : []), b);
   }
 
   private summary(): Node {
@@ -466,26 +527,26 @@ export class Plots {
   }
 
   private rules(): Node {
-    return el('details', {}, el('summary', { textContent: 'What the results mean' }), el('dl', { className: 'rules' }, ...(['look', 'same', 'unclear'] as const).map((k) => el('div', {}, el('dt', { textContent: VERDICTS[k].name }), el('dd', { textContent: VERDICTS[k].rule })))), note(LOSS_NOTE), note('Less green and greener mean that NDVI, a measure of green leaves, moved by more than 0.2.'));
+    return el('details', {}, el('summary', { textContent: tx.whatMean }), el('dl', { className: 'rules' }, ...(['look', 'same', 'unclear'] as const).map((k) => el('div', {}, el('dt', { textContent: VERDICTS[k].name }), el('dd', { textContent: VERDICTS[k].rule })))), note(LOSS_NOTE), note(tx.greenMeans));
   }
 
   private saving_(): Node {
-    const all = button('Full table', () => this.fullTable()), out = el('div', { className: 'buttons' }, all,
-      button('Summary (PDF)', () => void this.print(null)), button('Every plot (PDF)', () => void this.print(this.sorted().filter((p) => p.result))),
-      button('Table (CSV)', () => this.download(plotsCsv(this.sorted()), 'text/csv;charset=utf-8', 'csv')), button('Map file (GeoJSON)', () => this.download(plotsGeoJson(this.plots), 'application/geo+json', 'geojson')));
+    const all = button(tx.fullTable, () => this.fullTable()), out = el('div', { className: 'buttons' }, all,
+      button(tx.summaryPdf, () => void this.print(null)), button(tx.everyPdf, () => void this.print(this.sorted().filter((p) => p.result))),
+      button(tx.tableCsv, () => this.download(plotsCsv(this.sorted()), 'text/csv;charset=utf-8', 'csv')), button(tx.mapGeojson, () => this.download(plotsGeoJson(this.plots), 'application/geo+json', 'geojson')));
     all.dataset.key = 'table';
-    return el('section', {}, el('h2', { textContent: 'See and save' }), out, el('p', { id: 'plots-saved', className: 'note', ariaLive: 'polite' }));
+    return el('section', {}, el('h2', { textContent: tx.seeSave }), out, el('p', { id: 'plots-saved', className: 'note', ariaLive: 'polite' }));
   }
 
   private drawing(): Node[] {
     const says = el('p', { id: 'draw-says', className: 'note' });
     says.setAttribute('role', 'status');
-    const undo = button('Undo', () => this.lines.undo()), done = button('Finish', () => this.finishDrawing(), 'main');
+    const undo = button(tx.undo, () => this.lines.undo()), done = button(tx.finish, () => this.finishDrawing(), 'main');
     undo.id = 'draw-undo'; done.id = 'draw-done';
-    const name = el('input', { id: 'draw-name', type: 'text', maxLength: 80, placeholder: `Plot ${this.plots.length + 1}`, enterKeyHint: 'done' });
+    const name = el('input', { id: 'draw-name', type: 'text', maxLength: 80, placeholder: tx.plotN(this.plots.length + 1), enterKeyHint: 'done' });
     name.setAttribute('autocomplete', 'off');
-    return [says, el('div', { className: 'buttons' }, button('Add corner at cross', () => this.lines.add(this.lines.middle())), undo, button('Cancel', () => { this.endDrawing(); this.render(); $('plots-title').focus(); }), done),
-      el('label', { className: 'field', htmlFor: 'draw-name' }, 'Name', name), note('Drag a corner to move it. The cross marks the middle of the map.')];
+    return [says, el('div', { className: 'buttons' }, button(tx.addCorner, () => this.lines.add(this.lines.middle())), undo, button(tx.cancel, () => { this.endDrawing(); this.render(); $('plots-title').focus(); }), done),
+      el('label', { className: 'field', htmlFor: 'draw-name' }, tx.name, name), note(tx.dragCorner)];
   }
 
   /** Opens one plot: on the map, with both dates when it was checked. */
@@ -504,10 +565,10 @@ export class Plots {
   }
 
   private onePlot(p: Plot): Node[] {
-    const back = button('‹ All plots', () => { this.view = 'list'; this.ask.close(); this.render(); this.body.querySelector<HTMLElement>(`[data-key="plot-${p.id}"]`)?.focus(); }, 'back');
+    const back = button(tx.allPlots, () => { this.view = 'list'; this.ask.close(); this.render(); this.body.querySelector<HTMLElement>(`[data-key="plot-${p.id}"]`)?.focus(); }, 'back');
     const r = p.result, out: Node[] = [back, el('p', { className: 'facts' }, ...(measurable(p) ? [el('b', { textContent: hectares(p.hectares) }), ' '] : []), ...(r || !measurable(p) ? [this.badge(p)] : [])), ...this.about(p)];
     // The check of the whole list. The report of this plot is made below, on the same page as for a box.
-    if (r) out.push(el('details', { className: 'quick' }, el('summary', { textContent: 'Numbers of the check' }), ...this.numbers(p), note(EVIDENCE)));
+    if (r) out.push(el('details', { className: 'quick' }, el('summary', { textContent: tx.numbersCheck }), ...this.numbers(p), note(EVIDENCE)));
     return out;
   }
 
@@ -516,51 +577,55 @@ export class Plots {
     name.setAttribute('autocomplete', 'off');
     name.onchange = () => { this.rename(p, name.value); name.value = p.name; $('plots-title').textContent = p.name; };
     name.onkeydown = (e) => { if (e.key === 'Enter') name.blur(); };
-    return [el('label', { className: 'field', htmlFor: 'plot-name' }, 'Name', name), el('div', { className: 'buttons' }, button('Delete this plot', () => this.remove(p)))];
+    return [el('label', { className: 'field', htmlFor: 'plot-name' }, tx.name, name), el('div', { className: 'buttons' }, button(tx.deletePlot, () => this.remove(p)))];
   }
 
   /** The reason for the result, and what to be careful about. */
   private about(p: Plot): Node[] {
     const r = p.result;
-    if (!r) return p.problem || p.failed ? [warn(p.problem || p.failed!)] : [];
-    return [note(verdictOf(r, p.hectares).why), ...[
-      p.hectares < SMALL_PLOT && 'Small plot, numbers are rough.',
-      (r.now.hazy || r.before.hazy) && `The image of ${[r.before, r.now].filter((s) => s.hazy).map((s) => longDate(s.date)).join(' and ')} is hazy.`,
-      differentSeasons(r.before.date, r.now.date) && 'The two images are from different seasons, so part of the change may be normal growth, harvest or dry season.',
-    ].filter((t): t is string => !!t).map(warn)];
+    if (!r) return [...(p.point && p.shape ? [warn(tx.approximate)] : []), ...(p.problem || p.failed ? [warn(p.problem || tx[p.failed!])] : [])];
+    const why = note(tx[verdictOf(r, p.hectares).why]), says = el('p', { className: 'answer', textContent: answerOf(r, p.hectares) });
+    why.classList.add('why');
+    return [says, why, ...cautionsOf(r, p.hectares, !!p.point).map(warn)];
   }
 
   private numbers(p: Plot): HTMLElement[] {
     const r = p.result;
     if (!r) return [];
-    const seen = r.hidden + r.snow < 1, ndvi = (v: number | null) => (v === null ? 'hidden' : v.toFixed(2)), known = (v: string) => (seen ? v : 'hidden'), out: HTMLElement[] = [];
-    out.push(block(`${shortDate(r.before.date)} to ${shortDate(r.now.date)}`, table([
-      ['Average NDVI before', '', ndvi(r.ndviBefore)], ['Average NDVI now', '', ndvi(r.ndviNow)],
-      ['Less green (NDVI down over 0.2)', known(hectares(r.less.ha)), seen ? percent(r.less.share) : ''], ['Greener (NDVI up over 0.2)', known(hectares(r.more.ha)), seen ? percent(r.more.share) : ''],
-      ['Hidden by cloud on either date', '', percent(r.hidden)], ...(r.snow > 0.005 ? [['Under snow', '', percent(r.snow)] as Line] : []),
+    const seen = r.hidden + r.snow < 1, ndvi = (v: number | null) => (v === null ? tx.hidden : index(v)), known = (v: string) => (seen ? v : tx.hidden), out: HTMLElement[] = [];
+    out.push(block(tx.toDate(shortDate(r.before.date), shortDate(r.now.date)), table([
+      [tx.ndviBefore, '', ndvi(r.ndviBefore)], [tx.ndviNowAvg, '', ndvi(r.ndviNow)],
+      [tx.lessGreenRow, known(hectares(r.less.ha)), seen ? percent(r.less.share) : ''], [tx.greenerRow, known(hectares(r.more.ha)), seen ? percent(r.more.share) : ''],
+      [tx.hiddenEither, '', percent(r.hidden)], ...(r.snow > 0.005 ? [[tx.underSnow, '', percent(r.snow)] as Line] : []),
     ])));
     out.push(lossBlock(r.loss));
     const c = r.cover;
-    out.push(c ? block('Land cover', table([...c.rows].sort((a, b) => b.last - a.last).map((x): Line => { const k = classOf(x.id)!; return [el('span', {}, swatch(k.color), k.name), hectares(x.first), hectares(x.last)]; }), ['Class', String(c.years[0]), String(c.years[1])]), note('A yearly map made by a computer model. Oil palm can count as trees or crops.')) : block('Land cover', note('Land cover could not be loaded.')));
-    if (r.slope) out.push(block('Slope', table([['Average', `${r.slope.mean.toFixed(1)}°`], ['Steeper than 15°', hectares(r.slope.steep)]])));
+    out.push(c ? block(tx.landCover, table([...c.rows].sort((a, b) => b.last - a.last).map((x): Line => { const k = classOf(x.id)!; return [el('span', {}, swatch(k.color), k.name), hectares(x.first), hectares(x.last)]; }), [tx.classWord, String(c.years[0]), String(c.years[1])]), note(tx.coverNotePlots)) : block(tx.landCover, note(tx.coverFailedShort)));
+    if (r.slope) out.push(block(tx.slope, table([[tx.average, `${num(r.slope.mean, 1, 1)}°`], [tx.steeper, hectares(r.slope.steep)]])));
     return out;
   }
 
   /** All plots in one table, for the screen and for paper. */
   private wholeTable(plots: Plot[]): HTMLTableElement {
     const t = table(plots.map((p): Line => {
-      const r = p.result, seen = r && r.hidden + r.snow < 1, k = this.kindOf(p), pairOf = (a: { ha: number; share: number }) => (seen ? `${hectares(a.ha)}, ${percent(a.share)}` : 'hidden');
-      return [p.name, measurable(p) ? hectares(p.hectares) : '', r ? shortDate(r.before.date) : '', r ? shortDate(r.now.date) : '', r ? (r.ndviNow === null ? 'hidden' : r.ndviNow.toFixed(2)) : '', r ? pairOf(r.less) : '', r ? pairOf(r.more) : '', r ? (r.loss ? hectares(recentLoss(r.loss)) : 'not loaded') : '', r ? percent(r.hidden) : '', `${MARKS[this.markOf(p)].sign} ${k ? VERDICTS[k].name : this.wordsOf(p)}`.trim()];
-    }), ['Plot', 'Size', 'Before', 'Now', 'NDVI now', 'Less green', 'Greener', `Tree loss ${FIRST_COUNTED} to ${LAST_LOSS}`, 'Hidden by cloud', 'Result']);
+      const r = p.result, seen = r && r.hidden + r.snow < 1, k = this.kindOf(p), pairOf = (a: { ha: number; share: number }) => (seen ? `${hectares(a.ha)}, ${percent(a.share)}` : tx.hidden);
+      return [p.point ? `${p.name} (${tx.approxShort})` : p.name, measurable(p) ? hectares(p.hectares) : '', r ? shortDate(r.before.date) : '', r ? shortDate(r.now.date) : '', r ? (r.ndviNow === null ? tx.hidden : index(r.ndviNow)) : '', r ? pairOf(r.less) : '', r ? pairOf(r.more) : '', r ? (r.loss ? hectares(recentLoss(r.loss)) : tx.notLoaded) : '', r ? percent(r.hidden) : '', `${MARKS[this.markOf(p)].sign} ${k ? VERDICTS[k].name : this.wordsOf(p)}`.trim()];
+    }), [tx.plot, tx.size, tx.before, tx.now, tx.ndviNow, tx.lessGreen, tx.greener, tx.lossYears(FIRST_COUNTED, LAST_LOSS), tx.hiddenCloud, tx.result]);
     t.className = 'whole';
     return t;
   }
 
+  /** What the table cannot say in its cells. */
+  private tableNotes(): Node[] {
+    const far = this.plots.filter((p) => p.result && farFromCutOff(p.result.before.date)).sort((a, b) => daysFromCutOff(b.result!.before.date) - daysFromCutOff(a.result!.before.date))[0]?.result!.before.date;
+    return [...(far ? [warn(tx.farCutOff(longDate(far), daysFromCutOff(far), longDate(CUT_OFF)))] : []), ...(this.plots.some((p) => p.point && p.shape) ? [note(`${tx.approxShort}: ${tx.approximate}`)] : [])];
+  }
+
   private fullTable() {
     const d = el('dialog', { className: 'full' }), shut = button('×', () => d.close(), 'shut'), scroll = el('div', { className: 'scroll', tabIndex: 0 }, this.wholeTable(this.sorted()));
-    shut.ariaLabel = 'Close the table';
-    scroll.setAttribute('role', 'region'); scroll.ariaLabel = 'Table of all plots';
-    d.append(el('h2', { textContent: `All plots (${this.plots.length})` }), shut, scroll, note(LOSS_NOTE), note(EVIDENCE));
+    shut.ariaLabel = tx.closeTable;
+    scroll.setAttribute('role', 'region'); scroll.ariaLabel = tx.tableAll;
+    d.append(el('h2', { textContent: tx.allPlotsN(this.plots.length) }), shut, scroll, ...this.tableNotes(), note(LOSS_NOTE), note(EVIDENCE));
     d.onclose = () => d.remove();
     d.onclick = (e) => { if (e.target === d) d.close(); };
     document.body.append(d);
@@ -578,12 +643,12 @@ export class Plots {
     const name = `${fileName('plots', today())}.${ending}`, url = URL.createObjectURL(new Blob([text], { type })), a = el('a', { href: url, download: name });
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    this.told(`Saved ${name} to your downloads. It holds your boundaries and names, so share it with care.`);
+    this.told(tx.savedPlots(name));
   }
 
   /** One page for each plot, or the table of all of them. The browser's own print window saves it as PDF. */
   private async print(some: Plot[] | null) {
-    this.told('Making the pages…');
+    this.told(tx.makingPages);
     try {
       await document.fonts.ready;
       const pages = some ? await Promise.all(some.map((p) => this.page(p))) : [this.summaryPage()], box = $('print');
@@ -594,42 +659,33 @@ export class Plots {
       this.printing = true;
       document.title = fileName(some?.length === 1 ? some[0].name : 'plots', today());
       print();
-    } catch (e) { console.error(e); this.told('The pages could not be made in this browser. Try again, or use Chrome or Safari.'); }
+    } catch (e) { console.error(e); this.told(tx.pagesFailed); }
   }
 
-  private foot = (loss = true) => el('div', { className: 'credits' }, el('p', { className: 'note' }, el('b', { textContent: EVIDENCE })), ...(loss ? [note(LOSS_NOTE)] : []), note(PLOT_CREDITS), note(`Made with GeoMata on ${longDate(today())}.`));
+  private foot = (loss = true) => el('div', { className: 'credits' }, el('p', { className: 'note' }, el('b', { textContent: EVIDENCE })), ...(loss ? [note(LOSS_NOTE)] : []), note(PLOT_CREDITS), note(tx.madeWith(longDate(today())).trim()));
 
   private summaryPage(): HTMLElement {
     const n = this.plots.length;
-    return el('article', { className: 'summary' }, el('header', {}, el('h1', { textContent: 'My plots' }), el('p', { textContent: `${n} plot${n === 1 ? '' : 's'}, ${hectares(this.plots.filter(measurable).reduce((s, p) => s + p.hectares, 0))} in total` })), this.summary(), this.wholeTable(this.sorted()), this.rules_(), this.foot());
+    return el('article', { className: 'summary' }, el('header', {}, el('h1', { textContent: tx.myPlots }), el('p', { textContent: tx.plotsTotal(n, hectares(this.plots.filter(measurable).reduce((s, p) => s + p.hectares, 0))) })), this.summary(), this.wholeTable(this.sorted()), ...this.tableNotes(), this.rules_(), this.foot());
   }
   private rules_ = () => el('dl', { className: 'rules' }, ...(['look', 'same', 'unclear'] as const).map((k) => el('div', {}, el('dt', { textContent: VERDICTS[k].name }), el('dd', { textContent: VERDICTS[k].rule }))));
 
   private async page(p: Plot): Promise<HTMLElement> {
-    const r = p.result!, b = this.boundsFor(p)!, lat = (b[1] + b[3]) / 2, lon = (b[0] + b[2]) / 2, at = `${Math.abs(lat).toFixed(5)}° ${lat < 0 ? 'S' : 'N'}, ${Math.abs(lon).toFixed(5)}° ${lon < 0 ? 'W' : 'E'}`;
+    const r = p.result!, b = this.boundsFor(p)!, lat = (b[1] + b[3]) / 2, lon = (b[0] + b[2]) / 2, at = coords(lat, lon);
     const pictures = await Promise.all((['before', 'now'] as const).map((w) => this.figure(p, w)));
-    return el('article', {}, el('header', {}, el('h1', { textContent: p.name }), el('p', { textContent: `${hectares(p.hectares)} · ${at} · ${longDate(r.before.date)} and ${longDate(r.now.date)}` })),
+    return el('article', {}, el('header', {}, el('h1', { textContent: p.name }), el('p', { textContent: `${hectares(p.hectares)} · ${at} · ${listed([longDate(r.before.date), longDate(r.now.date)])}` })),
       el('p', { className: 'verdict' }, this.badge(p)), ...this.about(p), el('div', { className: 'figures' }, ...pictures), el('div', { className: 'numbers' }, ...this.numbers(p)), this.foot(!r.loss));
   }
 
   /** A photo of the plot with its outline, date and scale. */
   private async figure(p: Plot, which: 'before' | 'now'): Promise<HTMLElement> {
-    const { grid: g, [which]: jpeg } = p.pictures!, S = 800, c = document.createElement('canvas'), x = c.getContext('2d')!, date = longDate(p.result![which].date);
+    const { grid: g, [which]: image } = p.pictures!, S = 800, c = document.createElement('canvas'), x = c.getContext('2d')!, date = longDate(p.result![which].date);
     c.width = c.height = S;
-    const pic = await createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' })), k = S / (g.w * g.res);
-    x.imageSmoothingQuality = 'high';
-    x.drawImage(pic, 0, 0, S, S);
-    x.beginPath();
-    for (const ring of p.shape!.flat()) { ring.forEach(([lon, lat], i) => { const [X, Y] = toUtm(g.zone, g.south, lon, lat), px = (X - g.x0) * k, py = (g.y1 - Y) * k; if (i) x.lineTo(px, py); else x.moveTo(px, py); }); x.closePath(); }
-    const around = new Path2D(); around.rect(0, 0, S, S);
-    for (const ring of p.shape!.flat()) { ring.forEach(([lon, lat], i) => { const [X, Y] = toUtm(g.zone, g.south, lon, lat), px = (X - g.x0) * k, py = (g.y1 - Y) * k; if (i) around.lineTo(px, py); else around.moveTo(px, py); }); around.closePath(); }
-    x.fillStyle = '#eef0f3'; x.fill(around, 'evenodd');
-    x.lineJoin = 'round';
-    for (const [w, color] of [[8, '#fff'], [4, '#1f4bff']] as const) { x.lineWidth = w; x.strokeStyle = color; x.stroke(); }
+    const pic = await createImageBitmap(new Blob([image], { type: image[0] === 0x89 ? 'image/png' : 'image/jpeg' })), v = paintLand(x, S, g, p.shape, [{ image: pic, smooth: true }]), k = S / (v.w * v.res);
     x.textBaseline = 'middle';
     x.font = font(30, 600); x.fillStyle = '#fff'; x.beginPath(); x.roundRect(14, 14, x.measureText(date).width + 32, 52, 8); x.fill();
     x.fillStyle = '#10131a'; x.fillText(date, 30, 41);
-    const [len, label] = scaleBar(g.w * g.res), bar = len * k;
+    const [len, label] = scaleBar(v.w * v.res), bar = len * k;
     x.font = font(26, 600); x.fillStyle = '#fff'; x.beginPath(); x.roundRect(14, S - 82, Math.max(bar, x.measureText(label).width) + 32, 68, 8); x.fill();
     x.fillStyle = '#10131a'; x.fillText(label, 30, S - 56); x.fillRect(30, S - 34, bar, 6);
     return el<'figure'>('figure', {}, el('img', { src: c.toDataURL('image/jpeg', 0.9), alt: '' }));

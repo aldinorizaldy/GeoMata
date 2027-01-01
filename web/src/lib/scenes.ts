@@ -5,7 +5,8 @@
  */
 import type { FormulaBand } from './formula';
 import { WHITE } from './blocks';
-import { candidateTiles, makeGrid, tileKey, withRes, type Aoi, type Grid, type MgrsTile } from './grid';
+import { candidateTiles, makeGrid, tileKey, toUtm, withRes, type Aoi, type Grid, type MgrsTile } from './grid';
+import type { Bounds } from './shape';
 import { hazeOf, HAZY, isHazy } from './indices';
 import { darkest, prepare, readGrid, spread } from './raster';
 
@@ -189,13 +190,21 @@ export interface Look {
 /** Images are judged, and first shown, on overviews this coarse. Large squares do with less detail. */
 export const lookRes = (g: Grid) => (g.w * g.res >= 5000 ? 80 : 40);
 const WORTH_READING = 0.5;
-const onSite = (g: Grid) => `${g.zone}:${g.x0}:${g.y1}:${g.w * g.res}`;
+const onSite = (g: Grid) => `${g.zone}:${g.x0}:${g.y1}:${g.w * g.res}${g.part ? `:${g.part.map(Math.round)}` : ''}`;
+
+/** True for a pixel that touches the part that has to be clear. */
+export function inPart({ part, x0, y1, w, res }: Grid, i: number): boolean {
+  if (!part) return true;
+  const x = x0 + (i % w) * res, y = y1 - Math.floor(i / w) * res;
+  return x < part[2] && x + res > part[0] && y > part[1] && y - res < part[3];
+}
 
 /** Shares of the square with ground in sight, and with any data. Reads only the small class map. */
 export const shares = (scene: Scene, grid: Grid, signal?: AbortSignal): Promise<{ clear: number; held: number }> =>
   once(`clear:${scene.id}:${onSite(grid)}`, async () => {
-    const classes = await readClasses(scene, withRes(grid, lookRes(grid)), signal);
-    return { clear: shareOf(maskFrom(classes)), held: shareOf(maskFrom(classes, (c) => c === 0)) };
+    const g = withRes(grid, lookRes(grid)), classes = await readClasses(scene, g, signal), mask = maskFrom(classes), clear = shareOf(mask), held = shareOf(maskFrom(classes, (c) => c === 0));
+    // Under half of the square clear means cloud all around, and then a gap in it is not to be trusted.
+    return { clear: grid.part && clear >= WORTH_READING ? shareOf(mask.filter((_, i) => inPart(g, i))) : clear, held };
   });
 export const clearShare = (scene: Scene, grid: Grid, signal?: AbortSignal): Promise<number> => shares(scene, grid, signal).then((s) => s.clear);
 
@@ -301,28 +310,28 @@ export function spanAround(date: string, days: number, today: string): [string, 
 }
 
 /** The best image near a date, or further away when all near it are cloudy. */
-export async function findClear(tile: MgrsTile, grid: Grid, date: string, today: string, stale = () => false, onCloudy = () => {}, help?: Helper): Promise<Look | null> {
+export async function findClear(tile: MgrsTile, grid: Grid, date: string, today: string, stale = () => false, onCloudy = () => {}, help?: Helper, near?: number): Promise<Look | null> {
   const wide = async () => help?.images ?? hints(await listScenes(tile, ...spanAround(date, FAR, today)));
   // A first group without a good image often means a wider search, so get that ready.
   const early = () => {
     onCloudy();
     void wide().then((l) => { if (help?.images) for (const s of likely(l, date).slice(0, FIRST)) void clearShare(s, grid).catch(() => {}); }).catch(() => {});
   };
-  const list = help?.images?.map((h) => h.scene).filter((s) => daysBetween(s.date, date) <= NEAR) ?? await listScenes(tile, ...spanAround(date, NEAR, today));
+  const reach = near ?? NEAR, list = help?.images?.map((h) => h.scene).filter((s) => daysBetween(s.date, date) <= reach) ?? await listScenes(tile, ...spanAround(date, reach, today));
   // With the cloud share of all images known, the most promising go first. Otherwise the nearest do.
-  const order = help?.images ? promising(help.images, date) : null;
+  const order = help?.images && near === undefined ? promising(help.images, date) : null;
   const good = order ? await firstGood(order.map((h) => h.scene), grid, date, stale, early, false, help) : await pickScene(list, grid, date, stale, early, false, help);
   if (good || stale()) return good;
   // None near is good. The haze check costs MBs, so it runs only on images that could still win.
   const most = (s: { scene: Scene; clear: number }) => s.clear - daysBetween(s.scene.date, date) * 0.003;
-  const near = (await Promise.all(list.map(async (scene) => ({ scene, clear: await clearShare(scene, grid).catch(() => -1) }))))
+  const all = (await Promise.all(list.map(async (scene) => ({ scene, clear: await clearShare(scene, grid).catch(() => -1) }))))
     .filter((s) => s.clear >= 0).sort((a, b) => most(b) - most(a)).slice(0, 4);
-  const looks = async (some: typeof near) => (await Promise.all(some.map((s) => lookAt(s.scene, grid, undefined, help).catch(() => null)))).filter((l): l is Look => !!l).sort((a, b) => rate(b, date) - rate(a, date));
-  const fair = (await looks(near.filter((s) => s.clear >= 0.8)))[0];
+  const looks = async (some: typeof all) => (await Promise.all(some.map((s) => lookAt(s.scene, grid, undefined, help).catch(() => null)))).filter((l): l is Look => !!l).sort((a, b) => rate(b, date) - rate(a, date));
+  const fair = (await looks(all.filter((s) => s.clear >= 0.8)))[0];
   if (stale() || (fair && isGood(fair, 0.8))) return fair ?? null;
   const far = await pickFar(await wide(), grid, date, stale, help);
   if (stale()) return null;
-  const best = (await looks(near.filter((s) => !far || most(s) > rate(far, date))))[0];
+  const best = (await looks(all.filter((s) => !far || most(s) > rate(far, date))))[0];
   return far && best && rate(best, date) <= rate(far, date) ? far : best ?? far;
 }
 
@@ -454,8 +463,8 @@ export function bestPerDay(looks: Look[], keep = ''): Look[] {
   return [...days.values()].sort((a, b) => a.scene.date.localeCompare(b.scene.date));
 }
 
-/** A date to show: that very day, or the clearest image near it. It can depend on the image found for the first date. */
-export interface Wanted { date: string | ((first: Look) => string); exact: boolean }
+/** A date to show: that very day, or a clear image near it. With `near`, the nearest clear one within so many days comes first. */
+export interface Wanted { date: string; exact: boolean; near?: number }
 
 /** The best image of one day over the square. */
 async function onDay(tile: MgrsTile, grid: Grid, day: string): Promise<Look | undefined> {
@@ -465,23 +474,24 @@ async function onDay(tile: MgrsTile, grid: Grid, day: string): Promise<Look | un
   return all.find((l) => isGood(l)) ?? bestPerDay(all.sort((a, b) => b.scene.covers - a.scene.covers))[0];
 }
 
+/** The same grid, with the bounds of a plot as the part that has to be clear. */
+export function withPart(grid: Grid, [w, s, e, n]: Bounds): Grid {
+  const all = [[w, s], [e, s], [e, n], [w, n]].map(([x, y]) => toUtm(grid.zone, grid.south, x, y)), x = all.map((p) => p[0]), y = all.map((p) => p[1]);
+  return { ...grid, part: [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)] };
+}
+
 /**
  * The images for one or two dates, all from one square of the archive, so that both dates have the same
- * pixels. The next squares are tried only when the first has no image or shows little on a day.
+ * pixels. The next squares are tried only when the first has no image or shows little on a day. With `plot`, clear means
+ * that the ground inside those bounds is in sight. Haze is still judged over the whole square.
  */
-export async function imagesFor(aoi: Aoi, first: MgrsTile, res: number, wanted: Wanted[], today = '', stale = () => false, help?: (t: MgrsTile, date: string) => Promise<Helper | undefined>) {
+export async function imagesFor(aoi: Aoi, first: MgrsTile, res: number, wanted: Wanted[], today = '', stale = () => false, help?: (t: MgrsTile, date: string) => Promise<Helper | undefined>, plot?: Bounds) {
   let best: { at: { tile: MgrsTile; grid: Grid }; looks: Look[]; least: number } | null = null;
   const enough = wanted.every((w) => w.exact) ? 0.9 : 0.5;
   for (const tile of [first, ...candidateTiles(aoi).filter((t) => tileKey(t) !== tileKey(first))]) {
     if (stale()) return null;
-    const grid = makeGrid(aoi, tile, res), found: Promise<Look | null | undefined>[] = [];
-    for (const w of wanted) found.push((async () => {
-      const one = typeof w.date === 'string' ? null : await found[0];
-      if (one === undefined || (typeof w.date !== 'string' && !one)) return null;
-      const date = typeof w.date === 'string' ? w.date : w.date(one!);
-      return w.exact ? onDay(tile, grid, date) : findClear(tile, grid, date, today, stale, undefined, await help?.(tile, date));
-    })());
-    const looks = await Promise.all(found);
+    const whole = makeGrid(aoi, tile, res), grid = plot ? withPart(whole, plot) : whole;
+    const looks = await Promise.all(wanted.map(async ({ date, exact, near }) => (exact ? onDay(tile, grid, date) : findClear(tile, grid, date, today, stale, undefined, await help?.(tile, date), near))));
     if (!looks.every((l) => !!l)) continue;
     const least = Math.min(...looks.map((l) => l.clear));
     if (!best || least > best.least + 0.05) best = { at: { tile, grid }, looks, least };

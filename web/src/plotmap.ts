@@ -5,6 +5,8 @@ import { font } from './figure';
 import type { Verdict } from './lib/plots';
 import { xOf, yOf } from './lib/mosaic';
 import { holds, pointIn, type Bounds, type Pt, type Shape } from './lib/shape';
+import { tx } from './lib/text';
+import { mapTop } from './room';
 
 export type Mark = Verdict | 'new' | 'problem';
 /** Each result has its own colour, line and sign, so it can be told apart without colour. */
@@ -162,10 +164,10 @@ export class PlotMap {
   }
 
   private handle(i: number): HTMLButtonElement {
-    const h = el('button', { type: 'button', ariaLabel: `Corner ${i + 1}. Arrow keys move it, Delete removes it.` });
+    const h = el('button', { type: 'button', ariaLabel: tx.cornerLabel(i + 1) });
     let from: { dx: number; dy: number } | null = null;
     h.onpointerdown = (e) => { h.setPointerCapture(e.pointerId); const r = h.getBoundingClientRect(); from = { dx: r.x + r.width / 2 - e.clientX, dy: r.y + r.height / 2 - e.clientY }; e.preventDefault(); h.focus(); };
-    h.onpointermove = (e) => { if (!from || !this.corners) return; const p = this.map.unproject([e.clientX + from.dx, e.clientY + from.dy]); this.corners[i] = [p.lng, p.lat]; this.draw(); this.onCorners(); };
+    h.onpointermove = (e) => { if (!from || !this.corners) return; const p = this.map.unproject([e.clientX + from.dx, e.clientY + from.dy - mapTop()]); this.corners[i] = [p.lng, p.lat]; this.draw(); this.onCorners(); };
     h.onpointerup = h.onpointercancel = () => { from = null; };
     h.onkeydown = (e) => {
       if (!this.corners) return;

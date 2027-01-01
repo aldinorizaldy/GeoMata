@@ -9,3 +9,6 @@ export function roomBeside(panel: HTMLElement) {
 /** The panel grows and shrinks, and on a phone the buttons above it move along. */
 export const keepSheet = (panel: HTMLElement) =>
   new ResizeObserver(() => { if (panel.offsetHeight) document.body.style.setProperty('--sheet', `${panel.offsetHeight}px`); }).observe(panel);
+
+/** Where the map starts, in pixels from the top of the screen. */
+export const mapTop = () => document.getElementById('map')!.getBoundingClientRect().top;
