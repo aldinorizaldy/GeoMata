@@ -19,7 +19,7 @@ import type { Kind } from './lib/mapkinds';
 import { countBytes } from './lib/meter';
 import { inside, xOf, yOf, type Box } from './lib/mosaic';
 import { keepFiles, letGo, readSamples } from './lib/raster';
-import { isoDay, lookRes, maskFrom, pixelShift, readBand, readClasses, sceneMeta, shareOf, SNOW, WATER, withSnow, type Scene, type SceneMeta } from './lib/scenes';
+import { isoDay, lookRes, maskFrom, pixelShift, readBand, readClasses, sceneMeta, shareOf, SNOW, WATER, withCloud, withSnow, type Scene, type SceneMeta } from './lib/scenes';
 import { monthsIn, needsPhotos, qualityOf, visibleShare, type Day, type Fire, type View, type Wants } from './lib/series';
 import { cutOff, maskOn, type Shape } from './lib/shape';
 import { area, openWater, sampleOn } from './lib/surface';
@@ -157,15 +157,18 @@ async function load(t: Extract<Task, { type: 'load' }>) {
     for (let j = k; j < Math.min(days.length, k + t.lanes); j++) if (!next[j]) { next[j] = twice(() => read(days[j])); next[j]!.catch(() => {}); }
     const { scene } = days[k];
     try {
-      const [, shift, rgb, classes, blue, red, plants, hot, made, fineClasses] = await next[k]!, mask = maskFrom(classes);
+      const [meta, shift, rgb, classes, blue, red, plants, hot, made, fineClasses] = await next[k]!, mask = maskFrom(classes);
       const nir = plants?.[1] ?? (hot && land.res === heat.res ? hot[0] : null);
-      const seen = shareOf(onLand ? mask.filter((_, i) => onLand[i]) : mask);
+      const inSight = (v: Uint8Array) => shareOf(onLand ? v.filter((_, i) => onLand[i]) : v);
+      let seen = inSight(mask);
       const haze = nir ? hazeOf(blue, red, nir, mask) : 0, visible = visibleShare(of(blue), of(red), classesOf(classes));
       let ndvi: Day['ndvi'] = null, cover: Day['cover'] = null;
       // With under a tenth in sight, an average says nothing about the place.
-      if (plants && seen >= 0.1) {
-        const all = withSnow(classes, blue, red, plants[1]), water = openWater(masked(normDiff(plants[0], plants[1]), mask), all, slope!);
-        const green = of(masked(normDiff(plants[1], red), mask)), wet = of(water), s = stats(green.map((v, i) => (wet[i] === 1 ? NaN : v))), ha = (v: ArrayLike<number>, test: (x: number) => boolean) => area(v, land.res, test).ha;
+      const all = plants && await withCloud(meta, land, withSnow(classes, blue, red, plants[1]), blue, red), ground = all && maskFrom(all);
+      if (ground) seen = inSight(ground);
+      if (plants && ground && seen >= 0.1) {
+        const water = openWater(masked(normDiff(plants[0], plants[1]), ground), all, slope!);
+        const green = of(masked(normDiff(plants[1], red), ground)), wet = of(water), s = stats(green.map((v, i) => (wet[i] === 1 ? NaN : v))), ha = (v: ArrayLike<number>, test: (x: number) => boolean) => area(v, land.res, test).ha;
         cover = { green: ha(green, (v) => v > 0.4), water: ha(wet, (v) => v === 1), snow: ha(classesOf(all), (v) => v === SNOW) };
         ndvi = s && { mean: s.mean, p10: s.p10, p90: s.p90 };
       }
@@ -177,11 +180,11 @@ async function load(t: Extract<Task, { type: 'load' }>) {
         fires = groups.map(fireAt(heat, scene.date));
         const isNew = state.map((v) => (v === BURNED ? 1 : 0));
         for (const g of judge(on, heat.w, heat.h, null, null)) if (!near(g, burn.ever, heat.w, heat.h, SAME_PLACE)) for (const i of g.cells) before[i] = 1;
-        let fresh = 0, ever = 0, inSight = 0, inside = 0;
-        for (let i = 0; i < n; i++) if (!onHeat || onHeat[i]) { inside++; fresh += isNew[i]; ever += burn.ever[i]; if (state[i] !== HIDDEN) inSight++; }
+        let fresh = 0, ever = 0, visibleNow = 0, inside = 0;
+        for (let i = 0; i < n; i++) if (!onHeat || onHeat[i]) { inside++; fresh += isNew[i]; ever += burn.ever[i]; if (state[i] !== HIDDEN) visibleNow++; }
         total = (ever * heat.res ** 2) / 10_000;
         // With almost nothing in sight, "none" would say too much.
-        burned = known && (fresh || inSight >= 0.1 * inside) ? (fresh * heat.res ** 2) / 10_000 : null;
+        burned = known && (fresh || visibleNow >= 0.1 * inside) ? (fresh * heat.res ** 2) / 10_000 : null;
         const px = new Uint8ClampedArray(n * 4);
         for (let i = 0; i < n; i++) if (isNew[i] && (!onHeat || onHeat[i])) px.set([255, 208, 0, 140], i * 4);
         [pics.fire, marks] = await Promise.all([jpeg(paintFire([b12, b8a, b04]), heat.w, heat.h), fresh ? jpeg(px, heat.w, heat.h, 'image/png') : undefined]);
@@ -197,7 +200,7 @@ async function load(t: Extract<Task, { type: 'load' }>) {
         custom = s && { mean: s.mean, min: s.min, max: s.max, above: area(mine, fine.res, (x) => x > above).ha };
         pics.custom = await jpeg(paintRamp(v, { ...RAMPS.custom, min: ends[0], max: ends[1] }), W, H);
       }
-      const clear = shape ? seen : days[k].clear;
+      const clear = shape ? seen : ground ? Math.min(seen, days[k].clear) : days[k].clear;
       const day: Day = { id: scene.id, date: scene.date, clear, visible, haze: haze || (nir ? hazeOf(blue, red, nir, maskFrom(classes, (c) => c === 0)) : 0), hazy: haze > HAZY, sure: shift !== null, quality: qualityOf(clear, visible, haze > HAZY), ndvi, cover, ...(custom === undefined ? {} : { custom }), fires, burned, total };
       send({ type: 'day', day, pics, marks });
     } catch (e) { console.warn(e); send({ type: 'skipped', date: scene.date }); }

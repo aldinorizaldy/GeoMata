@@ -11,6 +11,7 @@ import { paintEcho } from './lib/echo';
 import { NEAR_DAYS, readRadar, type Echo } from './lib/radar';
 import { SNOW, WATER, maskFrom, readBand, readClasses, withCloud, withSnow, type SceneMeta } from './lib/scenes';
 import { maskOn, type Shape } from './lib/shape';
+import { withDoubt } from './lib/doubt';
 import { openWater, sampleOn } from './lib/surface';
 import { readTerrain, type Terrain } from './lib/terrain';
 import { today, type LayerId } from './link';
@@ -39,12 +40,22 @@ export interface Own { formula: Formula; ends: [number, number] | null; above: n
 /** One image over the site, at full detail once `sharp`. */
 export interface Photo { scene: SceneMeta; grid: Grid; rgb: Float32Array[]; classes: Uint16Array; /** 1 where the ground is in sight. Numbers and maps use only that. */ mask: Uint8Array; /** The same by ESA's classes alone. It sets the brightness of pictures. */ tone: Uint8Array; hazy: boolean; sharp: boolean }
 
-export async function readPhoto(scene: SceneMeta, hazy: boolean, grid: Grid): Promise<Photo> {
+async function readPhoto(scene: SceneMeta, hazy: boolean, grid: Grid): Promise<Photo> {
   const [classes, ...rgb] = await Promise.all([readClasses(scene, grid), readBand(scene, 'B04', grid), readBand(scene, 'B03', grid), readBand(scene, 'B02', grid)]);
   // Snow is as bright as cloud, so it has to be known first. ESA's own snow shows whether there is any to look for.
   const snowy = classes.some((c) => c === SNOW) ? withSnow(classes, rgb[2], rgb[0], await readBand(scene, 'B08', grid)) : classes;
   const all = await withCloud(scene, grid, snowy, rgb[2], rgb[0]);
   return { scene, grid, rgb, classes: all, mask: maskFrom(all), tone: maskFrom(classes), hazy, sharp: true };
+}
+
+/** One image, or two to compare, in the order asked for. Loss of green that only cloud or shadow explains is hidden in the later one. */
+export async function readPhotos(looks: { scene: SceneMeta; hazy: boolean }[], grid: Grid): Promise<Photo[]> {
+  const all = await Promise.all(looks.map((l) => readPhoto(l.scene, l.hazy, grid)));
+  if (all.length < 2) return all;
+  const [before, now] = [...all].sort((a, b) => a.scene.date.localeCompare(b.scene.date)), of = (p: Photo) => ({ scene: p.scene, classes: p.classes, blue: p.rgb[2], red: p.rgb[0] });
+  now.classes = await withDoubt(of(before), of(now), grid);
+  now.mask = maskFrom(now.classes);
+  return all;
 }
 
 /** A photo with the bands that load after it. */

@@ -573,3 +573,5 @@ html.reading { overflow: auto; }
 .whole thead th:nth-child(n+5) { min-width: 104px; }
 .reading table thead th, .reading table td { text-align: left; }
 .reading table td { font-weight: 400; }
+/* Long headings on a phone go on a second line instead of over each other. */
+.reading thead th:not(:first-child) { white-space: normal; padding-left: 0; }

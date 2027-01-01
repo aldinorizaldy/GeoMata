@@ -2,7 +2,7 @@
  * Checks plots, away from the page so that it never freezes. It gets boundaries and numbers, but no names.
  * Ending this worker stops all of its downloads and frees its memory.
  */
-import { readPhoto, SiteData, type Shot } from './data';
+import { readPhotos, SiteData, type Shot } from './data';
 import { helperFor } from './lib/catalogue';
 import { viewOf } from './lib/crop';
 import type { Grid } from './lib/grid';
@@ -47,7 +47,7 @@ function load(grid: Grid, now: Look, before: Look): Promise<SiteData> {
     });
     data.begin(grid);
     data.comparing = true;
-    Promise.all([readPhoto(now.scene, now.hazy, grid), readPhoto(before.scene, before.hazy, grid)]).then(([a, b]) => { data.setPhoto(a); data.setThen(b); }).catch(no);
+    readPhotos([now, before], grid).then(([a, b]) => { data.setPhoto(a); data.setThen(b); }).catch(no);
   });
 }
 

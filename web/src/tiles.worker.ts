@@ -2,7 +2,8 @@
 import { countBytes } from './lib/meter';
 import { affordable, fromColour, keepUpTo, missing, openCog, readAhead, readWindow, useLayouts, WHITE, type Cog, type Soon } from './lib/blocks';
 import { findImages } from './lib/catalogue';
-import { ndviChange } from './lib/change';
+import { CLEAR_CHANGE, ndviChange } from './lib/change';
+import { doubtOf, REACH } from './lib/doubt';
 import { isEmpty, layoutOf, tableFor, useLists } from './lib/daily';
 import { FIRE_VIEW, paintFire } from './lib/fire';
 import { rangeOf, readFormula, runFormula, titleOf, type Formula } from './lib/formula';
@@ -10,7 +11,7 @@ import { isSouth, makeGrid, tileAt, toUtm, type Aoi, type MgrsTile } from './lib
 import { paintRamp, RAMPS, stretchFor, type Stretch } from './lib/indices';
 import { paintClasses, yearsFor } from './lib/landcover';
 import { boxAround, boxOf, inside, latOf, levelFor, lonOf, mesh, metresPerPixel, needed, squaresFor, xOf, yOf, type Box, type Ring } from './lib/mosaic';
-import { daysBetween, FAR, findClear, findClearer, findListed, findWithin, hints, isHidden, isoDay, listScenes, maskFrom, once, pixelShift, quickHaze, ranked, resolveTile, sceneMeta, shareOf, SNOW, spanAround, usePrepared, WATER, type Helper, type Hint, type Scene } from './lib/scenes';
+import { daysBetween, FAR, findClear, findClearer, findListed, findWithin, hints, isHidden, isMissedCloud, isoDay, listScenes, maskFrom, once, pixelShift, quickHaze, ranked, resolveTile, sceneMeta, shareOf, SNOW, spanAround, usePrepared, WATER, type Helper, type Hint, type Scene } from './lib/scenes';
 import { at, filesFor as filesOf, filesSoon, spotsIn, type File } from './lib/files';
 import { paintEcho } from './lib/echo';
 import { nearestPass, trackOf } from './lib/passes';
@@ -340,7 +341,25 @@ async function paintChange(before: Look, after: Look, z: number, x: number, y: n
     const index = (p: Uint16Array, q: Uint16Array) => Float32Array.from(p, (v, i) => (v && !isHidden(scl[i]) ? (v - q[i]) / (v + q[i]) : NaN));
     return { ndvi: index(nir, red), classes, water: openWater(index(green, nir), scl, slope) };
   });
-  const delta = ndviChange(prepared[0], prepared[1]), px = paintRamp(delta, RAMPS.change);
+  const delta = ndviChange(prepared[0], prepared[1]);
+  // Cloud and shadow that ESA's classes missed look like a loss. More bands tell, and they load only where there is one.
+  if (delta.some((v) => v < -CLEAR_CHANGE)) {
+    const more = async (l: Look, bands: string[]) => (await ofDay(box, size, l.date, bands, await l.first(), signal)).data;
+    const [[blueA, swirA], [blueB, swirB, swir2]] = await Promise.all([more(before, ['B02', 'B11']), more(after, ['B02', 'B11', 'B12'])]);
+    const [nir, red, , scl] = b.data, share = (v: number) => v / 10_000, dark: number[] = [];
+    for (let i = 0; i < delta.length; i++) {
+      if (!(delta[i] < -CLEAR_CHANGE) || scl[i] === WATER) continue;
+      const now = { blue: share(blueB[i]), red: share(red[i]), nir: share(nir[i]), swir: share(swirB[i]), swir2: share(swir2[i]) };
+      const why = isMissedCloud(scl[i], now.blue, now.red, now.nir, now.swir) ? 'cloud' : doubtOf(-delta[i], { blue: share(blueA[i]), swir: share(swirA[i]) }, now);
+      if (why === 'cloud') delta[i] = NaN; else if (why) dark.push(i);
+    }
+    if (dark.length) {
+      const reach = REACH * (box.x1 - box.x0) / (metresPerPixel(box, 1)), wide = { x0: box.x0 - reach, x1: box.x1 + reach, y0: box.y0 - reach, y1: box.y1 + reach };
+      const { data: [around] } = await ofDay(wide, 128, after.date, ['SCL'], await after.first(), signal);
+      if (around.some((c) => c === 8 || c === 9)) for (const i of dark) delta[i] = NaN;
+    }
+  }
+  const px = paintRamp(delta, RAMPS.change);
   for (let i = 0; i < delta.length; i++) if (Number.isNaN(delta[i]) && a.data[0][i] && b.data[0][i]) px.set(CLOUD, i * 4);
   return { px, w: size };
 }

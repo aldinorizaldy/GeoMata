@@ -1,5 +1,5 @@
 /** "Map files (GeoTIFF)" in the report: a list to tick, then real values for map software. All made in the browser. */
-import { readPhoto, SiteData, type Shot } from './data';
+import { readPhotos, SiteData, type Shot } from './data';
 import { $, el, note } from './dom';
 import { percent } from './format';
 import { fileName } from './lib/csv';
@@ -182,7 +182,7 @@ export class MapFiles {
       data.begin(grid, { terrain: true, cover: kinds.includes('cover') }, from.shape);
       if (images) {
         data.comparing = !!from.then;
-        const [now, then] = await Promise.all([from.now!, ...(from.then ? [from.then] : [])].map((s) => readPhoto(s.photo.scene, s.photo.hazy, grid)));
+        const [now, then] = await readPhotos([from.now!, ...(from.then ? [from.then] : [])].map((s) => s.photo), grid);
         data.setPhoto(now);
         if (then) data.setThen(then);
       }

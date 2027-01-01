@@ -1,5 +1,5 @@
 /** The full report of one piece of land, the same for a box and for a boundary, and for one, two and many dates. Only the land itself is counted. */
-import { readPhoto, SiteData, type Own } from './data';
+import { readPhotos, SiteData, type Own } from './data';
 import { $, el, note } from './dom';
 import { hectares, longDate, percent } from './format';
 import { figure } from './figure';
@@ -238,7 +238,7 @@ export class Full {
       if (this.loss === undefined) void this.readLoss(land, at.grid, stale);
       if (this.parts.includes('trend')) this.trend.begin();
       if (!this.many && this.parts.includes('fire')) this.own.read(withRes(at.grid, boxRes(land.aoi.size)), at.tile, looks.map((l): DayImage => ({ scene: l.scene, clear: l.clear, held: 1 })));
-      const [now, then] = await Promise.all(looks.map((l) => readPhoto(l.scene, l.hazy, at.grid)));
+      const [now, then] = await readPhotos(looks, at.grid);
       if (stale()) return;
       data.setPhoto(now);
       if (then) data.setThen(then);
