@@ -10,7 +10,8 @@ export const monthName = (m: string) => new Date(`${m}-01`).toLocaleDateString(l
 export const percent = (v: number) =>
   !Number.isFinite(v) ? tx.noData : v > 0 && v < 0.01 ? tx.underOne : `${v > 0.99 && v < 1 ? 99 : Math.round(v * 100)}%`;
 
-export const hectares = (v: number) => `${v > 0 && v < 10 ? num(Math.max(0.1, v), 1, 1) : num(v, 0, 0)} ha`;
+/** Two decimals under 1 ha, where one pixel of 0.01 ha counts. */
+export const hectares = (v: number) => `${v > 0 && v < 0.995 ? num(Math.max(0.01, v), 2, 2) : v > 0 && v < 10 ? num(v, 1, 1) : num(v, 0, 0)} ha`;
 /** An index such as NDVI. Zero never gets a minus. */
 export const index = (v: number) => num(Math.round(v * 100) / 100 + 0, 2, 2);
 /** Three digits that count, as in 0.125 or 1,250. */

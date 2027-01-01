@@ -114,6 +114,8 @@ summary { padding: 10px 0; font-weight: 580; color: var(--accent); cursor: point
   #print h1 { font-size: 20pt; }
   #print h2, #print figcaption { font-size: 11pt; font-weight: 620; margin: 0 0 4px; break-after: avoid; }
   #print header { margin-bottom: 12px; }
+  #print .maker { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; font-size: 11pt; font-weight: 650; }
+  #print .maker img { width: 16px; height: 16px; }
   #print .note { font-size: 8.5pt; margin-top: 5px; }
   #print .warn { font-size: 9.5pt; margin: 0 0 8px; padding: 6px 10px; }
   #print .figures { display: flex; flex-wrap: wrap; gap: 14px; }
@@ -384,13 +386,17 @@ progress::-moz-progress-bar { background: var(--accent); }
 @media print {
   #print article { break-after: page; }
   #print article:last-child { break-after: auto; }
+  /* Beside the name of the plot, so that each plot stays on one page. */
+  #print article header { position: relative; }
+  #print article header h1 { padding-right: 110px; }
+  #print article .maker { position: absolute; top: 4px; right: 0; margin: 0; }
   #print .verdict { margin-bottom: 4px; }
   #print article .figures { margin-top: 8px; }
   #print .whole :is(td, th):not(:first-child) { white-space: nowrap; }
   #print .whole thead th:not(:first-child) { white-space: normal; }
   /* Small enough to leave room for the sources on the same page. */
   #print article .figures { justify-content: center; }
-  #print article .figures figure { width: 40%; }
+  #print article .figures figure { width: 35%; }
   #print article .note + .warn { margin-top: 8px; }
   #print .whole { font-size: 7.5pt; margin: 8px 0; }
   #print .whole th, #print .whole td { position: static; padding: 3px 6px 3px 0; white-space: normal; min-width: 0; vertical-align: top; }
@@ -535,7 +541,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 
 /* The plain sentence at the top of a plot. */
 .answer { font-size: 18px; line-height: 1.4; font-weight: 600; margin: 4px 0 12px; }
-#offer { display: grid; gap: 6px; margin-bottom: 16px; }
+#offer, #clearer { display: grid; gap: 6px; margin-bottom: 16px; }
 .answered #plots-body :is(.answer, .why) { display: none; }
 .plotlist .says-it { color: var(--ink); font-size: 15px; }
 @media print { #print .answer { font-size: 13pt; margin: 8px 0; } }

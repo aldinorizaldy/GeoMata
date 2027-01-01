@@ -67,6 +67,7 @@ export class Ask {
     this.second = el('div', { id: 'second', hidden: true }, el('button', { type: 'button', className: 'main', textContent: tx.compare2020, onclick: () => void this.since2020() }), el('button', { type: 'button', textContent: tx.ownSecond, onclick: () => hooks.compare() }));
     $('area-two').after(this.second);
     $('area-make').onclick = () => void this.make();
+    $('clearer').append(el('button', { type: 'button', className: 'main', textContent: tx.findSeen, onclick: () => void this.inSight() }), note(tx.findSeenWhy));
     $('offer').append(el('button', { type: 'button', textContent: tx.compare2020, onclick: () => void this.since2020() }), note(tx.compare2020Why(longDate(CUT_OFF))));
   }
 
@@ -169,6 +170,28 @@ export class Ask {
     }
   }
 
+  /** A cloud hides the plot. Finds the nearest image in which the plot itself is in sight, for each date that does not show it. */
+  private async inSight() {
+    const land = this.around?.land(), { full } = this, { looks, seen } = full;
+    if (!land?.shape || !looks.length) return;
+    const { aoi } = land, box = boundsOf(land.shape.flat()), again = () => void this.make(), stale = full.start(land, tx.findingSeen, this.list.parts);
+    if (this.around) this.around.panel.scrollTop = 0;
+    try {
+      const first = await resolveTile(aoi);
+      const best = first && await imagesFor(aoi, first, landRes(land), looks.map((l, i) => ({ date: l.scene.date, exact: seen[i] >= ENOUGH_SEEN })), today(), stale, helperFor(aoi.lon, aoi.lat, today()), box);
+      if (stale()) return;
+      const days = best?.looks.map((l) => l.scene.date) ?? [];
+      if (!best || best.looks.some((l) => l.clear < ENOUGH_SEEN) || new Set(days).size < looks.length) return full.fail(tx.noneSeen, again);
+      const [a, b] = [...best.looks].sort((p, q) => q.scene.date.localeCompare(p.scene.date));
+      if (b) { this.hooks.pair(shownOf(a), shownOf(b)); this.ways = 'two'; this.compared = true; } else this.hooks.found(a.scene.date, a.clear, a.hazy);
+      await this.make();
+    } catch (e) {
+      if (stale()) return;
+      console.error(e);
+      full.fail(tx.reportFailed, again);
+    }
+  }
+
   /** Finds the images on show over the land, and reports them. */
   async make() {
     const land = this.around?.land(), { full } = this;
@@ -197,7 +220,9 @@ export class Ask {
         if (!best) return full.fail(tx.noSingleImage(listed(days.map(longDate)), !!land.shape), again);
         ({ at, looks } = best);
       } else {
-        const l = await findClear(at.tile, at.grid, asked.asked, today(), stale);
+        let l = await findClear(at.tile, at.grid, asked.asked, today(), stale);
+        const plot = land.shape && withPart(at.grid, boundsOf(land.shape.flat()));
+        if (l && plot && !stale() && await clearShare(l.scene, plot).catch(() => 1) < ENOUGH_SEEN) l = await findClear(at.tile, plot, asked.asked, today(), stale) ?? l;
         if (stale()) return;
         if (!l || l.clear < 0.05) return full.fail(tx.noClearSixMonths(longDate(asked.asked)), again);
         this.key = this.keyOf({ ...s, day: l.scene.date });

@@ -42,7 +42,7 @@ describe('surface', () => {
 describe('wording', () => {
   it('never rounds to none or all', () => {
     expect([0, 0.004, 0.5, 0.996, 1, NaN].map(percent)).toEqual(['0%', 'under 1%', '50%', '99%', '100%', 'no data']);
-    expect([0, 0.04, 3.14, 1234.5].map(hectares)).toEqual(['0 ha', '0.1 ha', '3.1 ha', '1,235 ha']);
+    expect([0, 0.04, 3.14, 1234.5].map(hectares)).toEqual(['0 ha', '0.04 ha', '3.1 ha', '1,235 ha']);
   });
 });
 

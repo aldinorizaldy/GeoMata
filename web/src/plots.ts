@@ -22,7 +22,7 @@ import { MARKS, PlotMap, type Mark } from './plotmap';
 import { clearSaved } from './lib/saved';
 import { forgetPlots, keepPlots, keptPlots } from './plotstore';
 import type { Dates, Pictures, Report, Task } from './plots.worker';
-import { block, lossBlock, table, warn, type Line } from './report';
+import { block, lossBlock, maker, table, warn, type Line } from './report';
 import { keepSheet, roomBeside } from './room';
 import { coords, type Key, listed, num, tx } from './lib/text';
 
@@ -666,14 +666,14 @@ export class Plots {
 
   private summaryPage(): HTMLElement {
     const n = this.plots.length;
-    return el('article', { className: 'summary' }, el('header', {}, el('h1', { textContent: tx.myPlots }), el('p', { textContent: tx.plotsTotal(n, hectares(this.plots.filter(measurable).reduce((s, p) => s + p.hectares, 0))) })), this.summary(), this.wholeTable(this.sorted()), ...this.tableNotes(), this.rules_(), this.foot());
+    return el('article', { className: 'summary' }, el('header', {}, maker(), el('h1', { textContent: tx.myPlots }), el('p', { textContent: tx.plotsTotal(n, hectares(this.plots.filter(measurable).reduce((s, p) => s + p.hectares, 0))) })), this.summary(), this.wholeTable(this.sorted()), ...this.tableNotes(), this.rules_(), this.foot());
   }
   private rules_ = () => el('dl', { className: 'rules' }, ...(['look', 'same', 'unclear'] as const).map((k) => el('div', {}, el('dt', { textContent: VERDICTS[k].name }), el('dd', { textContent: VERDICTS[k].rule }))));
 
   private async page(p: Plot): Promise<HTMLElement> {
     const r = p.result!, b = this.boundsFor(p)!, lat = (b[1] + b[3]) / 2, lon = (b[0] + b[2]) / 2, at = coords(lat, lon);
     const pictures = await Promise.all((['before', 'now'] as const).map((w) => this.figure(p, w)));
-    return el('article', {}, el('header', {}, el('h1', { textContent: p.name }), el('p', { textContent: `${hectares(p.hectares)} · ${at} · ${listed([longDate(r.before.date), longDate(r.now.date)])}` })),
+    return el('article', {}, el('header', {}, maker(), el('h1', { textContent: p.name }), el('p', { textContent: `${hectares(p.hectares)} · ${at} · ${listed([longDate(r.before.date), longDate(r.now.date)])}` })),
       el('p', { className: 'verdict' }, this.badge(p)), ...this.about(p), el('div', { className: 'figures' }, ...pictures), el('div', { className: 'numbers' }, ...this.numbers(p)), this.foot(!r.loss));
   }
 

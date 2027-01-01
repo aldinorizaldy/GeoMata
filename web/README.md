@@ -184,7 +184,14 @@ The example "Flood 2025" shows Aceh Utara on 16 and 28 November 2025, before and
 
 ## How the numbers are made
 
-- Areas are pixel counts in hectares. Ground hidden by cloud or shadow is left out of image numbers.
+- Areas are pixel counts in hectares, with two decimals under 1 ha. Ground hidden by cloud or shadow is left out of image numbers.
+- **Missed cloud:** ESA's class map (SCL) sometimes calls a thick cloud bare ground. So a pixel is also hidden when blue light (B02) is above
+  0.15, it is not clearly reddish (B04 is at most 1.2 x B02), and B11 is darker than B08 (`isMissedCloud` in `lib/scenes.ts`). This
+  holds for My plots, for reports of one or two dates, for the change in reports of many dates, for the trend and for the map files. Snow and
+  water keep their own class. The photo and Fire view are not changed, nor are the layers on the map.
+- **Why not blue light alone:** pale dry soil, roofs and land under thin smoke are bright too. In squares of 2 to 4 km it would have hidden
+  87% of the clearing near Merauke on 27 November 2026, 32% of Surabaya and 8% of Jakarta. Drops of water swallow B11, and dry ground does not:
+  B11 was darker than B08 in 98% or more of the missed cloud near Siak, and in 4% of the bright ground near Merauke.
 - **Green vegetation:** NDVI over 0.4. **Average NDVI** leaves open water out.
 - **Open water:** NDWI over 0, and SCL says water, and the slope is 8° or less. Any one test alone also
   counts shadows and wet tarmac.
@@ -234,7 +241,8 @@ site must never say otherwise.
 - **Images** are chosen by the same code as the report (`imagesFor` in `lib/scenes.ts`). Neighbours are checked together
   in squares of up to 10 km that stay inside one block of the image files, so nothing is loaded twice. Both dates of a
   plot come from the same Sentinel-2 square. Clear is judged
-  over the square. A plot that stays unclear gets one more search, for an image in which the plot itself is in sight.
+  over the square. A plot that stays unclear gets one more search, for an image in which the plot itself is in sight, also by the rule for
+  missed cloud. In the report of one plot, where the visitor chose the date, a button offers that search.
 - **The image before** is the clear one nearest to 31 December 2020, the EU cut-off date (`lib/cutoff.ts`): 60 days on both sides
   first, then up to 180. Its real date always shows, with a warning above 60 days. Visitors can choose another date.
 - **A worker** (`plots.worker.ts`) does the reading: one square at a time on a phone, two on a computer. It never gets
@@ -253,25 +261,31 @@ These limits were tried on squares of 1 km, with the image before nearest to 31 
 | Forest, Leuser | 27 Dec 2020, 28 Aug 2026 | 0% | 1% | No clear change |
 | Forest, Kerinci | 4 Dec 2020, 15 Aug 2026 | 0% | 0% | No clear change |
 | Forest, Kerinci | 4 Dec 2020, 3 Dec 2026 | 40%, thin haze | 0% | Not enough clear data |
-| Forest, Kayan | 10 Jan 2021, 9 Aug 2026 | 0% | 9% | No clear change |
-| Forest, Bukit Tigapuluh | 6 Nov 2020, 5 Dec 2026 | 0% | 13% | No clear change |
+| Forest, Kayan | 10 Jan 2021, 9 Aug 2026 | 0% | 11% | No clear change |
+| Forest, Bukit Tigapuluh | 6 Nov 2020, 5 Dec 2026 | 0% | 16% | No clear change |
 | Forest, Gunung Palung | 15 Feb 2021, 8 Aug 2026 | 0% | 0% | No clear change |
-| Forest, Tanjung Puting | 24 Dec 2020, 20 Aug 2026 | 0% | 0% | No clear change |
-| Forest, Bukit Tigapuluh | 6 Nov 2020, 2 Aug 2026 | 4% | 27% | No clear change |
-| Forest near Siak, 31 ha | 1 Dec 2020, 22 Aug 2026 | 3% | 0% | No clear change |
+| Forest, Tanjung Puting | 24 Dec 2020, 20 Aug 2026 | 0% | 10% | No clear change |
+| Forest, Bukit Tigapuluh | 6 Nov 2020, 2 Aug 2026 | 4% | 29.7% | No clear change |
+| Forest near Siak, 31 ha | 1 Dec 2020, 22 Aug 2026 | 2% | 1% | No clear change |
 | Cleared, near Siak, 31 ha | 18 Apr 2021, 15 Aug 2026 | 94% | 0% | Look closer |
-| Cleared, Nusantara | 13 Nov 2020, 16 Aug 2026 | 82% | 2% | Look closer |
-| Cleared, Merauke | 18 Dec 2020, 27 Nov 2026 | 100% | 5% | Look closer |
-| Cleared, Merauke | 18 Dec 2020, 4 Aug 2026 | 8% | 5% | No clear change: **missed**, the land was green again that day |
+| Cleared, Nusantara | 13 Nov 2020, 16 Aug 2026 | 83% | 4% | Look closer |
+| Cleared, Merauke | 18 Dec 2020, 27 Nov 2026 | 100% | 8% | Look closer |
+| Cleared, Merauke | 18 Dec 2020, 4 Aug 2026 | 8% | 7% | No clear change: **missed**, the land was green again that day |
 | Oil palm near Dumai | 22 Feb 2021, 15 Aug 2026 | 36% | 27% | Look closer |
+| Under a cloud, 2 ha near Siak | 1 Dec 2020, 30 Dec 2026 | none counted | 100% | Not enough clear data |
+| The same plot, after the second search | 21 Dec 2020, 22 Aug 2026 | 3% | 2% | Look closer, only for 1.5 ha of mapped tree loss |
 
 With the earlier default, the same season in 2020, the same forests lost green on 0 to 5% of their area. So untouched forest is
 not flagged more often with the new one, and no limit was changed. A search that always asked only for a clear plot, not a clear
 square, was tried and left out: it took a hazier image at Bukit Tigapuluh, where forest then seemed 17% less green, and showed less of the clearing at Nusantara.
 
 A loss of green is not trusted when the later image is more than 0.02 brighter in blue over plants, unless NDVI fell by 0.3 or
-more, which thin haze cannot do. Known weakness: the class map misses some thin cloud edges and shadows. A plot near 0.758,
-102.048 has such an edge on 30 December 2026, and part of its loss of green comes from it. "Greener" never leads to "Look closer", because forests seemed up to 20% greener where the older image had thin cloud. Rice
+more, which thin haze cannot do.
+
+The plot of 2 ha (0.75, 102.05) was once reported as 100% less green, because of a cloud. Its real pixels are now a test
+(`tests/cloud.test.ts`). Of 49 plots of 2 ha around it on that same day, 25 are hidden for more than 30%. Two of the others lost green
+only on that day and not on 22 August 2026: one is a field that was really bare, the other lies in the **shadow** of a cloud. That is the known weakness:
+the class map misses some shadows and thin cloud edges, and they can still look like clearing. "Greener" never leads to "Look closer", because forests seemed up to 20% greener where the older image had thin cloud. Rice
 fields change with their season, so they can say "Look closer" without any lasting change.
 
 **Tree loss** counts the values 21 to 25 of the Hansen map (`lib/treeloss.ts`), each pixel with its true size at that

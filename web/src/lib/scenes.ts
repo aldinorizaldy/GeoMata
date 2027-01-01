@@ -112,6 +112,8 @@ export const metaFrom = (s: Scene, { properties: p, geometry: g }: SceneFile): S
 
 export const WATER = 6;
 export const SNOW = 11;
+/** Cloud, high probability. */
+const CLOUD = 9;
 
 /** Scene classification values that hide the ground: no data, defective, cloud shadow, clouds, cirrus. */
 export const isHidden = (scl: number) => scl <= 1 || scl === 3 || (scl >= 8 && scl <= 10);
@@ -129,6 +131,25 @@ export function withSnow(classes: Uint16Array, blue: Float32Array, red: Float32A
   for (const c of classes) if (c === SNOW) snow++;
   if (snow < classes.length * 0.05) return classes;
   return classes.map((c, i) => (!isHidden(c) && c !== WATER && blue[i] > 0.2 && nir[i] < red[i] ? SNOW : c));
+}
+
+/** Blue light brighter than this is cloud, thick smoke, or very bright ground. */
+export const BRIGHT_BLUE = 0.15;
+/** Sand, soil and roofs this much redder than they are blue are not cloud. */
+const REDDISH = 1.2;
+/** Bright enough to be a cloud that ESA's classes missed. Snow and water have their own class. */
+const maybeCloud = (scl: number, blue: number, red: number) => blue > BRIGHT_BLUE && red <= REDDISH * blue && !isHidden(scl) && scl !== SNOW && scl !== WATER;
+/**
+ * Cloud that ESA calls bare ground. Blue light alone would also take pale bare soil, roofs, and cleared land under thin
+ * smoke. Drops of water swallow B11, so a cloud is darker there than in B08. Dry bare ground is brighter.
+ */
+export const isMissedCloud = (scl: number, blue: number, red: number, nir: number, swir: number) => maybeCloud(scl, blue, red) && swir < nir;
+
+/** ESA's classes with missed cloud filled in. The two bands it needs are read only where something is bright enough. */
+export async function withCloud(m: SceneMeta, grid: Grid, classes: Uint16Array, blue: Float32Array, red: Float32Array, signal?: AbortSignal): Promise<Uint16Array> {
+  if (!classes.some((c, i) => maybeCloud(c, blue[i], red[i]))) return classes;
+  const [nir, swir] = await Promise.all([readBand(m, 'B08', grid, signal), readBand(m, 'B11', grid, signal)]);
+  return classes.map((c, i) => (isMissedCloud(c, blue[i], red[i], nir[i], swir[i]) ? CLOUD : c));
 }
 
 /** 1 where the ground is visible, 0 where it is hidden. */
@@ -204,7 +225,11 @@ export const shares = (scene: Scene, grid: Grid, signal?: AbortSignal): Promise<
   once(`clear:${scene.id}:${onSite(grid)}`, async () => {
     const g = withRes(grid, lookRes(grid)), classes = await readClasses(scene, g, signal), mask = maskFrom(classes), clear = shareOf(mask), held = shareOf(maskFrom(classes, (c) => c === 0));
     // Under half of the square clear means cloud all around, and then a gap in it is not to be trusted.
-    return { clear: grid.part && clear >= WORTH_READING ? shareOf(mask.filter((_, i) => inPart(g, i))) : clear, held };
+    if (!grid.part || clear < WORTH_READING) return { clear, held };
+    const plot = (seen: Uint8Array) => shareOf(seen.filter((_, i) => inPart(g, i))), most = plot(mask), m = most < WORTH_READING ? null : await sceneMeta(scene);
+    if (!m) return { clear: most, held };
+    const [blue, red] = await Promise.all([readBand(m, 'B02', g, signal), readBand(m, 'B04', g, signal)]);
+    return { clear: plot(maskFrom(await withCloud(m, g, classes.map((c, i) => (inPart(g, i) ? c : 0)), blue, red, signal))), held };
   });
 export const clearShare = (scene: Scene, grid: Grid, signal?: AbortSignal): Promise<number> => shares(scene, grid, signal).then((s) => s.clear);
 

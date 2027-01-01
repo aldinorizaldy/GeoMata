@@ -2,7 +2,7 @@
 import { withRes, type Grid, type MgrsTile } from './grid';
 import { isHazy, normDiff, stats } from './indices';
 import { maskOn, type Shape } from './shape';
-import { hints, isHiddenOrSnow, isoDay, listScenes, maskFrom, pixelShift, readBand, readClasses, sceneMeta, shareOf, WATER, withSnow, type Scene } from './scenes';
+import { hints, isHiddenOrSnow, isoDay, listScenes, maskFrom, pixelShift, readBand, readClasses, sceneMeta, shareOf, WATER, withCloud, withSnow, type Scene } from './scenes';
 
 export interface TrendPoint { /** Which period it stands for, counted from the oldest. */ period: number; date: string; mean: number; p10: number; p90: number }
 
@@ -50,7 +50,7 @@ async function measure(scene: Scene, grid: Grid, raw: Uint16Array, on: Uint8Arra
   const m = await sceneMeta(scene);
   if (!m) return null;
   const [blue, red, nir, shift] = await Promise.all([readBand(m, 'B02', grid), readBand(m, 'B04', grid), readBand(m, 'B08', grid), pixelShift(m)]);
-  const classes = withSnow(raw, blue, red, nir), mask = maskFrom(classes, isHiddenOrSnow), clear = shareIn(mask, on);
+  const classes = await withCloud(m, grid, withSnow(raw, blue, red, nir), blue, red), mask = maskFrom(classes, isHiddenOrSnow), clear = shareIn(mask, on);
   if (shift === null || clear < MIN_CLEAR || isHazy(blue, red, nir, mask)) return null;
   const s = stats(normDiff(nir, red).map((v, i) => (mask[i] && classes[i] !== WATER && (!on || on[i]) ? v : NaN)));
   return s && { clear, date: m.date, mean: s.mean, p10: s.p10, p90: s.p90 };

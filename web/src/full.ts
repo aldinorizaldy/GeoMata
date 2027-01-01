@@ -9,7 +9,7 @@ import { AFTER_CUT_OFF } from './lib/cutoff';
 import type { DayImage } from './lib/days';
 import { corners, isSouth, tileAt, toUtm, withRes, type Aoi, type Grid, type MgrsTile } from './lib/grid';
 import { mapsOf, namesOf, PARTS, STILL, type Part } from './lib/parts';
-import { SMALL_PLOT } from './lib/plots';
+import { ENOUGH_SEEN, SMALL_PLOT } from './lib/plots';
 import { sceneMeta, shareOf, type Look } from './lib/scenes';
 import { boundsOf, type Shape } from './lib/shape';
 import { lossIn, readLoss } from './lib/treeloss';
@@ -90,7 +90,7 @@ export class Full {
   reset() {
     this.run++;
     this.made = false;
-    this.land = null; this.at = undefined; this.looks = []; this.loss = undefined; this.many = null; this.data.coverSpan = null;
+    this.land = null; this.at = undefined; this.looks = []; this.seen = []; this.loss = undefined; this.many = null; this.data.coverSpan = null;
     this.parts = []; this.data.want = [];
     this.trend.stop();
     this.data.comparing = false;
@@ -109,7 +109,9 @@ export class Full {
   private soon() { this.drawing ||= window.setTimeout(() => this.render(), 120); }
   /** The plain sentence of a plot, and what it is made of. */
   private said: { key: string; text: string } = { key: '', text: '' };
-  private looks: Look[] = [];
+  looks: Look[] = [];
+  /** Shares of the land in sight, for each image. */
+  seen: number[] = [];
   get answer() { return this.said.text; }
 
   /** Works out the sentence once everything is here. The list of plots makes it with the same rules from the same numbers. */
@@ -123,7 +125,9 @@ export class Full {
       } else if (key) { const one = singleOf(data, at!.grid, land!.shape!, looks[0]); if (one) this.said.text = answerNow(one); }
     }
     $('answer').hidden = !this.said.text; $('answer').textContent = this.said.text;
-    $('offer').hidden = !this.said.text || data.comparing || !!this.many || looks[0].scene.date < AFTER_CUT_OFF;
+    // A plot under a cloud: an image in which it is in sight is worth a search, but the date only changes when asked.
+    $('clearer').hidden = !this.said.text || !!this.many || !this.seen.some((s) => s < ENOUGH_SEEN);
+    $('offer').hidden = !this.said.text || !$('clearer').hidden || data.comparing || !!this.many || looks[0].scene.date < AFTER_CUT_OFF;
     document.body.classList.toggle('answered', !!this.said.text);
   }
 
@@ -239,7 +243,9 @@ export class Full {
       data.setPhoto(now);
       if (then) data.setThen(then);
       data.askWanted();
-      if (land.shape) this.describe(looks, [now, then].filter((p) => !!p).map((p) => { const on = data.inside(at.grid)!; return shareOf(p.mask.filter((_, i) => on[i])); }));
+      const on = data.inside(at.grid);
+      this.seen = [now, then].filter((p) => !!p).map((p) => shareOf(on ? p.mask.filter((_, i) => on[i]) : p.mask));
+      this.describe(looks, this.seen);
       this.follow();
       $('image').querySelector('.busy')?.remove();
     } catch (e) {
@@ -261,7 +267,7 @@ export class Full {
   /** `seen` holds the shares of the land in sight. Before it is known, those of the square around it are not told. */
   private describe(looks: Look[], seen?: number[]) {
     const { land, at } = this, small = !!land && land.hectares < SMALL_PLOT;
-    $('image').replaceChildren(...(this.many ? [] : looks).map((l, i) => ({ l, clear: land?.shape ? seen?.[i] : l.clear })).sort((a, b) => a.l.scene.date.localeCompare(b.l.scene.date)).flatMap(({ l, clear }) => [
+    $('image').replaceChildren(...(this.many ? [] : looks).map((l, i) => ({ l, clear: seen?.[i] ?? (land?.shape ? undefined : l.clear) })).sort((a, b) => a.l.scene.date.localeCompare(b.l.scene.date)).flatMap(({ l, clear }) => [
       el('h3', { textContent: longDate(l.scene.date) }),
       note(tx.areaClear(clear === undefined ? '' : percent(clear), at!.grid.res)),
       ...[

@@ -7,7 +7,7 @@ import { fileName, toCsv, type Row } from './lib/csv';
 import { CAUTION } from './lib/mapkinds';
 import type { SiteData } from './data';
 import { MapFiles } from './mapfiles';
-import { rows, warn } from './report';
+import { maker, rows, warn } from './report';
 import { mapsOf, type Part } from './lib/parts';
 import { today, type LayerId } from './link';
 import type { Land } from './full';
@@ -156,8 +156,10 @@ export class Save {
       sections.push(el('section', {}, el('h2', { textContent: tx.vegTime }), chart));
     }
     const warnings = [...[...$('image').querySelectorAll('.warn')].map((n) => n.cloneNode(true)), ...[...missing, ...paper.warnings].map(warn)];
+    const brand = maker();
+    images.push(brand.querySelector('img')!);
     box.append(
-      el('header', {}, el('h1', { textContent: this.name || tx.siteReport }), el('p', { textContent: `${coords(v.lat, v.lon)} · ${sizeOf(land)} · ${series.several ? series.period : tx.imagesOf(days.length, listed(days.map(longDate)))}` })),
+      el('header', {}, brand, el('h1', { textContent: this.name || tx.siteReport }), el('p', { textContent: `${coords(v.lat, v.lon)} · ${sizeOf(land)} · ${series.several ? series.period : tx.imagesOf(days.length, listed(days.map(longDate)))}` })),
       ...(this.around.answer() ? [el('p', { className: 'answer', textContent: this.around.answer() })] : []),
       ...warnings,
       // The pictures of every date come first.

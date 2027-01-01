@@ -76,6 +76,9 @@ function surface(l: SiteData, plants: boolean, wet: boolean): Node | null {
     ...(snowy && plants ? [note(tx.snowCovers)] : []));
 }
 
+/** The name of the site, at the top of every paper report. */
+export const maker = () => el('p', { className: 'maker' }, el('img', { src: './icon.svg', alt: '' }), 'GeoMata');
+
 export const warn = (text: string) => el('p', { className: 'warn', textContent: text });
 
 function change(l: SiteData): Node | null {

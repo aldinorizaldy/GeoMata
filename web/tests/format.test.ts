@@ -7,7 +7,7 @@ import { parseLatLon } from '../src/lib/grid';
 
 afterAll(() => speak(en, 'en'));
 it('writes numbers and dates as the language does', () => {
-  expect([hectares(1228.5), hectares(1.96), hectares(0.02), index(0.5), index(-0.001), three(1250), longDate('2026-08-07'), percent(0.005)]).toEqual(['1,229 ha', '2.0 ha', '0.1 ha', '0.50', '0.00', '1,250', '7 August 2026', 'under 1%']);
+  expect([hectares(1228.5), hectares(1.96), hectares(0.02), index(0.5), index(-0.001), three(1250), longDate('2026-08-07'), percent(0.005)]).toEqual(['1,229 ha', '2.0 ha', '0.02 ha', '0.50', '0.00', '1,250', '7 August 2026', 'under 1%']);
   speak(id, 'id');
   expect([hectares(1228.5), hectares(1.96), index(0.5), three(1250), longDate('2026-08-07'), shortDate('2026-10-01'), percent(0.005)]).toEqual(['1.229 ha', '2,0 ha', '0,50', '1.250', '7 Agustus 2026', '1 Okt 2026', 'di bawah 1%']);
 });

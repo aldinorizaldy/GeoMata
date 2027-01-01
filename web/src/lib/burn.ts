@@ -1,11 +1,11 @@
 /** Newly burned land in a series of images of one place, oldest first. No I/O. */
 import { groupsIn } from './fire';
-import { SNOW, WATER } from './scenes';
+import { BRIGHT_BLUE, SNOW, WATER } from './scenes';
 
 /** NBR, (B8A - B12) / (B8A + B12), has to fall this much since the last clear date. */
 export const BURN_DROP = 0.27;
 /** Blue light brighter than this is cloud or thick smoke. Thinner smoke hardly reaches the bands used here. */
-export const THICK_SMOKE = 0.15;
+export const THICK_SMOKE = BRIGHT_BLUE;
 /** A date sets what later dates are compared with only when its smoke is thinner than this. */
 const CLEAR_BLUE = 0.1;
 /** Burned land ends below this NBR. */

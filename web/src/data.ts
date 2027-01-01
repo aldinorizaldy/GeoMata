@@ -9,7 +9,7 @@ import { rangeOf, runFormula, titleOf, type Formula, type FormulaBand } from './
 import { ndviChange } from './lib/change';
 import { paintEcho } from './lib/echo';
 import { NEAR_DAYS, readRadar, type Echo } from './lib/radar';
-import { WATER, maskFrom, readBand, readClasses, withSnow, type SceneMeta } from './lib/scenes';
+import { SNOW, WATER, maskFrom, readBand, readClasses, withCloud, withSnow, type SceneMeta } from './lib/scenes';
 import { maskOn, type Shape } from './lib/shape';
 import { openWater, sampleOn } from './lib/surface';
 import { readTerrain, type Terrain } from './lib/terrain';
@@ -37,11 +37,14 @@ export const LAYERS: { id: LayerId; name: string; help: string }[] = [
 export interface Own { formula: Formula; ends: [number, number] | null; above: number | null }
 
 /** One image over the site, at full detail once `sharp`. */
-export interface Photo { scene: SceneMeta; grid: Grid; rgb: Float32Array[]; classes: Uint16Array; mask: Uint8Array; hazy: boolean; sharp: boolean }
+export interface Photo { scene: SceneMeta; grid: Grid; rgb: Float32Array[]; classes: Uint16Array; /** 1 where the ground is in sight. Numbers and maps use only that. */ mask: Uint8Array; /** The same by ESA's classes alone. It sets the brightness of pictures. */ tone: Uint8Array; hazy: boolean; sharp: boolean }
 
 export async function readPhoto(scene: SceneMeta, hazy: boolean, grid: Grid): Promise<Photo> {
   const [classes, ...rgb] = await Promise.all([readClasses(scene, grid), readBand(scene, 'B04', grid), readBand(scene, 'B03', grid), readBand(scene, 'B02', grid)]);
-  return { scene, grid, rgb, classes, mask: maskFrom(classes), hazy, sharp: true };
+  // Snow is as bright as cloud, so it has to be known first. ESA's own snow shows whether there is any to look for.
+  const snowy = classes.some((c) => c === SNOW) ? withSnow(classes, rgb[2], rgb[0], await readBand(scene, 'B08', grid)) : classes;
+  const all = await withCloud(scene, grid, snowy, rgb[2], rgb[0]);
+  return { scene, grid, rgb, classes: all, mask: maskFrom(all), tone: maskFrom(classes), hazy, sharp: true };
 }
 
 /** A photo with the bands that load after it. */
@@ -162,7 +165,6 @@ export class SiteData {
     const { scene, grid } = shot.photo;
     try {
       const v = await readBand(scene, band === 'nir' ? 'B08' : 'B11', grid);
-      if (band === 'nir') shot.photo = { ...shot.photo, classes: withSnow(shot.photo.classes, shot.photo.rgb[2], shot.photo.rgb[0], v) };
       shot[band] = v;
     } catch { shot.failed.add(band); }
     if (shot === this.now || shot === this.then) { this.onData(); }
@@ -323,9 +325,9 @@ export class SiteData {
   /** One layer for one image. Null while its data is not here yet. */
   private picture(shot: Shot, id: LayerId): Picture | null {
     const { photo: p } = shot, size = { w: p.grid.w, h: p.grid.h, smooth: true };
-    if (id === 'photo') return { ...size, px: ix.paintRgb(p.rgb, ix.stretchFor(p.rgb, p.mask)) };
+    if (id === 'photo') return { ...size, px: ix.paintRgb(p.rgb, ix.stretchFor(p.rgb, p.tone)) };
     // Plants reflect far more infrared than visible light, so it is toned down to match.
-    if (id === 'infrared') return shot.nir ? { ...size, px: ix.paintRgb([shot.nir.map((v) => v * 0.45), p.rgb[0], p.rgb[1]], ix.stretchFor(p.rgb, p.mask)) } : null;
+    if (id === 'infrared') return shot.nir ? { ...size, px: ix.paintRgb([shot.nir.map((v) => v * 0.45), p.rgb[0], p.rgb[1]], ix.stretchFor(p.rgb, p.tone)) } : null;
     if (id === 'fire') { this.askFire(); const v = this.fire(shot); return v && { ...size, px: paintFire(v) }; }
     if (id === 'custom') {
       this.askOwn();

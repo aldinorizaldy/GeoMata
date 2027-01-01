@@ -54,10 +54,10 @@ function load(grid: Grid, now: Look, before: Look): Promise<SiteData> {
 /** A few pixels are kept exactly as they are. Larger pictures are packed as JPEG. */
 const EXACT = 150;
 
-async function picture({ photo: { rgb, mask } }: Shot, grid: Grid, part: Grid, tone: Grid): Promise<Uint8Array<ArrayBuffer>> {
+async function picture({ photo: { rgb, tone: sight } }: Shot, grid: Grid, part: Grid, tone: Grid): Promise<Uint8Array<ArrayBuffer>> {
   const of = (g: Grid): Cells => ({ x: (g.x0 - grid.x0) / grid.res, y: (grid.y1 - g.y1) / grid.res, w: g.w, h: g.h, on: new Uint8Array(g.w * g.h).fill(1), count: g.w * g.h });
   const cut = (g: Grid) => rgb.map((b) => pick(b, grid.w, of(g))), c = new OffscreenCanvas(part.w, part.h);
-  const px = paintRgb(cut(part), stretchFor(cut(tone), Uint8Array.from(pick(mask, grid.w, of(tone)))));
+  const px = paintRgb(cut(part), stretchFor(cut(tone), Uint8Array.from(pick(sight, grid.w, of(tone)))));
   c.getContext('2d')!.putImageData(new ImageData(px as Uint8ClampedArray<ArrayBuffer>, part.w, part.h), 0, 0);
   return new Uint8Array(await (await c.convertToBlob(part.w > EXACT ? { type: 'image/jpeg', quality: 0.88 } : { type: 'image/png' })).arrayBuffer());
 }
