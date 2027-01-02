@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en" class="reading">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <script>
+    // The language is known before anything is drawn: the one chosen here before, or that of the browser.
+    { let l; try { l = localStorage.getItem('geomata-lang'); } catch { /* Not allowed. */ }
+      document.documentElement.lang = l === 'id' || l === 'en' ? l : /^(id|in)\b/i.test(navigator.language) ? 'id' : 'en'; }
+  </script>
+  <style>html[lang=id]:not(.ready) [data-t]{visibility:hidden}</style>
+  <meta name="theme-color" content="#ffffff" />
+  <title data-t="aboutTab">How it works and how accurate it is | GeoMata</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <script type="module" crossorigin src="./assets/about-CKlxdUxI.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/preload-helper-Dpx4r8VE.js">
+  <link rel="modulepreload" crossorigin href="./assets/fill-zngxlvSj.js">
+  <link rel="modulepreload" crossorigin href="./assets/dom-C8u07gU1.js">
+  <link rel="stylesheet" crossorigin href="./assets/fill-DNHs-w8N.css">
+  <script>for (const f of [document.documentElement.lang === 'id' ? 'assets/id-B9C2QjBN.js' : 'assets/en-DyK43v-k.js']) document.head.append(Object.assign(document.createElement('link'), { rel: 'modulepreload', crossOrigin: '', href: './' + f }));</script>
+</head>
+<body>
+  <div id="brand">
+    <h1><img src="./icon.svg" alt="" width="22" height="22" />GeoMata</h1>
+    <p data-t="tagline">Free satellite maps and land reports for any place</p>
+    <div id="langs" role="group" aria-label="Language, bahasa"><button type="button" lang="id" data-lang="id" aria-label="Bahasa Indonesia">ID</button><button type="button" lang="en" data-lang="en" aria-label="English">EN</button></div>
+  </div>
+  <main>
+    <p><a href="./" data-t="aboutBack">‹ Open the map</a></p>
+    <h1 data-t="aboutTitle">How it works and how accurate it is</h1>
+    <div id="about"></div>
+  </main>
+</body>
+</html>

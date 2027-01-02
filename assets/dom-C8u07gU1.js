@@ -1,0 +1,1 @@
+var e=e=>document.getElementById(e);function t(e,t={},...n){let r=document.createElement(e);return Object.assign(r,t),r.append(...n),r}var n=e=>t(`p`,{className:`note`,textContent:e});export{t as n,n as r,e as t};
